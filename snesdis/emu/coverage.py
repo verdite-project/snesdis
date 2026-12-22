@@ -33,8 +33,6 @@ Command line:
                                                             merged_forced.cov.tsv instead)
     python tools/emu/coverage.py report [--findings F]      compare with the database code map
                                                             (dbreport.py)
-    python tools/emu/coverage.py seeds [--write]            seed lines for executed code that the
-                                                            trace has not found (covseeds.py)
     python tools/emu/coverage.py sync                       add per-run files that the merged sets
                                                             do not list yet (after a crash)
     python tools/emu/coverage.py show ADDR [FILE]           print what was seen at one address
@@ -644,9 +642,6 @@ def main(argv=None):
             print(s.to_line())
             if s.rjmp:
                 print("  rjmp:", ",".join("%06X" % t for t in s.rjmp))
-    elif cmd == "seeds":
-        from snesdis.emu import covseeds
-        return covseeds.main(argv[1:])
     elif cmd == "report":
         from snesdis.emu import dbreport
         dbreport.main(argv[1:])

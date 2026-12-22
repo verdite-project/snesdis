@@ -85,7 +85,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 |---|---|
 | `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
-| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry |
+| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
 | `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [end]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below). `brk` for `BRK #n`; `any` for every number without a line of its own |
 | `anybank <range>` | this code runs in more than one bank that shows it; no warning about it |
 | `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |

@@ -412,6 +412,10 @@ static void step(const Row *r, const Row *nx) {
         p[0].use = U_RETURN; p[0].lo = get(s + 1, 0); p[0].hi = get(s + 2, 0); p[0].value = nx->pc & 0xFFFF;
         if (!vector_target(nx->pc)) address(r->pc, p, 1, o == O_RTL ? get(s + 3, 0) : none, nx->pc);
         break;
+    case O_RTI:                                                      /* P is on top; a handler may have put another address below it */
+        p[0].use = U_RETURN; p[0].lo = get(s + 2, 0); p[0].hi = get(s + 3, 0); p[0].value = nx->pc & 0xFFFF;
+        if (!vector_target(nx->pc)) address(r->pc, p, 1, get(s + 4, 0), nx->pc);
+        break;
     case O_MVN: case O_MVP: {                                        /* one row for each byte */
         u32 src = (u32)r->b[2] << 16 | r->x, dst = (u32)r->b[1] << 16 | r->y; Cell c = get(src, r->pc);
         p[0].use = U_MOVE; p[0].lo = cx[0]; p[0].hi = cx[1]; p[0].value = r->x;

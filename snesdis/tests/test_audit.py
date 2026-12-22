@@ -150,6 +150,17 @@ class Origins(unittest.TestCase):
                 row(0x008017, (0xA7, 0x36), a=0x8002, s=0x1FF3, ea=0xC48002))
         self.assertEqual(self.finds(*rows), [])
 
+    def test_handler_returns_to_another_address(self):
+        """cop #$2D with an address behind it: lda [$36] : sta $02,s : rti goes to that address."""
+        self.rom[0xFFE4:0xFFE6] = b"\x0F\x80"
+        self.rom[0x48002:0x48004] = b"\x40\x90"
+        rows = (row(0xC48000, (0x02, 0x2D), s=0x1FF7), row(0x00800F, (0xA3, 0x04), s=0x1FF3, ea=0x1FF7, a=0), row(0x008011, (0x85, 0x38), a=0xC4, s=0x1FF3, ea=0x38),
+                row(0x008013, (0xA3, 0x02), a=0xC4, s=0x1FF3, ea=0x1FF5), row(0x008015, (0x85, 0x36), a=0x8002, s=0x1FF3, ea=0x36),
+                row(0x008017, (0xA7, 0x36), a=0x8002, s=0x1FF3, ea=0xC48002), row(0x008019, (0x83, 0x02), a=0x9040, s=0x1FF3, ea=0x1FF5),
+                row(0x00801B, (0x40,), a=0x9040, s=0x1FF3), row(0xC49040, (0xEA,), s=0x1FF7))
+        finds = self.finds(*rows)
+        self.assertEqual([(f.use, f.org) for f in finds], [(audit.RETURN, 0x48002)])
+
     def test_start_of_a_bank(self):
         """ldx #$0010 : lda $0000,x in bank $CD: a number, until a moved build moves the start of that bank."""
         self.rom[CONST:CONST + 2] = b"\x10\x00"

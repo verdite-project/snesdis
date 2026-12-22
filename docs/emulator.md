@@ -59,9 +59,6 @@ Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc
 | `ppu` | video memory, palette, sprites at each frame end |
 | `spcio` | every value the sound CPU read from its ports, in order, whatever the frame |
 
-`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both ([relocation.md](relocation.md#2-compare)).
-`strayread.py` finds the reads that take other bytes than the original and follows the pointer back; `movefix.py` does this round by round and adds the lines.
-
 The region comes from the header of the cartridge: a European game runs with 312 lines and 50 frames a second. All counts are in frames, so an input script is
 good for one version of a game only.
 `diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both ([relocation.md](relocation.md#3-compare)).
@@ -111,7 +108,6 @@ python tools/emu/coverage.py merge              # all traced runs into one file
 python tools/emu/coverage.py show C01234        # what happened there
 python tools/emu/coverage.py report             # against the code map: every disagreement
 python tools/emu/unexec.py --top 40             # routines with most code not run
-python tools/emu/coverage.py seeds [--write]    # seed and tablelen lines for code that ran and is not in the trace
 ```
 
 Runs are kept in two sets: *legit*, from controller input and the game's own mechanisms, and *forced*, with RAM set to values from

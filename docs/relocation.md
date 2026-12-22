@@ -75,6 +75,11 @@ python tools/emu/audit.py --inputs inputs/first.inp --moved build/rot --moved bu
 | reads that reach another byte in the moved build (with `--moved`) | the address is known, but the table was cut: something moved in between, or its end was taken for free space | `unit` from the base to the end of the table |
 | numbers compared with an address | often the end of a table | `ptrimm` |
 
+**Which command when?** `dispatch.py` reads the code only: use it first, for jumps whose targets are unknown, played or not. `audit.py` watches the original run and lists every undeclared
+address of the run at once: use it before any comparison, and again after each round with `--moved`. `compare.py` says whether something is still wrong, and
+`diverge.py` shows one place, the first: use it for what `audit.py` cannot see. That is a value that went through a shift, `ror` or the multiplier (a table searched by halves, `number * size`,
+a service number times 4), and a jump table read beyond the entries that this run used.
+
 Repeat until it is clean: an address that is typed can bring out others that are compared with it. A finding that needs nothing goes in `db/audit_ok.txt` with its reason.
 
 ## 3. Compare
@@ -98,16 +103,6 @@ a little before it. Look in A, X and Y for a value that is the *same* address in
 | a header in front of code, which the loader steps over | `unit` from the header into the code |
 | a test of low address bits | `align` |
 | the processor stopped, or runs in data | go to an earlier frame; `diverge.py` does it by itself |
-
-`strayread.py`, with `--from` a little before that frame, does this search for you: it names the instructions that read other bytes than in the original,
-follows the pointer back to the constant or the ROM word it came from, and prints the line. `movefix.py` repeats build, compare and
-`strayread.py`, adds the lines to `db/seeds.txt`, and stops where it has no proposal:
-
-```
-python tools/emu/movefix.py --inputs inputs/first.inp --frames N
-```
-
-Its lines are proposals from one run. Replace the entries of a table by one line with `stride=` and `count=`: what the run did not use is still missing.
 
 Then look for the same kind of thing everywhere else. After each fix: trace, reloc, build must `MATCH`, move again.
 

@@ -116,7 +116,7 @@ numbers. The rest of this stage is one line in `db/seeds.txt` for each place:
 | data decoded as code | `notcode <range>` |
 
 All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then
-play the game with `run.py --trace` and let `python tools/emu/coverage.py seeds` propose seeds for the code that ran. Then
+play the game under `python tools/emu/audit.py --inputs FILE`: it lists the code that ran and is not in the map, with the jump that led there, and the addresses in data that were used. Then
 `python tools/dis/discover.py` proposes code in what is left by its statistics. Its finds are marked tier 2 and 3: probably code.
 
 **Finished when** `make check` passes (that is: no operand-width conflict, no overlapping instructions, lint without errors,
