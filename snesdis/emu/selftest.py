@@ -55,7 +55,7 @@ import os
 import subprocess
 import sys
 
-from snesdis.cli import command
+from snesdis.cli import PARENT, command
 from snesdis.emu.env import M, ROM, ROOT
 from snesdis.emu.game import GAME
 
@@ -386,9 +386,9 @@ def require_check(rom):
     the addresses through a shift map."""
     from snesdis.emu import jobs
     first = first_insn(rom)
-    # from power-on, for any game: WRAM $7E:1FF0-1FF1 are made to hold a value 20 frames in, the action
-    # waits for it and writes the next cell
-    cell = "7E1FF"
+    # from power-on, for any game: the last bytes of work RAM (no stack there) are made to hold a
+    # value from frame 20 on, the action waits for it and writes the next cell
+    cell = "7FFFF"
     runs = [(None, {"pokes": [], "action": {"when": [[cell + "0", "FF", "5A"]], "write": [[cell + "2", "A5C3"]]},
                     "late_pokes": [], "repoke": []},
              [{"exec": first}, {"ram": [[cell + "2", "FF", "A5"], [cell + "3", "FF", "C3"]]}],
@@ -411,7 +411,7 @@ def require_check(rom):
         "        job['frames'] = 60\n"
         "        real, m.load = m.load, lambda *a, **k: None\n"
         "    def extra(m, f, w):\n"
-        "        if not state and f == 20: m.write(0x7E1FF0, 0x5A)\n"
+        "        if not state and f >= 20: m.write(0x7FFFF0, 0x5A)\n"
         "    r = jobs.run_job(m, job, require=q, on_frame_extra=extra)\n"
         "    if not state: m.load = real\n"
         "    print('REQ', json.dumps([r['fired'], [i['met'] for i in q.items if q.finish(m.cdl()) is not None]]))\n"

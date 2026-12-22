@@ -58,6 +58,10 @@ class NewGame(unittest.TestCase):
         code, out = run("tools/kit.py", "verify", cwd=self.game)
         self.assertEqual(code, 1, out)
         self.assertIn("lint.py", out)
+        code, out = run("tools/kit.py", "sync", os.path.dirname(PACKAGE), "--dirty", cwd=self.game)
+        self.assertEqual(code, 0, out)
+        code, out = run("tools/kit.py", "verify", cwd=self.game)
+        self.assertEqual(code, 0, out)
 
     def test_copier_header(self):
         with open(self.rom, "rb") as f:

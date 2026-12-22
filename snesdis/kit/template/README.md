@@ -7,7 +7,7 @@ derivable from what is: you need your own copy of `@TITLE@`, SHA-1
 ```
 python tools/setup.py                          # once: the pinned assembler and linker
 python tools/build.py --build-dir build/x      # must print MATCH
-make check                                     # everything that has to stay true
+make check                                     # everything that has to stay true, once the code map is traced
 ```
 
 Needs Python 3.11 or newer and a C compiler (gcc, clang) for `setup.py`.

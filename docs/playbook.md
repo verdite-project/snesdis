@@ -67,15 +67,15 @@ git clone <this toolkit> snes-decomp-kit
 cd snes-decomp-kit
 python -m snesdis new "path/to/game.sfc" ../my-game --name mygame
 cd ../my-game && git init
-make check
+make build
 ```
 
 `new` reads the header, writes the profile (`game.toml`), a first database (`db/`), a Makefile, a README and a
 `.gitignore`, copies the ROM as `baserom.sfc` (ignored by git), puts a copy of this package in `tools/`, and builds. The first source is
 nothing but `.incbin` lines and the vector table, and gives the original ROM.
 
-**Finished when** the build prints `MATCH` with the SHA-1 of the ROM, `make check` passes, and both do so in a
-fresh clone on another machine (with the ROM put in by hand).
+**Finished when** the build prints `MATCH` with the SHA-1 of the ROM, there and in a fresh clone on another machine (with the ROM put in
+by hand, and `make setup`). `make check` asks for more: it passes from the end of stage 2.
 
 **Traps**
 
@@ -114,13 +114,15 @@ is telling it what goes on there, one line in `db/seeds.txt` for each fact:
 All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then
 `python tools/dis/discover.py` proposes code in what is left by its statistics. Its finds are marked tier 2 and 3: probably code.
 
-**Finished when** the trace reports 0 operand-width conflicts and 0 overlapping instructions, lint 0 errors, the
-build matches, and what is left as data has been looked at once, bank by bank.
+**Finished when** `make check` passes (that is: no operand-width conflict, no overlapping instructions, lint without errors,
+the build matches), and what is left as data has been looked at once, bank by bank.
 
 **Traps**
 
 - *A match proves nothing about the trace.* Bytes decoded as the wrong instructions still assemble to the same
   bytes. The build says that nothing was lost, not that it was understood.
+- *Damage in the first trace is normal.* With the vectors alone the trace of game B ended in an overlap at one place; the missing hooks and
+  table lengths removed it. It is a pointer to what is missing, so read it before you add seeds elsewhere.
 - *A wrong seed at the highest tier is believed.* One wrong width in one seed of game B raised the
   operand-width conflicts from 0 to 3 and the instructions reached with more than one width from 27 to 263: the error spreads
   through every call. Write the proof in a comment on the line. `trace.py` refuses to write a map that lost more than 1 % of the code (`CODE LOST`): read what it lists before
@@ -186,6 +188,10 @@ difference has its reason written down.
   `tools/emu/wramptr.py` that each holds the *moved* address.
 - *Timing.* A branch that now crosses a page takes a cycle more. A frame in which only the snapshot of the sound CPU
   differs is that, if the sequence of values it read from its ports (`spcio`) is identical. If that differs too, look.
+- *Input is recorded by video frame.* If moved code makes the game miss one frame (a lag frame), every later button lands in another frame of
+  the *game*, and a fight goes another way: thousands of differing frames from one harmless cycle. In game A eight jobs did this
+  on one layout; given the same buttons by game frame, all eight kept the original's state to the end. The harness
+  records and plays by video frame only; input by game frame (counted in the game's own main loop, so a matter for the plug-in) is the next step for it.
 
 ## Stage 4: watch the game run
 
@@ -338,21 +344,31 @@ Every number stands next to the command that prints it. A number without a comma
 
 ## Everyday work and milestones
 
-| | Run | Time in game A |
-|---|---|---|
-| after each edit of `db/` | `python tools/build.py --build-dir build/x`, `python tools/lint.py` | seconds |
-| before each commit | `make check` | under a minute |
-| after a change that can touch an address | `make sample` | @SAMPLETIME@ |
-| at a milestone, or after a change of the tools | the full job lists, a fresh clone, a copy without `.git` | @FULLTIME@ |
+Tests that take hours are not run. The budget, and the default of this method:
+
+| | Budget | Run | Measured in game A |
+|---|---|---|---|
+| after each edit of `db/` | seconds | `python tools/build.py --build-dir build/x`, `python tools/lint.py` | about 10 s |
+| before each commit | a minute | `make check` | under a minute |
+| every day, after a change that can touch an address | 3 minutes | `make sample` | 4 minutes: 50 jobs, two moved ROMs, 24 threads |
+| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh clone, a copy without `.git` | @MILE@ |
+
+When a check outgrows its budget, make the list smaller, not the wait longer; a smaller list that holds every kind of case finds
+nearly all that the big one finds.
 
 - **Use a sample every day.** Most of the time spent on a finished disassembly is emulator time. `jobcmp.py sample` picks
   the jobs that together hold every kind of action, requirement, start state and known difference, then
   fills up with those that run the most new code. Its output says it is a sample. It is not the proof.
+- **Keep the milestone run short too.** A list grows by habit, and most of its jobs run code that others run already. The same
+  command with a larger `--jobs` gives a shorter list with nearly the same code: in game A, 200 of 1,033 jobs held every kind of job and
+  difference and ran 174,082 of the 174,697 code bytes, in 28 % of the frames. That is the milestone list. Run the
+  whole one once, to record its results, and again only when the short one shows something new.
 - **Play the original once.** Its results are stored under a key made of everything they depend on, so
   only the moved ROMs are played.
 - **Use the machine.** Jobs are handed out one at a time, the longest first, to as many processes as there are processors less two. Each needs about
   200 MB. Start full runs when nobody waits for them, and work on in another directory: a
   run stops when the harness changes under it.
+- **Run independent checks at the same time:** build, lint and trace check, and the two moved builds, do not wait for each other.
 - **Give each piece of work its own build directory.** Two builds in one directory spoil each other.
 
 ## What the kit does not support

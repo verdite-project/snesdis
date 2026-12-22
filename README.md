@@ -10,7 +10,7 @@ python -m snesdis new "path/to/game.sfc" ../my-game --name mygame     # a new ga
 cd ../my-game
 python tools/dis/trace.py --set-run      # find the code
 python tools/dis/reloc.py                # find the addresses
-make check
+make build                               # still MATCH
 ```
 
 Needs Python 3.11 or newer and a C compiler (gcc or clang; the assembler, cc65, is fetched and built once). The emulator part
