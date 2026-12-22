@@ -44,10 +44,9 @@ def long_form(E, V, P):
         return "$C00000 | %s" % E
     if (V | 0x800000) == P:
         return "$800000 | %s" % E                     # the FastROM view of a bank $00-$7D
-    if (V & 0x3FFFFF) == P:
-        return "$3FFFFF & %s" % E
-    if (V & 0x7FFFFF) == P:
-        return "$7FFFFF & %s" % E                     # banks $40-$7D: ROM without the $80 bit
+    for mask in M.mirror_masks:                       # $00-$3F, or (all of LoROM) $00-$7D: without the $80 bit
+        if (V & (mask << 16 | 0xFFFF)) == P:
+            return "$%02XFFFF & %s" % (mask, E)
     if ((V & 0x3FFFFF) | 0x400000) == P:
         return "$400000 | ($3FFFFF & %s)" % E
     if ((V & 0x3FFFFF) | 0x800000) == P:
@@ -1011,6 +1010,8 @@ class Generator:
                 rt = p.ref_text(t, ins.off)
                 if rt is not None and (rt[1] & 0xFFFF) == P:
                     return ".loword(%s)" % rt[0], True
+                if rt is not None and (rt[1] - 1 & 0xFFFF) == P:        # what an RTS takes
+                    return ".loword(%s-1)" % rt[0], True
             return _hex(P, 2 * (ins.ln - 1)), False
         if mode == "i8":
             return _hex(P, 2), False
@@ -1248,7 +1249,7 @@ class Generator:
                 self._emit_raw(reg, o, ms, out, state)
             self._item_start(ms, out)
             if what == "table":
-                self._emit_table(ms, me, obj.entries, 2, out, state, jump=True)
+                self._emit_table(ms, me, obj.entries, 2, out, state, jump=True, minus1=obj.minus1)
             elif what == "asset":
                 self._emit_asset(ms, me, obj, out, state)
             else:
@@ -1270,7 +1271,7 @@ class Generator:
                 out.append((inner, "%s = * + %d" % (lab.name, inner - o)))
                 self._emitted.add(inner)
 
-    def _emit_table(self, s, e, ents, size, out, state, jump=False):
+    def _emit_table(self, s, e, ents, size, out, state, jump=False, minus1=0):
         p = self.p
         img = p.img
         for n, o in enumerate(range(s, e, size)):
@@ -1283,8 +1284,8 @@ class Generator:
                 rt = p.ref_text(t, o)
                 if rt is not None:
                     E, V = rt
-                    if size == 2 and (V & 0xFFFF) == v:
-                        text = "    .addr .loword(%s)" % E
+                    if size == 2 and (V - minus1) & 0xFFFF == v:
+                        text = "    .addr .loword(%s%s)" % (E, "-1" if minus1 else "")
                     elif size == 3:
                         f = long_form(E, V, v)
                         if f is not None:

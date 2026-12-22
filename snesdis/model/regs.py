@@ -37,7 +37,7 @@ apart, and their returns do not count as returns of the routine.
 """
 import collections
 
-from snesdis.c816 import OPS, to_off, canon
+from snesdis.c816 import OPS, SOFT_CALLS, to_off, canon
 
 U = None                      # unknown abstract value
 CONFLICT = "X"                # used only in joins of concrete values
@@ -336,9 +336,29 @@ class RegContexts:
             for t in self.ijump_sites[off]:
                 succ.append((t, st))
             return
+        if op == 0x60 and st.s is not None and st.s <= -2:
+            # an address pushed before: RTS goes there, and that code returns to the one pushed below it
+            st = st.copy()
+            to = pop(st, 2)
+            tg = self.site_table.get(off, ((), False))[0]
+            if isinstance(to, int):
+                t = to_off(p.run_bank(off) << 16 | (to + 1) & 0xFFFF)
+                tg = [t] if t is not None and t in p.insn else []
+            below = st.copy()
+            back = pop(below, 2) if st.s <= -2 else U
+            if isinstance(back, int):
+                succ.append((to_off(p.run_bank(off) << 16 | (back + 1) & 0xFFFF), self._call_state(below, tg, off, calls)))
+            else:
+                succ.extend((t, st) for t in tg)
+            return
         if op == 0x60 or op == 0x6B:
             if st.s is None or st.s == 0:
                 exits.append((st.d, st.db))
+            return
+        if op in SOFT_CALLS:                        # BRK / COP as a call: the handler returns by RTI
+            st = st.copy()
+            st.a = st.x = st.y = st.c = U
+            succ.append((nxt, st))
             return
         if op in END_OPS:
             return

@@ -71,10 +71,9 @@ def _bank_form(E, V, bank):
     vb = (V >> 16) & 0xFF
     if vb == bank:
         return E
-    if (vb & 0x3F) == bank:
-        return "$3FFFFF & (%s)" % E
-    if (vb & 0x7F) == bank:
-        return "$7FFFFF & (%s)" % E
+    for mask in M.mirror_masks:
+        if (vb & mask) == bank:
+            return "$%02XFFFF & (%s)" % (mask, E)
     if (vb | 0xC0) == bank:
         return "$C00000 | (%s)" % E
     if (vb | 0x80) == bank:
@@ -88,10 +87,12 @@ def _bank_byte_form(E, V, val):
     vb = (V >> 16) & 0xFF
     if vb == val:
         return "^(%s)" % E if not E.replace("_", "").isalnum() else "^%s" % E
-    if (vb & 0x3F) == val:
-        return "^(%s) & $3F" % E
-    if (vb & 0x7F) == val:
-        return "^(%s) & $7F" % E
+    for mask in M.mirror_masks:
+        if (vb & mask) == val:
+            return "^(%s) & $%02X" % (E, mask)
+    for high in (0x80, 0xC0):                   # the FastROM or whole-bank view of a label that runs below $80
+        if (vb | high) == val:
+            return "^(%s) | $%02X" % (E, high)
     return None
 
 
@@ -269,16 +270,16 @@ class Finder:
 
     # ---------------------------------------------------------------- pushed return addresses
     def retaddr(self):
-        """`pea imm` / `lda #imm : pha` with imm+1 the start of a labelled instruction in the bank the
+        """`pea imm` / `lda #imm : pha` (or X, Y) with imm+1 the start of a labelled instruction in the bank the
         code runs in, or `pea imm : jml [hook]` with imm+1 the instruction after the jump: a return address pushed for a later RTS/RTL (the value is label-1)."""
         p = self.p
         for off in p.insn_offs:
             ins = p.insn[off]
             if ins.op == 0xF4:
                 pass
-            elif ins.op == 0xA9 and ins.ln == 3:
+            elif ins.op in (0xA9, 0xA2, 0xA0) and ins.ln == 3:
                 n = p.insn.get(off + 3)
-                if n is None or n.op != 0x48:
+                if n is None or n.op != {0xA9: 0x48, 0xA2: 0xDA, 0xA0: 0x5A}[ins.op]:
                     continue
             else:
                 continue
@@ -287,6 +288,15 @@ class Finder:
                 continue
             jump = p.insn.get(off + ins.ln)         # `pea next-1 : jml [hook]`: a call through a pointer, no label needed
             called = ins.op == 0xF4 and jump is not None and OPS[jump.op][0] in ("JMP", "JML") and jump.off + jump.ln == t
+            if ins.op != 0xF4:                      # `ldy #next-1 : phy : pha : rts`: the RTS calls what A holds
+                q, last = off + ins.ln, None
+                for _ in range(8):
+                    last = p.insn.get(q)
+                    if last is None or OPS[last.op][0] in STOP - {"REP", "SEP"}:
+                        break
+                    q += last.ln
+                called = last is not None and last.op in (0x60, 0x6B) and last.off + last.ln == t
+                jump = last if called else jump
             if t not in p.labels and not called:
                 continue
             E, V = target_expr(p, t)
@@ -310,7 +320,7 @@ class Finder:
             return
         for off in p.insn_offs:
             ins = p.insn[off]
-            if ins.op not in (0x20, 0x22) or ins.tgt not in decl:
+            if ins.op not in (0x20, 0x22, 0x4C, 0x5C, 0x80, 0x82) or ins.tgt not in decl:
                 continue
             reg, bank = decl[ins.tgt]
             cellarg = int(reg[1:], 16) if reg.startswith("$") else None

@@ -105,12 +105,12 @@ class CodeRange:
 
 
 class Table:
-    __slots__ = ("start", "end", "site", "call", "module", "bank", "m", "x", "entries")
+    __slots__ = ("start", "end", "site", "call", "module", "bank", "m", "x", "entries", "minus1")
 
 
 class ImmPtr:
     """An immediate operand that is the low word of a code address (found by the tracer)."""
-    __slots__ = ("site", "target", "module", "slot")
+    __slots__ = ("site", "target", "module", "slot", "minus1")
 
 
 def _lines(path, keep_hash=False):
@@ -184,10 +184,11 @@ class DB:
         self.noexit = set()
         self.mxforce = {}           # run address -> (m or None, x or None): `setmx` lines
         self.preserve = set()
+        self.returns = {}           # run address of a routine -> (m, x) at its return: `returns` lines
         self.skipcall = set()
         self.tablelen = {}          # site addr -> count
         self.notcode = []           # (start, end)
-        self.immslots = []          # (start, end, operand, m, x): stores of code addresses
+        self.immslots = []          # (start, end, operand, m, x, minus1): stores of code addresses
         self.ptrfield_seeds = []    # (addr, size, bank, file, line) from `ptrfield`
         self.units = []             # (start, end, file, line): ranges that move only as one piece
         self.aligns = []            # (start, end, n, file, line): ranges that move only by multiples of n
@@ -196,8 +197,9 @@ class DB:
         self.wramptr_seeds = []     # (RAM address, size, bank, stride, count, file, line): pointer cells in
                                     # WRAM by hand (tools/emu/wramptr.py decl; not used by the build)
         self.wramstack_seeds = []   # (first RAM address, last RAM address, (banks), file, line): stack memory
-        self.hooks = []             # (RAM cell, m, x): 24-bit cells that hold the address of code
+        self.hooks = []             # (RAM cell, m, x, minus1): 24-bit cells that hold the address of code
         self.immargs = []           # (routine, register, slot, m, x, bank register): routines that store a register into a code slot
+        self.codetables = []        # (start, end, bank, m, x, minus1, site, file, line): tables of code addresses by hand
         self.ijumps = []            # (site, slot or None, [targets], file, line): indirect jump targets
         self.entries = []           # (addr, {"D": v, "DB": v}, file, line): asserted entry states
         self.code = []
@@ -427,6 +429,14 @@ class DB:
                 a = self._addr(t[1], path, n)
                 if a is not None:
                     self.preserve.add(a)
+            elif cmd == "returns" and len(t) == 4:
+                # returns <routine> m16 x16: its caller goes on with these widths, whatever the paths say
+                a = self._addr(t[1], path, n)
+                mx = dict(filter(None, map(parse_mx, t[2:])))
+                if len(mx) != 2:
+                    self.problem("error", path, n, "want: returns <routine> m8|m16 x8|x16")
+                elif a is not None:
+                    self.returns[a] = (mx["m"], mx["x"])
             elif cmd in ("nobranch", "noexit") and len(t) == 2:
                 a = self._addr(t[1], path, n)
                 if a is not None:
@@ -509,29 +519,34 @@ class DB:
                 except ValueError:
                     self.problem("error", path, n, "bad slot operand %r" % t[2])
                     continue
-                m, x = 0, 0
+                m, x, less = 0, 0, 0
                 for tok in t[3:]:
                     mx = parse_mx(tok)
                     if mx and mx[0] == "m":
                         m = mx[1]
                     elif mx:
                         x = mx[1]
+                    elif tok == "minus1":
+                        less = 1
+                    else:
+                        self.problem("error", path, n, "want: immslot <range> <operand> [m8|m16] [x8|x16] [minus1]")
                 if rg:
-                    self.immslots.append((rg[0], rg[1], slot, m, x))
+                    self.immslots.append((rg[0], rg[1], slot, m, x, less))
             elif cmd == "hook" and len(t) >= 2:
                 # hook <cell> [m8|m16] [x8|x16]: a 24-bit RAM cell that holds the address of code (a JML in
                 # RAM, or the operand of `jml [cell]`): a 16-bit immediate stored there together with a
-                # bank byte stored at cell+2 is code, entered with the given widths (default 16)
+                # bank byte stored at cell+2 is code, entered with the given widths (default 16). minus1: the
+                # cell holds the address before the code, for a push and RTS
                 try:                                   # $0125 or 7E:0125
                     a = parse_num(t[1]) if t[1].startswith("$") else parse_addr(t[1])
                 except ValueError:
                     a = None
-                wid = [parse_mx(tok) for tok in t[2:]]
+                wid = [parse_mx(tok) for tok in t[2:] if tok != "minus1"]
                 if a is None or None in wid:
-                    self.problem("error", path, n, "want: hook <cell> [m8|m16] [x8|x16]")
+                    self.problem("error", path, n, "want: hook <cell> [m8|m16] [x8|x16] [minus1]")
                     continue
                 wid = dict(wid)
-                self.hooks.append((a, wid.get("m", 0), wid.get("x", 0)))
+                self.hooks.append((a, wid.get("m", 0), wid.get("x", 0), int("minus1" in t[2:])))
             elif cmd == "ptrarg" and len(t) >= 4:
                 # ptrarg <routine> X|Y|A bank=A.lo|A.hi|BB: at a call of <routine> the register holds a
                 # data address whose bank is the low/high byte of A (or BB). `$cell` instead of a
@@ -614,6 +629,24 @@ class DB:
                     continue
                 if a is not None:
                     self.immargs.append((a, reg, slot, m, x, breg))
+            elif cmd == "codetable" and len(t) >= 2:
+                # codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]: every word is the address of code in the bank
+                # (default: the table's own), or with minus1 the address before it, as RTS takes it.
+                # site: the RTS, RTL or JMP that goes to the entries
+                plus = len(t) > 2 and t[2].startswith("+")
+                rg = self._range(t[1], path, n, t[2] if plus else None)
+                pos, kv = _kv(t[3 if plus else 2:])
+                mx = dict(filter(None, map(parse_mx, pos)))
+                bank = kv.get("bank")
+                if rg is None:
+                    continue
+                if (rg[1] - rg[0]) % 2 or len(mx) != 2 or [w for w in pos if parse_mx(w) is None and w != "minus1"] or \
+                        set(kv) - {"bank", "site"} or (bank and not re.match(r"^[0-9A-Fa-f]{2}$", bank)):
+                    self.problem("error", path, n, "want: codetable <range> m8|m16 x8|x16 [bank=BB] [minus1] [site=<jump>]")
+                    continue
+                site = self._addr(kv["site"], path, n) if "site" in kv else None
+                self.codetables.append((rg[0], rg[1], int(bank, 16) if bank else rg[0] >> 16, mx["m"], mx["x"],
+                                        int("minus1" in pos), site, path, n))
             elif cmd == "ijump" and len(t) >= 3:
                 # ijump <site> slot=<operand> | <target> ...: targets of the JMP (abs) at <site>
                 a = self._addr(t[1], path, n)
@@ -677,6 +710,7 @@ class DB:
                 tb.start, tb.end = rg
                 tb.module = mod
                 tb.call = "call" in pos
+                tb.minus1 = int("minus1" in pos)
                 try:
                     tb.site = parse_addr(kv["site"]) if "site" in kv else None
                     tb.bank = int(kv["bank"], 16) if "bank" in kv else (tb.start >> 16)
@@ -692,6 +726,7 @@ class DB:
                     ip.site, ip.target, ip.module = a, b, mod
                     _, kv = _kv(t[3:])
                     ip.slot = parse_num(kv["slot"]) if "slot" in kv else None
+                    ip.minus1 = int("minus1" in t[3:])
                     self.immptrs.append(ip)
             else:
                 self.problem("error", path, n, "unknown code line %r" % s)

@@ -509,7 +509,7 @@ class Program:
                 continue
             if merged and o < merged[-1][1]:
                 m = merged[-1]
-                if (o - m[0]) % 2 or tb.bank != m[2].bank:
+                if (o - m[0]) % 2 or tb.bank != m[2].bank or tb.minus1 != m[2].minus1:
                     self.problem("error", "jump table %s overlaps the one at %s out of step" % (fa(tb.start), fa(m[2].start)))
                     continue
                 m[1] = max(m[1], e)
@@ -523,7 +523,7 @@ class Program:
             for i in range(o, e, 2):
                 w = img[i] | (img[i + 1] << 8)
                 # a zero word is an empty entry, not a pointer to the routine at bank offset 0
-                t = to_off((tb.bank << 16) | w) if w else None
+                t = to_off((tb.bank << 16) | (w + tb.minus1) & 0xFFFF) if w else None
                 if t is not None and (t >= n or self.region_of(t) is None):
                     t = None
                 ents.append(t)
@@ -544,7 +544,7 @@ class Program:
                 continue
             ins = self.insn[s]
             if OPS[ins.op][1] not in ("im", "ix") or ins.ln != 3 or self.value(t) is None \
-                    or ins.val != (self.value(t) & 0xFFFF):
+                    or ins.val != (self.value(t) - ip.minus1 & 0xFFFF):
                 self.problem("error", "immptr %s does not match the instruction" % fa(ip.site))
                 continue
             self.immptr[s] = t

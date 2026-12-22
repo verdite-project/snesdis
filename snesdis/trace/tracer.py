@@ -11,7 +11,7 @@ Calls are followed with per-(target, m, x) exit-state summaries, so the state af
 is the state the callee really returns with.
 """
 import sys, json, collections
-from snesdis.c816 import OPS, TRAPS, oplen, to_off
+from snesdis.c816 import OPS, TRAPS, SOFT_CALLS, oplen, to_off
 from snesdis.mapping import M
 
 BAD = {0x00: "BRK", 0x02: "COP", 0xDB: "STP", 0x42: "WDM"}
@@ -69,6 +69,7 @@ class Tracer:
         self.forbid = set()                   # image offsets that must never be decoded as code
         self.nobranch = set()                 # conditional branches whose taken edge is not followed
         self.noexit = set()                   # RTS/RTL that are not a return of their routine
+        self.returns = {}                     # run address of a routine -> (m, x) its caller goes on with
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
 
     # ------------------------------------------------------------------
@@ -121,7 +122,7 @@ class Tracer:
                 if k == 1 and self.strict:
                     self.pl_fail = (pc, 910); return False      # joins traced code in a state it never runs in
                 op = rom[off]
-                if op in BAD and op not in TRAPS:
+                if op in BAD and op not in TRAPS and op not in SOFT_CALLS:
                     self.pl_fail = (pc, 23); return False
                 if self.strict:
                     if op in self.rare_ops or off in self.tabledata:
@@ -184,9 +185,9 @@ class Tracer:
                             self.pl_fail = (pc, 908); return False  # call into the I/O area
                     elif t in self.blacklist or t in self.preserve:
                         pass
-                    elif (rom[to] in BAD and rom[to] not in TRAPS) or self.kind[to] == 2:
+                    elif (rom[to] in BAD and rom[to] not in TRAPS and rom[to] not in SOFT_CALLS) or self.kind[to] == 2:
                         self.pl_fail = (pc, 65); return False
-                    elif self.strict and self.kind[to] == 0 and (to in self.tabledata or (op == 0x22 and M.bank_of(to) not in self.code_banks)):
+                    elif self.strict and self.kind[to] == 0 and (to in self.tabledata or (op == 0x22 and self.code_banks and M.bank_of(to) not in self.code_banks)):
                         self.pl_fail = (pc, 903); return False
                     elif self.kind[to] == 1:
                         self.pl_known_calls += 1
@@ -272,6 +273,7 @@ class Tracer:
     def do_return(self, m, x, ctx):
         if ctx is None:
             return
+        m, x = self.returns.get(ctx[0], (m, x))
         if (m, x) not in self.summary[ctx]:
             self.exit_site[(ctx, m, x)] = self._lastpc
             self.summary[ctx].add((m, x))
@@ -355,7 +357,7 @@ class Tracer:
                 if op in TRAPS:               # a deliberate stop: the path ends here
                     self.diag["trap"].append((pc, ctx[0] if ctx else None))
                     break
-                if op in BAD:
+                if op in BAD and op not in SOFT_CALLS:
                     self.diag["bad_" + BAD[op]].append((pc, ctx[0] if ctx else None))
                     self.badlog.append((pc, m, x, ctx))
                     if op != 0x42:
@@ -583,7 +585,14 @@ class Tracer:
                         pass
                     return (bank << 16) | addr
                 return None
-            elif op in (0xDA, 0x5A):
+            elif op in (0xDA, 0x5A):     # PHX / PHY; LDY #return-1 : PHY : PHA : RTS calls what A holds
+                if not x and bal >= 0 and i > 0 and hs[i - 1][0] == (0xA2 if op == 0xDA else 0xA0):
+                    bank = pc >> 16
+                    if is_long and i > 2 and hs[i - 2][0] == 0x48 and hs[i - 2][2] and hs[i - 3][0] == 0xA9:
+                        bank = hs[i - 3][1] & 0xFF
+                    t = (bank << 16) | (hs[i - 1][1] + 1) & 0xFFFF
+                    if to_off(t) is not None and self.plausible(t, m, x):
+                        return t
                 bal += 1 if x else 2
             elif op in (0x0B, 0xD4):
                 bal += 2
