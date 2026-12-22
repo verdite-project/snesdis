@@ -36,6 +36,7 @@ LOCAL_RE = re.compile(r"^[a-z][A-Za-z0-9_]*$")
 CAMEL_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
 PASCAL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 CONST_RE = re.compile(r"^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$")
+PLAIN_TYPES = ("bytes", "words", "longs", "text", "fill")      # data types that print numbers
 
 
 def style_checks(database, prog, out):
@@ -172,6 +173,23 @@ def align_checks(database, prog, g, out):
             out.append(Problem("warning", f, l, "align %s-%s: the file is `fixed` and never moves" % (fa(s), fa(e))))
 
 
+def dead_ptrfields(database, prog, out):
+    """`ptrfield` lines on bytes that data.txt types as plain numbers: the type wins and the field stays a number,
+    so the address in it does not follow a move."""
+    said = set()
+    for (a, _size, _bank, file, line) in database.ptrfield_seeds:
+        o = to_off(a)
+        if o is None or o in prog.ptr_fields or (file, line) in said:
+            continue
+        for d in prog.datadefs:
+            if d.args["_off"] <= o < d.args["_end"] and d.type in PLAIN_TYPES:
+                said.add((file, line))
+                out.append(Problem("warning", file, line, "ptrfield %s has no effect: %s:%d types %s-%s as %s; split "
+                                   "that range around the pointer" % (fa(a), os.path.basename(d.file), d.line,
+                                                                      fa(d.start), fa(d.end), d.type)))
+                break
+
+
 def code_overlaps(database, out):
     prev = None
     for c in database.code:
@@ -202,6 +220,7 @@ def main(argv=None):
         context_checks(database, prog, g, style)
     code_overlaps(database, extra)
     align_checks(database, prog, g, extra)
+    dead_ptrfields(database, prog, extra)
     codec_labels_fresh(database, extra)
     from snesdis import unrefcheck
     unref_notes = unrefcheck.check(prog, extra, Problem)

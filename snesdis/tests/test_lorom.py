@@ -122,6 +122,13 @@ class LoRom(unittest.TestCase):
             self.assertRegex(f.read(), r"(?m)^82:8000\t83:0000\t828000$")
         self.assertNotIn("nothing moved", out)
 
+    def test_a_pointer_line_without_effect_is_said(self):
+        """A pointer inside bytes typed as numbers stays a number: lint names both lines."""
+        g = self.prepare(seeds=["ptrfield 82:8004 ptr16 bank=82"])
+        self.assertNotIn("has no effect", g.run("lint")[1])
+        g.write("db/modules/data/data.txt", "82:8000-82:8010 bytes\n")
+        self.assertIn("ptrfield 82:8004 has no effect: data.txt:1 types", g.run("lint")[1])
+
     def test_nothing_moved_is_said(self):
         self.prepare()
         self.build("none", "WARNING: nothing moved", "--shift", "none")

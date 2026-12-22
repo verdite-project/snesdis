@@ -221,7 +221,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller |
 | `ptrimm <address> bank=BB [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less) |
 | `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
-| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data |
+| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. No effect on bytes that `data.txt` types as numbers or text (`lint` warns): split that range around the pointer |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` | reached by computed offsets: moves only as one piece |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
