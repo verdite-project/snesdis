@@ -17,6 +17,7 @@ python tools/emu/selftest.py       # is the harness telling the truth here? (--q
 - [Jobs](#jobs)
 - [Start states](#start-states)
 - [The sample](#the-sample)
+- [Faults put back](#faults-put-back)
 - [What belongs to the game](#what-belongs-to-the-game)
 
 ## Runs
@@ -140,7 +141,8 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
   files, the emulator core and the harness code that makes results. `--fresh-base` plays it again and fails when anything differs.
 - **`OUT/manifest.json`** holds the same facts; `run` goes on with a folder only when they are unchanged, and says what is not. Do not edit the
   package while a run is on: the workers notice and stop.
-- **`--workers`** defaults to the number of processors less two. Each takes about 200 MB. Jobs are handed out one by one, the longest first.
+- **`--workers`** defaults to the number of processors less two. Each takes about 200 MB. One job on one ROM is handed out at a time, the longest first, so
+  a long job is played on all moved ROMs at once.
 - **A worker that dies** (the emulator's core can crash) is started again, up to `--respawns` times, and its job goes back to the others. A job without a result makes
   `run` and `summary` fail; the same command runs the rest.
 - `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
@@ -157,8 +159,41 @@ python tools/emu/jobcmp.py sample LIST... --states DIR --out SAMPLE --jobs 50
 python tools/emu/movedcheck.py build/x --sample
 ```
 
-First the fewest frames in which every kind of action, requirement, start state, input profile, optional field, family of ids and
-recorded kind of difference occurs once; then the jobs that add most code per frame. It is for every day. It is not the proof.
+`jobcmp.py sample` takes the fewest frames in which every kind of action, requirement, start state, input profile, optional field, family of
+ids and recorded kind of difference occurs once; then the jobs that add most code per frame. It needs nothing but a list that has been run, so it is
+the way to a first sample. It does not say whether the sample finds a wrong pointer: for that see below. A sample is for every day. It is not the proof.
+
+**`movedcheck.py` does not play what has passed.** It always builds the moved ROMs. When they, their shift maps, the lists with every job and input
+script, the recorded results, the package, the plug-in, the profile and the emulator core are all what they were at a run that passed, it prints
+`PASSED BEFORE, NOTHING PLAYED` and ends. A change of names or documents is such a case. `--force` plays all the same. The start states of the moved ROMs are made
+while the jobs that need none are already running.
+
+## Faults put back
+
+A list that runs much code need not notice a wrong pointer in it. Measure it with faults whose place is known:
+
+```
+python tools/emu/faults.py pick --rom build/rot --seed 1 --out made_up.tsv          # made-up faults, at random; add the real ones by hand
+python tools/emu/faults.py build FAULTS build/f --rom rot=build/rot --shift rot=rotate       # a moved ROM and start states for each
+python tools/emu/faults.py record LIST... --states DIR                              # once: what each job reads of the ROM, and when
+python tools/emu/faults.py touch FAULTS LIST... --states DIR                        # which jobs can notice a fault at all
+python tools/emu/faults.py play FAULTS LIST... --dir build/play --roms build/f --states DIR
+python tools/emu/faults.py choose FAULTS LIST... --dir build/play --states DIR --rom rot=build/rot --frames 80000 --out SAMPLE --cuts CUT.jsonl
+python tools/emu/faults.py table FAULTS SAMPLE LIST... --dir build/play             # fault by list
+```
+
+- **The faults** are real ones, put back one at a time (`old`: the bytes of the original; `bank`: the wrong bank; `db`: the database without a line),
+  and made-up ones of the same kinds in other parts of the ROM. Every fault has a group. `known` and `choose` are for choosing the jobs; `measure` is
+  not looked at when choosing, and only the share of *these* that the sample catches says how good it is.
+- **Caught** means: the job does not give its recorded result on the faulty ROM, or does not do what it must, or a start state cannot be made. The job must have a
+  recorded result on the ROM without the fault.
+- **Only jobs that read the bytes are played.** A job that never reads or executes the bytes of a fault plays the same with and without it. `record`
+  notes from the emulator's code/data log at which frame a job reads each byte first. A fault that no job reads is caught by no job: write a job for that
+  place, or write down that it is not covered. (A fault of the *layout*, where many things move, has no such bytes: name the jobs with `--jobs`.)
+- **`choose`** takes the cheapest set that catches all it can, then fills up to `--frames` with what reads the most address fields that no
+  chosen job reads. With `--code` it counts new code as well (for the milestone list). A long job that is useful at its start only becomes a job
+  of its own, `ID_cN`, in the list `--cuts`; the job it is cut from stays. Give the new list its recorded results from a run on good ROMs
+  (`jobcmp.py run`, then `summary --write-expect FILE`).
 
 ## What belongs to the game
 
