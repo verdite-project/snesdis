@@ -754,7 +754,10 @@ class Program:
 
     # ------------------------------------------------------------------ routines
     def falls_into(self, off):
-        """True when execution can reach `off` from the instruction before it."""
+        """True when execution can reach `off` from the instruction before it, or from the COP or BRK whose
+        parameters end there (`cop` and `brk` lines)."""
+        if off in self.resumed:
+            return True
         p = self.prev_insn(off)
         return p is not None and p.op not in TERMINATORS
 
@@ -776,12 +779,14 @@ class Program:
                     R.add(o)
             elif lb.kind in ("entry", "local"):
                 forced_not.add(o)
-        # every block of code that nothing falls into and nothing references starts a routine
+        # every block of code that nothing falls into and nothing references starts a routine; what goes on behind the
+        # parameters of a COP or BRK is no such block
+        self.resumed = {to_off(a) + 2 + size for a, (size, _bank, _code) in self.db.copargs.items() if size is not None and to_off(a) is not None}
         prev = None
         for off in self.insn_offs:
             ins = self.insn[off]
             fall = prev is not None and prev.off + prev.ln == off and prev.op not in TERMINATORS
-            if not fall and off not in self.refs:
+            if not fall and off not in self.refs and off not in self.resumed:
                 R.add(off)
             prev = ins
         for o, pfx in self.override_labels.items():

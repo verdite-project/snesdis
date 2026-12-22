@@ -193,6 +193,32 @@ fourth: .byte $02, $77
             self.assertNotEqual(words[0], n["case3"] & 0xFFFF, spec)
             self.assertEqual([rom[w & 0x7FFF] for w in words], [0x1A, 0x3A, 0x1A], spec)
 
+    def test_code_behind_parameters_starts_no_routine(self):
+        """A script stays one routine: neither what goes on behind a COP nor the target of its branch starts another."""
+        source = """three:  .byte $02, $20, $05                         ; a branch
+        .addr .loword(inner)
+        inc a
+        .byte $02, $21, $05
+        dec a
+inner:  tax
+        .byte $02, $20, $05
+        .addr .loword(last)
+        rts
+last:   tay
+        .byte $02, $22, $05                         ; the program does not go on behind this one
+        inc a
+        rts
+        brk"""
+        game, _out = self.parameters(("cop $20 3 code16=1", "cop $21 1", "cop $22 1 end"), source)
+        game.run("reloc")
+        code, out = game.run("build", "--build-dir", "build/x")
+        self.assertEqual(code, 0, out)
+        text = game.read("build", "x", "src", "main", "bank80.s")
+        text = text[text.index("sub_%06X:" % game.names["three"]):]
+        self.assertRegex(text, r"\.addr \.loword\(@loc_%06X\)\n    inc a\n" % game.names["inner"])
+        self.assertIn("\n@loc_%06X:" % game.names["last"], text)
+        self.assertEqual(text.count("\nsub_"), 0, text)
+
     def test_table_of_other_kinds_behind_a_list(self):
         """Condition and table count from behind the list; a table can hold data addresses and long ones."""
         source = """three:  .byte $02, $20
