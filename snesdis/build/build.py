@@ -811,6 +811,8 @@ def shift_report(prog, g, built, build_dir, quiet):
     print("SHIFTED BUILD %s: %s (%d bytes moved; details in %s)" % (
         "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"),
         res.count["moved"], os.path.relpath(os.path.join(build_dir, "shift-report.txt"), ROOT).replace("\\", "/")))
+    if ok and not quiet:
+        print("note: this checks the addresses the database knows. What the running game uses beside them: tools/emu/audit.py")
     if g.moves:
         print(MOVE_NOTE)
     if raw:

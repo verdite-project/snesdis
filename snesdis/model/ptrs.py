@@ -115,6 +115,7 @@ class Finder:
 
     def run(self):
         self.tables = {}         # table start off -> (entries, bank, reason)
+        self.first_target = {}   # table start off -> the lowest offset behind the start that an entry points at
         self.tables24 = {}       # table start off -> (entries, reason)
         self.ptrimms()
         self.jmlstubs()
@@ -1049,6 +1050,7 @@ class Finder:
             old = self.tables.get(to)
             if old is None or old[0] < n:
                 self.tables[to] = (n, bank, why)
+                self.first_target[to] = lowest
 
     def _near_bank_store(self, off, cell):
         """The bank byte stored to `cell` by `ld? #b : st? cell` within 16 instructions after (then

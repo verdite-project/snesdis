@@ -1,0 +1,497 @@
+"""audit.py -- what does the running game use that the database does not know?
+
+    python tools/emu/audit.py --inputs SCRIPT [--inputs SCRIPT ...] [--rom ROM] [--frames N]
+                              [--moved BUILD_DIR ...] [--banks] [--all] [--workers N] [--out DIR]
+
+The static check of a moved ROM (docs/relocation.md) sees only the addresses the database knows. This
+plays the ORIGINAL once, from power-on, follows every byte from the ROM through registers, work RAM,
+stack, block moves and DMA, and lists what the database is missing:
+
+    code        instructions that ran and are not code in the database, or are with other register widths
+    pointers    words in data that were used as addresses of the ROM and are numbers in the database
+    operands    the same for constants and operands of instructions
+    wrong bank  words that are addresses in the database, but of another bank than the one they were used in
+    no origin   addresses of the ROM made by arithmetic from which no address can be traced (for information,
+                unless --moved says that the target moved)
+    compared    numbers compared with an address the database knows (the end of a table, for example)
+
+with the line for db/ that would say so, where one follows. Each finding is an address a moved ROM gets
+wrong when the thing it points at has moved. With --moved, the findings whose target did move in that build
+are listed first: those are the faults to expect there. Exit status 0: nothing missing. It speaks for the
+code this input ran and for nothing else, and it says nothing about a missing `unit` (a table reached
+from its neighbour's address).
+
+`ramptr.tsv` in the output folder lists the work RAM that held addresses, for `wramptr.py decl --seen`.
+`db/audit_ok.txt` holds findings that were looked at and need nothing: `<address> <reason>`, the address
+of the ROM byte or of the instruction as printed.
+
+The accounting is a small C program (native/origins.c); it is compiled once, with the compiler that
+built the assembler, into the ext/ folder.
+"""
+import argparse
+import collections
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+from snesdis.cli import command
+from snesdis.emu.env import M, P, ROM, ROOT
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.join(HERE, "native", "origins.c")
+NONE = 0xFFFFFFFF
+RAM = 0x1000000                                     # an instruction in work RAM
+
+# the order is that of the enums in origins.c
+OPERATIONS = ("", "LDA LDX LDY STA STX STY STZ ADC SBC AND ORA EOR CMP CPX CPY BIT INC DEC ASL LSR ROL ROR TSB TRB INX DEX INY DEY "
+              "TAX TAY TXA TYA TXY TYX TCD TDC TCS TSC TXS TSX XBA PHA PHX PHY PHD PHB PHK PHP PLA PLX PLY PLD PLB PLP "
+              "PEA PEI PER MVN MVP JMP JML JSR JSL RTS RTL RTI")
+MODES = {"imp": 0, "acc": 1, "im": 2, "ix": 2, "i8": 2, "d": 3, "dx": 4, "dy": 5, "di": 6, "dxi": 7, "diy": 8, "dil": 9, "dily": 10,
+         "sr": 11, "sry": 12, "a": 13, "ax": 14, "ay": 15, "al": 16, "alx": 17, "ai": 18, "axi": 19, "ail": 20, "r": 21, "rl": 21, "bm": 22}
+USES = ("pointer in RAM", "index", "operand", "jump through it", "return to it", "DMA source", "HDMA table", "address in an HDMA table",
+        "block move source", "compared", "bank", "equal to an address in a comparison", "wrong bank")
+COMPARE, BANK, SAME, WRONG = 9, 10, 11, 12
+FORMAT = "[ByteCode,11] [P,2h] [SP,4h] [D,4h] [DB,2h] [A,4h] [X,4h] [Y,4h][EffectiveAddress,10][Align,60]"
+
+Find = collections.namedtuple("Find", "use pc org hi bank by arith tmin tmax vmin first count")
+
+
+# ------------------------------------------------------------------------------ the C program
+def compiler():
+    return shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+
+
+def program():
+    """Path of the compiled origins.c; compiled when the source is new."""
+    from snesdis import toolchain
+    with open(SOURCE, "rb") as f:
+        key = hashlib.sha256(f.read()).hexdigest()[:12]
+    path = os.path.join(toolchain.EXT_ROOT, "origins", "origins-%s%s" % (key, toolchain.EXE))
+    if not os.path.isfile(path):
+        cc = compiler()
+        if not cc:
+            raise SystemExit("no C compiler (gcc / cc / clang) on PATH")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.%d" % (path, os.getpid())
+        r = subprocess.run([cc, "-O2", "-o", tmp, SOURCE], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit("compile failed: %s\n%s" % (SOURCE, r.stderr))
+        os.replace(tmp, path)
+    return path
+
+
+def bank_shift():
+    return 15 if M.mode == "lorom" else 16
+
+
+def write_config(path, rom, known):
+    """rom: the image; known: a byte per ROM byte, 0 = a number, 1 = part of an address the database knows,
+    2 + n = part of the low 16 bits of an address in ROM bank n (file offset >> bank_shift())."""
+    from snesdis.c816 import OPS
+    ops = OPERATIONS[1].split()
+    pages = [M.rom_off(i << 13) for i in range(2048)]
+    vec = [int.from_bytes(rom[i:i + 2], "little") for i in (M.rom_off(a) for a in (0xFFEA, 0xFFEE, 0xFFE4, 0xFFE6, 0xFFFA, 0xFFFE))]
+    vec = [v for i, v in enumerate(vec) if v or i == 0]             # the first is the NMI: it counts the frames
+    with open(path, "wb") as f:
+        f.write(b"ORG1" + struct.pack("<I", len(rom)))
+        f.write(struct.pack("<2048I", *[NONE if p is None else p for p in pages]))
+        f.write(bytes(ops.index(mn) + 1 if mn in ops else 0 for mn, _ in OPS))
+        f.write(bytes(MODES[mode] for _, mode in OPS))
+        f.write(struct.pack("<I%dI" % len(vec), len(vec), *vec))
+        f.write(struct.pack("<I", bank_shift()))
+        f.write(bytes(rom) + bytes(known))
+
+
+def read_result(path):
+    """-> (header {name: number}, {file offset: (width bits, instruction before)}, [Find],
+    {(work RAM offset, bank) that held an address})"""
+    ran, finds, held = {}, [], set()
+    with open(path, encoding="ascii") as f:
+        t = f.readline().lstrip("#").split()
+        head = dict(zip(t[::2], map(int, t[1::2])))
+        for line in f:
+            t = line.split()
+            if t[0] == "X":
+                ran[int(t[1], 16)] = (int(t[2]), int(t[3], 16))
+            elif t[0] == "P":
+                held.add((int(t[1], 16), M.canon(int(t[2], 16) << bank_shift()) >> 16))
+            else:
+                v = [int(x, 16) for x in t[1:]]
+                v[0], v[6], v[10], v[11] = int(t[1]), int(t[7]), int(t[11]), int(t[12])
+                by = M.rom_off(v[5])                # an address as it ran, like pc
+                v[5] = by if by is not None else v[5] | RAM
+                if v[0] in (COMPARE, SAME):
+                    v[7], v[8] = (M.canon(t & 0xFFFFFF) if t & RAM else t for t in v[7:9])
+                finds.append(Find(*v))
+    return head, ran, finds, held
+
+
+def merge(results):
+    head, ran, finds, held = collections.Counter(), {}, {}, set()
+    for h, r, fs, p in results:
+        head.update(h)
+        held |= p
+        for o, (bits, frm) in r.items():
+            ran[o] = (ran[o][0] | bits, ran[o][1]) if o in ran else (bits, frm)
+        for f in fs:
+            k = (f.use, f.pc, f.org)
+            g = finds.get(k)
+            finds[k] = f if g is None else g._replace(arith=f.arith | g.arith, tmin=min(f.tmin, g.tmin), tmax=max(f.tmax, g.tmax),
+                                                      vmin=min(f.vmin, g.vmin), count=f.count + g.count)
+    return head, ran, sorted(finds.values()), held
+
+
+# -------------------------------------------------------------------------------- one run
+def record(rom, inputs, frames, config, out):
+    """Play the ROM with the trace going into the C program."""
+    from snesdis.emu import inputs as inp
+    from snesdis.emu import mesen
+    pipe = r"\\.\pipe\%saudit_%d" % (P.name, os.getpid())
+    p = subprocess.Popen([program(), config, out, pipe], stdout=subprocess.PIPE, text=True)
+    m = None
+    try:
+        if p.stdout.readline().strip() != "ready":
+            raise SystemExit("origins did not start")
+        src = inp.InputSource.from_file(inputs)
+        frames = frames or src.total_frames()
+        ctx = type("Ctx", (), {})()
+        m = mesen.Mesen(out + ".home")
+        m.load(rom)
+        ctx.m, ctx.frame, ctx.rom = m, 0, rom
+        m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
+
+        def on_frame(m_, _f):
+            ctx.frame += 1
+            m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
+        m.trace_options(FORMAT)
+        m.dll.StartLogTraceToFile(pipe.encode("ascii"))
+        m._trace_on = True
+        m.run(on_frame, frames)
+        m.trace_stop()
+        if p.wait(600):
+            raise SystemExit("origins failed")
+    finally:
+        if m is not None:
+            m.close()
+        if p.poll() is None:
+            p.kill()                                # our own child
+    shutil.rmtree(out + ".home", ignore_errors=True)
+
+
+# ----------------------------------------------------------------------------- the database
+class Known:
+    """What the database says: address bytes, code, labels."""
+
+    def __init__(self):
+        from snesdis import db as dbmod
+        from snesdis.build import shiftcheck
+        from snesdis.model import analysis
+        from snesdis.source import gen
+        from snesdis.trace import run as tracemod
+        database = dbmod.DB()
+        self.prog = prog = analysis.Program(tracemod.load_image(database), database)
+        g = gen.Generator(prog, None)
+        g.generate()
+        self.bytes = bytearray(M.size)
+        for f in shiftcheck.symbolic_fields(prog, g)[0]:
+            if f.kind not in (shiftcheck.CONST, "number"):
+                known = 1
+                if f.n >= 2 and f.part == "addr" and f.target is not None and f.target < M.size:
+                    known = 2 + (f.target >> bank_shift())
+                for i in range(f.off, min(f.off + f.n, M.size)):
+                    self.bytes[i] = known if i < f.off + 2 else 1
+        self.start = {}                             # instruction start -> (m, x)
+        self.code = bytearray(M.size)
+        for o, ins in prog.insn.items():
+            if o < M.size:
+                self.start[o] = (ins.m, ins.x)
+                for i in range(o, min(o + ins.ln, M.size)):
+                    self.code[i] = 1
+        self.fixed = [(r.off, r.offend) for r in prog.regions if getattr(r, "fixed", False)]
+
+    def place(self, off):
+        """'name+$n' of the routine or data an offset lies in."""
+        if off & RAM:
+            return ""
+        i = self._before(off)
+        return "" if i is None else "%s+$%X" % (self.prog.labels[i].text, off - i) if off - i else self.prog.labels[i].text
+
+    def _before(self, off):
+        import bisect
+        if not hasattr(self, "_lab"):
+            self._lab = sorted(o for o in self.prog.labels if o < M.size)
+        i = bisect.bisect_right(self._lab, off) - 1
+        return self._lab[i] if i >= 0 else None
+
+
+def accepted():
+    path = os.path.join(ROOT, "db", "audit_ok.txt")
+    out = {}
+    if os.path.isfile(path):
+        from snesdis.c816 import parse_addr
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                t = line.split("#")[0].split(None, 1)
+                if t:
+                    if len(t) < 2:
+                        raise SystemExit("db/audit_ok.txt:%d: give a reason" % n)
+                    out[M.rom_off(parse_addr(t[0]))] = t[1].strip()
+    return out
+
+
+# -------------------------------------------------------------------------------- the report
+def fa(a):
+    return "%02X:%04X" % (a >> 16, a & 0xFFFF)
+
+
+def at(off):
+    return "RAM %s" % fa(off & 0xFFFFFF) if off & RAM else fa(M.canon(off))
+
+
+def rows_of(offs):
+    """Offsets -> [(start, stride, count)]: runs of the same step, for one line instead of a hundred."""
+    offs = sorted(set(offs))
+    out, i = [], 0
+    while i < len(offs):
+        j = i + 1
+        step = offs[j] - offs[i] if j < len(offs) else 0
+        while j + 1 < len(offs) and offs[j + 1] - offs[j] == step:
+            j += 1
+        if j < len(offs) and (j - i >= 2 or step == 2):
+            out.append((offs[i], step, j - i + 1))
+            i = j + 1
+        else:
+            out.append((offs[i], 0, 1))
+            i += 1
+    return out
+
+
+def base_of(f, rom):
+    """Is the word in the ROM the address (or the base something small was added to)? The other finds are
+    offsets and indexes that arithmetic has turned into an address of the ROM."""
+    if f.hi == NONE:
+        return False
+    word = rom[f.org] | rom[f.hi] << 8
+    return word == f.vmin or word >= 0x100 and 0 <= f.vmin - word < 0x1000
+
+
+def group(finds, rom, moved=()):
+    """Data findings that belong together: read by the same instruction, target in the same bank -> list of dicts."""
+    out = collections.OrderedDict()
+    for f in finds:
+        g = out.setdefault((f.by, f.tmin >> 16), {"by": f.by, "bank": f.tmin >> 16, "words": {}, "users": collections.Counter(), "uses": set(),
+                                                    "split": False, "far": False, "moved": 0, "first": f.first, "tmin": f.tmin, "tmax": f.tmax})
+        word = rom[f.org] | rom[f.hi] << 8 if f.hi != NONE else None
+        exact = word == f.vmin
+        g["words"][f.org] = g["words"].get(f.org, False) or exact  # some use took the word as it is
+        g["users"][f.pc] += f.count
+        g["uses"].add(f.use)
+        g["split"] |= f.hi != f.org + 1
+        g["far"] |= f.bank != NONE and f.bank == f.org + 2
+        g["moved"] |= any(mv(f.tmin) or mv(f.tmax) for mv in moved)
+        g["first"] = min(g["first"], f.first)
+        g["tmin"], g["tmax"] = min(g["tmin"], f.tmin), max(g["tmax"], f.tmax)
+    return sorted(out.values(), key=lambda g: (-bool(g["moved"]), g["first"]))
+
+
+def proposal(g):
+    """Lines for db/seeds.txt that say what the group of data findings shows."""
+    if g["split"]:
+        return []
+    kind = "ptr24" if g["far"] else "ptr16 bank=%02X" % g["bank"]
+    return ["ptrfield %s %s%s" % (fa(M.canon(o)), kind, " stride=%d count=%d" % (st, n) if n > 1 else "") for o, st, n in rows_of(g["words"])]
+
+
+def moved_by(folder):
+    """-> a function: did this address of the original move in that build?"""
+    from snesdis.emu.wramptr import ShiftMap
+    pieces = [(a, e) for a, e, n in ShiftMap(os.path.join(folder, "shift-map.tsv")).pieces if a != n]
+
+    def f(addr):
+        o = M.rom_off(addr)
+        return o is not None and any(a <= o < e for a, e in pieces)
+    return f
+
+
+def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False, ok={}, seeds=None):
+    """-> (lines, number of findings); seeds: a list that gets every proposed line for db/seeds.txt"""
+    lines, total, limit = [], 0, 10 ** 9 if everything else 40
+    code = known.code
+
+    def section(title, rows, note="", limit=limit, counted=None):
+        nonlocal total
+        total += len(rows) if counted is None else counted
+        lines.append("\n== %s: %d ==" % (title, len(rows)))
+        if rows and note:
+            lines.append("   " + note)
+        for r in rows[:limit]:
+            lines.extend(r)
+        if len(rows) > limit:
+            lines.append("   ... %d more (--all)" % (len(rows) - limit))
+
+    widths = ("m16 x16", "m16 x8", "m8 x16", "m8 x8")
+    rows, last = [], None
+    for o in sorted(ran):
+        bits, frm = ran[o]
+        if o in known.start or o in ok:
+            continue
+        if last is not None and o - last <= 4 and not code[o - 1]:
+            last = o
+            continue
+        last = o
+        w = [widths[i] for i in range(4) if bits >> i & 1]
+        src = M.rom_off(frm) if frm != NONE else None
+        rows.append(["  %s  %s  %s  from %s %s" % (fa(M.canon(o)), " or ".join(w), "inside another instruction" if code[o] else "not code",
+                                                      at(src) if src is not None else "RAM %s" % fa(frm), known.place(src) if src is not None else "")])
+    section("code that ran and is not in the code map", rows, "look at the instruction it came from: a tablelen, hook, immslot or seed is missing")
+    rows = []
+    for o in sorted(ran):
+        if o in known.start and o not in ok:
+            m, x = known.start[o]
+            w = [widths[i] for i in range(4) if ran[o][0] >> i & 1]
+            from snesdis.c816 import oplen
+            other = [i for i in range(4) if ran[o][0] >> i & 1 and oplen(rom[o], i >> 1, i & 1) != oplen(rom[o], m, x)]
+            if other:
+                rows.append(["  %s  ran with %s, the map has %s  (%s)" % (fa(M.canon(o)), " or ".join(w), widths[m << 1 | x], known.place(o))])
+    section("instructions of another length than in the code map", rows)
+
+    def is_operand(f):
+        return bool(code[f.org])
+
+    finds = [f for f in finds if f.pc not in ok and f.org not in ok and f.by not in ok]
+    wrong = [f for f in finds if f.use == WRONG]
+    finds = [f for f in finds if f.use != WRONG]
+    lost = [f for f in finds if f.use not in (BANK, COMPARE) and (f.org == NONE or not base_of(f, rom))]
+    finds = [f for f in finds if f.use in (BANK, COMPARE) or f.org != NONE and base_of(f, rom)]
+    data = [f for f in finds if f.org != NONE and f.use not in (BANK, COMPARE) and not is_operand(f)]
+    text = []
+    for g in group(data, rom, moved):
+        lo, hi, n = min(g["words"]), max(g["words"]), len(g["words"])
+        odd = n - sum(g["words"].values())
+        users = [pc for pc, _ in g["users"].most_common()]
+        r = ["  %s%s%s  %d word(s), read by %s %s" % ("MOVED  " if g["moved"] else "", fa(M.canon(lo)), "" if n == 1 else "-" + fa(M.canon(hi)), n,
+                                                        at(g["by"]), known.place(g["by"])),
+             "      %s; to %s%s, first in frame ~%d%s%s; used by %s%s" % (
+                 " / ".join(USES[u] for u in sorted(g["uses"])), fa(g["tmin"]), "" if g["tmin"] == g["tmax"] else "-" + fa(g["tmax"]), g["first"],
+                 "; %d only with something added" % odd if odd else "", "; halves apart" if g["split"] else "",
+                 ", ".join(at(u) for u in users[:4]), " and %d more" % (len(users) - 4) if len(users) > 4 else "")]
+        p = proposal(g)
+        if seeds is not None and p:
+            seeds.append("# read by %s, target %s-%s" % (at(g["by"]), fa(g["tmin"]), fa(g["tmax"])))
+            seeds.extend(p)
+        r += ["      " + s for s in (p if everything else p[:4])]
+        if len(p) > 4 and not everything:
+            r.append("      ... %d more lines (--all)" % (len(p) - 4))
+        text.append(r)
+    section("words in data used as addresses", text, "the lines below are for db/seeds.txt; a table is usually longer than what was read")
+
+    text, seen = [], collections.OrderedDict()
+    for f in finds:
+        if f.org != NONE and f.use not in (BANK, COMPARE) and is_operand(f):
+            seen.setdefault(f.org, []).append(f)
+    order = sorted(seen.values(), key=lambda fs: (not any(mv(f.tmin) or mv(f.tmax) for mv in moved for f in fs), fs[0].org))
+    for fs in order:
+        f = fs[0]
+        site = f.org
+        while site > 0 and site not in known.start and f.org - site < 4:
+            site -= 1
+        mvd = any(mv(q.tmin) or mv(q.tmax) for mv in moved for q in fs)
+        r = ["  %s%s  %s  %s, to %s%s; used by %s" % (
+            "MOVED  " if mvd else "", fa(M.canon(site)), known.place(site), USES[f.use], fa(min(q.tmin for q in fs)),
+            "" if len(fs) == 1 and f.tmin == f.tmax else "-" + fa(max(q.tmax for q in fs)), ", ".join(sorted({at(q.pc) for q in fs})[:4]))]
+        ins = known.prog.insn.get(site)
+        if ins is not None and ins.ln == 3 and f.hi == f.org + 1:
+            r.append("      ptrimm %s bank=%02X" % (fa(M.canon(site)), f.tmin >> 16))
+            if seeds is not None:
+                seeds.append(r[-1].strip())
+        text.append(r)
+    section("constants and operands used as addresses", text)
+
+    text = []
+    for g in group(wrong, rom, moved):
+        text.append(["  %s%s%s  %d word(s), read by %s %s, used in bank %02X by %s" % (
+            "MOVED  " if g["moved"] else "", fa(M.canon(min(g["words"]))), "" if len(g["words"]) == 1 else "-" + fa(M.canon(max(g["words"]))), len(g["words"]),
+            at(g["by"]), known.place(g["by"]), g["bank"], ", ".join(at(u) for u in list(g["users"])[:4]))])
+    section("addresses the database has in another bank", text,
+            "a pointer table that is too long (`python tools/show.py` on it), or a wrong bank= or DB=; the line in db/ has to change")
+    text, risky = [], 0
+    sites = collections.OrderedDict()
+    for f in sorted(lost, key=lambda f: f.pc):
+        sites.setdefault((f.pc, f.use), []).append(f)
+    for (pc, use), fs in sorted(sites.items(), key=lambda kv: not any(mv(f.tmin) or mv(f.tmax) for mv in moved for f in kv[1])):
+        risky += any(mv(f.tmin) or mv(f.tmax) for mv in moved for f in fs)
+        lo, hi, src = min(f.tmin for f in fs), max(f.tmax for f in fs), [f.org for f in fs if f.org != NONE]
+        text.append(["  %s%s  %s  %s, to %s%s%s" % (
+            "MOVED  " if any(mv(f.tmin) or mv(f.tmax) for mv in moved for f in fs) else "", at(pc), known.place(pc), USES[use], fa(lo),
+            "" if lo == hi else "-" + fa(hi), "" if not src else ", from %d number(s), the first at %s" % (len(src), at(min(src))))])
+    section("addresses with no origin", text, "computed, or carried by a way that is not followed. Not counted unless the target has moved: "
+            "whole blocks of graphics or records\n   are often addressed by number * size, and that is right while the block stays where it is, in one piece",
+            max(risky, 10) if not everything else limit, risky)
+
+    text = ["  %s  %s  with $%04X" % (at(f.pc), known.place(f.pc), f.vmin) for f in finds if f.use == COMPARE]
+    section("numbers compared with an address", [[t] for t in text], "if it is the end of a table, give it a label (ptrimm)")
+
+    bank = [f for f in finds if f.use == BANK]
+    if banks:
+        section("bank bytes that are numbers (they matter for --move only)", [
+            ["  %s  bank $%02X, used by %s %s" % (at(f.org), f.vmin, at(f.pc), known.place(f.pc))] for f in bank])
+    else:
+        lines.append("\n%d bank byte(s) are numbers: they matter for --move only (--banks lists them)" % len({f.org for f in bank}))
+    return lines, total
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["record"]:
+        record(argv[1], argv[2], int(argv[3]), argv[4], argv[5])
+        return 0
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--inputs", action="append", required=True)
+    ap.add_argument("--rom", default=ROM, help="the original (default: the profile's ROM)")
+    ap.add_argument("--frames", type=int, default=0, help="default: the length of the script")
+    ap.add_argument("--moved", action="append", default=[], metavar="BUILD_DIR", help="a build of tools/build.py --shift: list first what moved there")
+    ap.add_argument("--banks", action="store_true", help="also list bank bytes")
+    ap.add_argument("--all", action="store_true", help="no limits on the length of the lists")
+    ap.add_argument("--seeds", metavar="FILE", help="also write all proposed lines there, to be read and copied to db/seeds.txt")
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "emu", "audit"))
+    a = ap.parse_args(argv)
+    os.makedirs(a.out, exist_ok=True)
+    with open(a.rom, "rb") as f:
+        rom = f.read()
+    if rom != P.read_rom():
+        raise SystemExit("%s is not the original: the database describes that one only" % a.rom)
+    known = Known()
+    program()
+    config = os.path.join(a.out, "config.bin")
+    write_config(config, rom, known.bytes)
+    outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(a.inputs))]
+    todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o) for s, o in zip(a.inputs, outs)]
+    for i in range(0, len(todo), max(1, a.workers)):
+        ps = [subprocess.Popen(c) for c in todo[i:i + max(1, a.workers)]]
+        if any([p.wait() for p in ps]):
+            raise SystemExit(2)
+    head, ran, finds, held = merge([read_result(o) for o in outs])
+    seeds = []
+    lines, n = report(head, ran, finds, known, rom, [moved_by(d) for d in a.moved], a.banks, a.all, accepted(), seeds)
+    if a.seeds:
+        with open(a.seeds, "w", encoding="utf-8", newline="\n") as f:
+            f.write("# proposed by emu audit: what a run used. Read them; a table is usually longer than what was read.\n")
+            f.writelines(s + "\n" for s in seeds)
+    with open(os.path.join(a.out, "ramptr.tsv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# work RAM that held an address of this bank (`wramptr.py decl --seen`)\n")
+        f.writelines("%05X\t%02X\n" % c for c in sorted(held))
+    print("%d instructions followed in %d run(s), %d places in the ROM; loads from work RAM that did not agree: %d of %d" % (
+        head["rows"], len(outs), len(ran), head["mismatch"], head["loads"]))
+    if head["full"]:
+        print("WARNING: the list of findings overflowed; fix what is listed and run it again")
+    print("\n".join(lines))
+    print("\n%s" % ("AUDIT: %d finding(s)" % n if n else "AUDIT OK: this input used nothing the database does not know"))
+    return 1 if n else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

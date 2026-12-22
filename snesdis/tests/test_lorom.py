@@ -166,6 +166,12 @@ class Tables(unittest.TestCase):
         self.assertEqual({a: t[0] for a, t in reloc.trim_tables(tables).items()},
                          {0x100: 2, 0x105: 4, 0x200: 8, 0x208: 4, 0x300: 2, 0x304: 4})
 
+    def test_a_part_of_a_table_ends_with_it(self):
+        """Code that reads a table from its middle on: the records behind the table are not entries."""
+        from snesdis.model import reloc
+        tables = {0x100: (8, 0xC0, "a"), 0x108: (40, 0xC0, "b"), 0x180: (4, 0xC0, "c")}
+        self.assertEqual({a: t[0] for a, t in reloc.trim_tables(tables, {0x100: 0x110, 0x108: 0x140}).items()}, {0x100: 8, 0x108: 4, 0x180: 4})
+
 
 if __name__ == "__main__":
     unittest.main()

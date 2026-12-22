@@ -41,6 +41,7 @@ COMMANDS = {
     "emu inputs": ("emu.inputs", "emu/inputs.py", "input scripts: compact, frames"),
     "emu compare": ("emu.compare", "emu/compare.py", "two ROMs with the same input, frame by frame"),
     "emu diverge": ("emu.diverge", "emu/diverge.py", "the first instruction at which a moved ROM leaves the original's path"),
+    "emu audit": ("emu.audit", "emu/audit.py", "play the original: code and pointers it uses that the database does not know"),
     "emu mkstate": ("emu.mkstate", "emu/mkstate.py", "start states, by the same steps on any ROM"),
     "emu jobcmp": ("emu.jobcmp", "emu/jobcmp.py", "job lists on the original and on moved ROMs"),
     "emu movedcheck": ("emu.movedcheck", "emu/movedcheck.py", "build the moved ROMs, play the sample, say yes or no"),

@@ -31,6 +31,7 @@ db/
     code.txt seeds.auto.txt                                       written by trace.py, discover.py
     context.auto.txt operands.auto.txt data.auto.txt              written by reloc.py
   assets/<codec>.txt          ranges a codec rebuilds
+  audit_ok.txt                findings of audit.py that need nothing, with the reason
   unread_fill.txt             fill runs a padded ROM may use (unreadfill.py)
   unreferenced.txt            labels known to be unreferenced (unrefcheck.py)
 ```
