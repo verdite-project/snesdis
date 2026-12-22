@@ -381,6 +381,33 @@ def table_at(rom, base, bank, word):
     return n if n > 1 and base + 2 * n == low and base <= word < low and not (word - base) & 1 else None
 
 
+def table24_at(rom, base, bank, word):
+    """(file offset, entries) of the 24-bit addresses around `word` in a table that begins at `base`, or None: the run in
+    which the addresses rise and the bank grows by one at most. Empty entries end it."""
+    if (word - base) % 3 or word < base or rom[word + 2] != bank or word - base > 0xC00:
+        return None
+
+    def at(o):
+        v = int.from_bytes(rom[o:o + 3], "little")
+        return v if base <= o <= len(rom) - 3 and v & 0x7FFFFF >= 0x8000 and M.rom_off(v) is not None else None
+
+    def next_to(lo, hi):
+        return lo is not None and hi is not None and lo < hi and hi >> 16 <= (lo >> 16) + 1
+    first = last = word
+    while next_to(at(first - 3), at(first)):
+        first -= 3
+    while next_to(at(last), at(last + 3)):
+        last += 3
+    return (first, (last - first) // 3 + 1) if last > first else None
+
+
+def bank_of(s, i):
+    """The bank of the pointer or table that instruction i reads through: without the index, which may carry into the next."""
+    md = OPS[int(s.op[i])][1]
+    index = int(s.y[i]) if md in ("dily", "diy", "ay") else int(s.x[i]) if md in ("ax", "alx") else 0
+    return (int(s.ea[i]) - index) >> 16 & 0xFF
+
+
 def unit_for(a, b, r, j_of, bank, end_a, end_b, size, rom_a, rom_b):
     """The `unit` line for an origin that was relocated, when the program adds a distance to the address and
     what lies there went another way: a header and the code behind it, for example."""
@@ -444,6 +471,10 @@ def line_for(a, b, r, j_of, bank, rom_a, rom_b, far=False):
     base = {"alx": 0, "ax": int(a.db[k]) << 16, "ay": int(a.db[k]) << 16}.get(OPS[int(a.op[k])][1])
     base = M.rom_off(base | int(a.operand[k])) if base is not None and a.ea[k] == r[2] else None
     n = table_at(rom_a, base, bank, o) if base is not None else None
+    if not n and base is not None:
+        n = table24_at(rom_a, base, bank, o)
+        if n:
+            return "ptrfield %s ptr24 stride=3 count=%d" % (fa(canon(n[0])), n[1])
     if n:
         return "ptrfield %s ptr16 bank=%02X stride=2 count=%d" % (fa(canon(base)), bank, n)
     return "ptrfield %s ptr16 bank=%02X" % (fa(canon(o)), bank)
@@ -557,7 +588,7 @@ def main(argv=None):
             say("  %s %s" % (">" if q == i else " ", sa.text(q)))
         say("  B %s" % sb.text(j))
         if ch is None:
-            propose(origin.data(i), int(sa.ea[i]) >> 16, ends=(int(sa.ea[i]), int(sb.ea[j]), 1))
+            propose(origin.data(i), bank_of(sa, i), ends=(int(sa.ea[i]), int(sb.ea[j]), 1))
         else:
             src, size = da[i][ch][0], da[i][ch][3]
             if int(place(np.array([src]))[0]) == int(place(np.array([db_[j][ch][0]]), back)[0]):

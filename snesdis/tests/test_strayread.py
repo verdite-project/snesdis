@@ -97,6 +97,21 @@ class Table(unittest.TestCase):
         self.assertIsNone(strayread.table_at(rom, 0x11000, 0xC1, 0x11004))
 
 
+class FarTable(unittest.TestCase):
+    def test_goes_on_while_the_addresses_rise(self):
+        rom = bytearray(0x20000)
+        for k, v in enumerate((0, 0xC18000, 0xC18100, 0xC19000, 0xC1A000, 0xC01000)):
+            rom[0x1000 + 3 * k:0x1003 + 3 * k] = v.to_bytes(3, "little")
+        self.assertEqual(strayread.table24_at(rom, 0x1000, 0xC1, 0x1009), (0x1003, 4))
+        self.assertIsNone(strayread.table24_at(rom, 0x1000, 0xC1, 0x100A))
+        self.assertIsNone(strayread.table24_at(rom, 0x1000, 0xC2, 0x1009))
+
+    def test_bank_without_the_index(self):
+        log = types.SimpleNamespace(op=[0xB7, 0xBF], y=[0x19A9, 0], x=[0, 0x84], ea=[0xC90804, 0xC51F14])
+        self.assertEqual(strayread.bank_of(log, 0), 0xC8)
+        self.assertEqual(strayread.bank_of(log, 1), 0xC5)
+
+
 class Places(unittest.TestCase):
     def test_registers_and_low_ram_have_one_place(self):
         at = strayread.place(np.array([0x814302, 0x004302, 0x800010, 0x7E0010]))

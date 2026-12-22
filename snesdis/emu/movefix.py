@@ -131,11 +131,15 @@ def main(argv=None):
             if fresh and sweep is None:
                 sweep = max(0, at - 4)
             if fresh:
-                while sweep < a.frames and not lines:           # the rest, whatever the frames look like
+                lost = 0
+                while sweep < a.frames and not lines and lost < 2:  # the rest, whatever the frames look like
                     lines = ask(sweep, SWEEP)
                     if not lines:
                         print("  frames %d-%d: nothing, %d %% of the instructions followed" % (sweep, sweep + SWEEP, 100 * followed), flush=True)
+                        lost = lost + 1 if followed < 0.1 else 0
                         sweep += SWEEP - 10
+                if lost == 2:
+                    print("the two run different code from about frame %d on: that place comes first (strayread.py --from)" % (sweep - 2 * SWEEP + 20))
                 if lines:
                     add(lines, "sweep at frame %d" % sweep)
                     break
