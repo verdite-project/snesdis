@@ -1029,8 +1029,9 @@ class Generator:
         if ins.op in (0x22, 0x5C):
             if ins.tgt is not None:
                 rt = p.ref_text(ins.tgt, ins.off)
-                if rt is not None and rt[1] == P:
-                    return rt[0], True
+                f = long_form(rt[0], rt[1], P) if rt is not None else None      # or a mirror bank of it
+                if f is not None:
+                    return f, True
             return _hex(P, 6), False
         if ins.op == 0xF4:
             return _hex(P, 4), False

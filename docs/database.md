@@ -83,7 +83,9 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 |---|---|
 | `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
-| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` inside is an empty entry |
+| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry |
+| `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [end]` | `COP #n` is a service of the game with that many bytes of parameters behind it (below) |
+| `anybank <range>` | this code runs in more than one bank that shows it; no warning about it |
 | `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
 | `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`) are code addresses |
@@ -94,6 +96,15 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
 | `overlay <ram> <packing> <rom>` | a packed program that runs from RAM |
+
+**`COP` as a service call.** Some games call their system with `COP #n` and put the parameters behind it. Without a `cop` line for the
+number the trace ends there. The lists say at which offsets behind the two bytes of the `COP` an address is: `code16`, `code24` are
+followed, `ptr16`, `ptr24` are data; a 16-bit one is in the bank of the program. `end`: the program does not go on behind the parameters. `list=$7000`: a list
+of words comes first, up to and with the first word that has no bit of the mask; the other offsets count from behind it. Read the handler to get these facts. The trace writes a
+`copargs` line in `code.txt` for each such `COP`; the parameters move with it, and its addresses are relocated.
+
+What the trace could not follow without being wrong anywhere is listed as `not followed`, with the place that did not decode.
+An entry there is mostly the best hint at a missing line.
 
 ```
 python tools/dis/trace.py --check      # would the map change? writes nothing

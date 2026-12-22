@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from snesdis.c816 import parse_addr, parse_range
+from snesdis.source.gen import long_form
 from snesdis.tests import toyrom
 
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,12 +31,82 @@ def made_up_rom():
     rom[0x8000:0x8006] = bytes.fromhex("78 5C 00 FE FF EA")              # sei : jml $FFFE00
     rom[0x3FFE00:0x3FFE08] = bytes.fromhex("AF F0 FF FF 5C 00 FE FF")    # lda $FFFFF0 : jml $FFFE00
     rom[0x3FFFF0:0x400000] = bytes(range(1, 17))
+    return with_header(rom, 0x8000)
+
+
+def with_header(rom, reset):
     rom[0xFFC0:0xFFE0] = b"TOP BANK TEST        " + bytes.fromhex("31 00 0C 00 01 00 00 FF FF 00 00")
     rom[0xFFE0:0x10000] = bytes(32)
-    rom[0xFFFC:0xFFFE] = bytes.fromhex("00 80")
+    rom[0xFFFC:0xFFFE] = reset.to_bytes(2, "little")
     total = sum(rom) & 0xFFFF
     rom[0xFFDC:0xFFE0] = (total ^ 0xFFFF).to_bytes(2, "little") + total.to_bytes(2, "little")
     return bytes(rom)
+
+
+def two_views():
+    """Reset runs in $00 and goes to $C0:0200, which calls the upper half as $C0 and reads a record through X."""
+    rom = bytearray(b"\xFF" * 0x400000)
+    rom[0x8000:0x8005] = bytes.fromhex("78 5C 00 02 C0")                   # sei : jml $C00200
+    rom[0x200:0x21D] = bytes.fromhex("18 FB E2 20 C2 10 A9 C0 48 AB"       # clc : xce : ... : lda #$C0 : pha : plb
+                                     "22 00 81 C0 A2 00 03"                # jsl $C08100 : ldx #$0300
+                                     "BD 04 00 BD 20 00 BD 30 00"          # lda $0004,x : lda $0020,x : lda $0030,x
+                                     "4C 1A 02")                           # jmp *
+    rom[0x300:0x340] = bytes(range(1, 65))
+    rom[0x8100:0x8102] = bytes.fromhex("EA 6B")
+    return with_header(rom, 0x8000)
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class TwoViews(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.game = os.path.join(self.folder, "game")
+        with open(os.path.join(self.folder, "two.sfc"), "wb") as f:
+            f.write(two_views())
+        self.run_("MATCH: ", PACKAGE, "new", os.path.join(self.folder, "two.sfc"), self.game, "--name", "two", "--dirty", cwd=self.folder)
+
+    def run_(self, want, *args, cwd=None, code=0):
+        env = {k: v for k, v in os.environ.items() if k != "GAME_PROFILE"}
+        r = subprocess.run([sys.executable, *args], cwd=cwd or self.game, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn(want, r.stdout)
+        return r.stdout
+
+    def modules(self, change):
+        path = os.path.join(self.game, "db", "modules.txt")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(change(text))
+
+    def test_call_through_the_other_view_and_record(self):
+        self.modules(lambda t: t.replace("  run=C0", "").replace("run=00\n", "run=80\n"))
+        self.run_("", "tools/dis/trace.py")
+        self.run_("", "tools/dis/reloc.py")
+        self.run_("MATCH: ", "tools/build.py", "--build-dir", "build/x")
+        text = ""
+        for folder, _dirs, names in os.walk(os.path.join(self.game, "build", "x", "src")):
+            for n in names:
+                with open(os.path.join(folder, n), encoding="utf-8") as f:
+                    text += f.read()
+        self.assertRegex(text, r"jsl \$[0-9A-F]+ \| \w+")
+        self.assertRegex(text, r"lda a:\$0020,x")            # the record, not what is at $C0:0020
+        self.assertRegex(text, r"lda a:\$0030,x")
+        self.run_("SHIFTED BUILD OK", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate")
+
+    def test_reset_must_stay_in_the_upper_half(self):
+        self.run_("", "tools/dis/trace.py")
+        self.modules(lambda t: "\n".join(" ".join(w for w in l.split() if not w.startswith("run=")) if l.startswith("C0:8000") else l
+                                         for l in t.split("\n")))
+        self.run_("upper half", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate", code=1)
+
+
+class MirrorForms(unittest.TestCase):
+    def test_long_form(self):
+        self.assertEqual(long_form("a", 0x808290, 0xC08290), "$C00000 | a")
+        self.assertEqual(long_form("a", 0x008290, 0xC08290), "$C00000 | a")
+        self.assertIsNone(long_form("a", 0x808290, 0xC08291))
 
 
 @unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")

@@ -187,6 +187,10 @@ class DB:
         self.skipcall = set()
         self.tablelen = {}          # site addr -> count
         self.notcode = []           # (start, end)
+        self.anybank = []           # (start, end): code that runs in more than one bank
+        self.cops = {}              # signature byte -> (parameter bytes, code addresses, data addresses, returns?, mask of a list)
+        self.copargs = {}           # address of a COP -> (parameter bytes, None when it does not come back behind them;
+                                    # program bank; [(address, size)] of the code addresses among them): code.txt
         self.immslots = []          # (start, end, operand, m, x): stores of code addresses
         self.ptrfield_seeds = []    # (addr, size, bank, file, line) from `ptrfield`
         self.units = []             # (start, end, file, line): ranges that move only as one piece
@@ -200,6 +204,7 @@ class DB:
         self.immargs = []           # (routine, register, slot, m, x, bank register): routines that store a register into a code slot
         self.ijumps = []            # (site, slot or None, [targets], file, line): indirect jump targets
         self.entries = []           # (addr, {"D": v, "DB": v}, file, line): asserted entry states
+        self.copfields = []         # pointer fields among the parameters of COPs
         self.code = []
         self.tables = []
         self.immptrs = []
@@ -260,6 +265,7 @@ class DB:
                         continue
                     bank = int(kv["bank"], 16) if "bank" in kv else None
                     self.ptrfields.append((rg[0], rg[1], 2 if pos[0] == "ptr16" else 3, bank, path, n))
+        self.ptrfields = self.copfields + self.ptrfields
         # generated operand expressions (tools/dis/reloc.py): used where no hand-written override is
         self.operands_auto = set()
         if load_code:
@@ -446,6 +452,30 @@ class DB:
                 a = self._addr(t[1], path, n)
                 if a is not None:
                     self.skipcall.add(a)
+            elif cmd == "cop":
+                # cop <n> <parameter bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=MASK] [end]: COP #n is a
+                # service of the game with parameters behind it; the lists hold the offsets of addresses among them.
+                # list=: words come first, up to and with the first one that has no bit of the mask
+                pos, kv = _kv(t[1:])
+                try:
+                    sig, size = (parse_num(v) for v in pos[:2])
+                    lists = {k: [int(v) for v in kv.get(k, "").split(",") if v] for k in ("code16", "code24", "ptr16", "ptr24")}
+                    mask = parse_num(kv.pop("list", "0"))
+                    ok = pos[2:] in ([], ["end"]) and not set(kv) - set(lists) and 0 <= mask <= 0xFFFF and 0 <= sig <= 0xFF and 0 <= size <= 0xFF and all(
+                        0 <= at <= size - (3 if "24" in k else 2) for k, v in lists.items() for at in v)
+                except ValueError:
+                    ok = False
+                if not ok or sig in self.cops:
+                    self.problem("error", path, n, "want, once for each number: cop <n> <parameter bytes> "
+                                                   "[code16=<offsets>] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [end]")
+                    continue
+                self.cops[sig] = (size, [(at, 2) for at in lists["code16"]] + [(at, 3) for at in lists["code24"]],
+                                  [(at, 2) for at in lists["ptr16"]] + [(at, 3) for at in lists["ptr24"]], "end" not in pos, mask)
+            elif cmd == "anybank" and len(t) >= 2:
+                # anybank <range>: this code runs in more than one bank that shows it
+                rg = self._range(t[1], path, n, t[2] if len(t) > 2 else None)
+                if rg is not None:
+                    self.anybank.append(rg)
             elif cmd == "ptrfield" and len(t) >= 3:
                 # ptrfield <addr> ptr16|ptr24 [bank=BB] [stride=N count=K]: pointer words inside data
                 # (also inside codec ranges), proved from the code that reads them; tools/dis/reloc.py
@@ -693,6 +723,19 @@ class DB:
                     _, kv = _kv(t[3:])
                     ip.slot = parse_num(kv["slot"]) if "slot" in kv else None
                     self.immptrs.append(ip)
+            elif t[0] == "copargs" and len(t) >= 3:
+                a = self._addr(t[1], path, n)
+                pos, kv = _kv(t[2:])
+                try:
+                    size, bank = int(pos[0]), int(kv.pop("bank"), 16)
+                    fields = [(a + 2 + int(v), 3 if k.endswith("24") else 2, k) for k, vs in kv.items() for v in vs.split(",")]
+                except (ValueError, KeyError):
+                    self.problem("error", path, n, "bad copargs line")
+                    continue
+                # the parameters stay behind their COP, and the code that is resumed behind them
+                self.units.append((a, a + 2 + size + ("end" not in pos), path, n))
+                self.copargs[a] = (None if "end" in pos else size, bank, [f[:2] for f in fields if f[2].startswith("code")])
+                self.copfields += [(o, o + s_, s_, bank if s_ == 2 else None, path, n) for (o, s_, _k) in fields]
             else:
                 self.problem("error", path, n, "unknown code line %r" % s)
 

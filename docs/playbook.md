@@ -109,9 +109,11 @@ is telling it what goes on there, one line in `db/seeds.txt` for each fact:
 | a record field that holds the address of a state routine | `immslot <code range> $008E m16 x16` |
 | `jmp (table,x)` with the wrong number of entries | `tablelen <address of the jump> 101` |
 | a table of code addresses read in some other way | a `ptr16 to=code` line in the module's `data.txt`; code at its entries as seeds |
+| `COP #n` with parameters behind it, listed as `not followed` | `cop $n <bytes> ...` |
 | data decoded as code | `notcode <range>` |
 
 All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then
+play the game with `run.py --trace` and let `python tools/emu/coverage.py seeds` propose seeds for the code that ran. Then
 `python tools/dis/discover.py` proposes code in what is left by its statistics. Its finds are marked tier 2 and 3: probably code.
 
 **Finished when** `make check` passes (that is: no operand-width conflict, no overlapping instructions, lint without errors,

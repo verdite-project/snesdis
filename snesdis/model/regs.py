@@ -340,6 +340,16 @@ class RegContexts:
             if st.s is None or st.s == 0:
                 exits.append((st.d, st.db))
             return
+        if op == 0x02 and canon(off) in p.db.copargs:    # a service of the game: the code goes on behind its parameters
+            size, bank, code = p.db.copargs[canon(off)]
+            after = self._call_state(st, (), off, calls)
+            to = [] if size is None else [nxt + size]
+            for (a, n) in code:
+                o = to_off(a)
+                v = int.from_bytes(p.img[o:o + n], "little")
+                to.append(to_off(v if n == 3 else bank << 16 | v))
+            succ += [(t, after) for t in to if t is not None and t < p.n and p.kind[t] == 1]
+            return
         if op in END_OPS:
             return
         if op == 0x7C:                              # JMP (a,x)

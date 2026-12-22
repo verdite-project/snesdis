@@ -70,6 +70,37 @@ class Tracer:
         self.nobranch = set()                 # conditional branches whose taken edge is not followed
         self.noexit = set()                   # RTS/RTL that are not a return of their routine
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
+        self.cops = {}                        # signature byte -> (parameter bytes, [(offset, size)] of code addresses
+                                              # among them, [(offset, size)] of data addresses, returns?, mask of a
+                                              # list in front of them or 0): `cop` lines
+        self.anybank = set()                  # offsets of code that is known to run in more than one bank
+        self.copargs = {}                     # offset of a COP -> (parameter bytes, code, data, returns?)
+        self.params = set()                   # offsets of the parameter bytes: neither code nor free data
+
+    def bad_op(self, off):
+        """An opcode that no path runs into: BRK/COP/STP/WDM, but for a declared trap or COP service."""
+        op = self.rom[off]
+        return op in BAD and op not in TRAPS and not (op == 0x02 and self.rom[off + 1] in self.cops)
+
+    def cop_params(self, off):
+        """The parameters of the COP at off: (bytes, code addresses, data addresses, returns?). A list of words in front
+        of them, which goes on as long as a word has a bit of the mask, is counted here."""
+        size, code, data, returns, mask = self.cops[self.rom[off + 1]]
+        n = 0
+        if mask:
+            while n < 64 and (self.rom[off + 2 + n] | self.rom[off + 3 + n] << 8) & mask:
+                n += 2
+            n += 2
+        return size + n, [(at + n, k) for at, k in code], [(at + n, k) for at, k in data], returns
+
+    def cop_targets(self, pc):
+        """Code addresses among the parameters of the COP at pc: a word is in the bank of the program."""
+        off = to_off(pc)
+        out = []
+        for (at, size) in self.cop_params(off)[1]:
+            v = int.from_bytes(self.rom[off + 2 + at:off + 2 + at + size], "little")
+            out.append(v if size == 3 else (pc & 0xFF0000) | v)
+        return [t for t in out if to_off(t) is not None]                  # a service may take 0 for "none"
 
     # ------------------------------------------------------------------
     def seed(self, pc, m, x, as_func=True):
@@ -114,14 +145,14 @@ class Tracer:
                 if off is None or off + 4 > len(rom):
                     self.pl_fail = (pc, 15); return False
                 k = self.kind[off]
-                if k == 2 or off in self.forbid:
+                if k == 2 or off in self.forbid or off in self.params:
                     self.pl_fail = (pc, 18); return False
                 if k == 1 and (m, x) in self.iflags.get(off, ()):
                     break                      # joins already-traced code in the same mode
                 if k == 1 and self.strict:
                     self.pl_fail = (pc, 910); return False      # joins traced code in a state it never runs in
                 op = rom[off]
-                if op in BAD and op not in TRAPS:
+                if self.bad_op(off):
                     self.pl_fail = (pc, 23); return False
                 if self.strict:
                     if op in self.rare_ops or off in self.tabledata:
@@ -152,6 +183,12 @@ class Tracer:
                     if operand & 0x10: x = 1
                 if op in (0x60, 0x6B, 0x40, 0x6C, 0x7C, 0xDC) or op in TRAPS:
                     break
+                if op == 0x02:
+                    size, _code, _data, returns = self.cop_params(off)
+                    stack += [(t, m, x) for t in self.cop_targets(pc)]
+                    if not returns:
+                        break
+                    ln += size
                 if op in COND:
                     t = (pc & 0xFF0000) | ((pc + 2 + (operand - 256 if operand > 127 else operand)) & 0xFFFF)
                     if pc not in self.nobranch:
@@ -184,7 +221,7 @@ class Tracer:
                             self.pl_fail = (pc, 908); return False  # call into the I/O area
                     elif t in self.blacklist or t in self.preserve:
                         pass
-                    elif (rom[to] in BAD and rom[to] not in TRAPS) or self.kind[to] == 2:
+                    elif self.bad_op(to) or self.kind[to] == 2:
                         self.pl_fail = (pc, 65); return False
                     elif self.strict and self.kind[to] == 0 and (to in self.tabledata or (op == 0x22 and M.bank_of(to) not in self.code_banks)):
                         self.pl_fail = (pc, 903); return False
@@ -213,11 +250,12 @@ class Tracer:
             eoff = to_off((bank << 16) | ea)
             if eoff is None:
                 break
-            if self.kind[eoff] or self.kind[eoff + 1]:
+            if self.kind[eoff] or self.kind[eoff + 1] or eoff in self.params:
                 break
             t = rom[eoff] | (rom[eoff + 1] << 8)
             tgt = (bank << 16) | t
-            if t == 0 and i < self.table_limit.get(site, 0):
+            declared = i < self.table_limit.get(site, 0)
+            if t in (0, 0xFFFF) and declared:
                 ents.append(None)              # an empty entry of a table whose length is declared
                 continue
             if to_off(tgt) is None:
@@ -234,6 +272,10 @@ class Tracer:
             if not self.plausible(tgt, m, x):
                 self.noplaus += 1
                 self.diag["table_entry_implausible"].append((site, tgt, self.pl_fail[0], self.pl_fail[1]))
+                if declared:
+                    ents.append(None)          # the table is longer all the same: go on behind this one
+                    self.diag["table_entry_left"].append((site, tgt, self.pl_fail[0]))
+                    continue
                 break
             ents.append(tgt)
             if t > ea + 1:
@@ -325,7 +367,7 @@ class Tracer:
                     self.diag["bank_overrun"].append(pc)
                     break
                 # marking
-                if kind[off] == 2:
+                if kind[off] == 2 or off in self.params:
                     self.diag["overlap"].append((pc, m, x))
                 fl = self.iflags.setdefault(off, set())
                 if (m, x) not in fl:
@@ -337,7 +379,7 @@ class Tracer:
                     kind[off] = 1
                     self.tier[off] = self.cur_tier
                     self.ibank[off] = bank
-                elif kind[off] == 1 and self.ibank[off] != bank and (off, bank) not in self._bankseen:
+                elif kind[off] == 1 and self.ibank[off] != bank and off not in self.anybank and (off, bank) not in self._bankseen:
                     self._bankseen.add((off, bank))
                     self.diag["bank_conflict"].append((pc, self.ibank[off]))
                 for i in range(1, ln):
@@ -355,7 +397,20 @@ class Tracer:
                 if op in TRAPS:               # a deliberate stop: the path ends here
                     self.diag["trap"].append((pc, ctx[0] if ctx else None))
                     break
-                if op in BAD:
+                if op == 0x02 and operand in self.cops:
+                    # a service of the game: parameters follow, and the code goes on behind them
+                    size, _code, _data, returns = self.copargs[off] = self.cop_params(off)
+                    self.params.update(range(off + 2, off + 2 + size))
+                    if any(kind[off + 2:off + 2 + size]):
+                        self.diag["overlap"].append((pc, m, x))
+                    for t in self.cop_targets(pc):
+                        self.jmp_t[to_off(t)].add(off)
+                        self.work.append((t, m, x, pst, ctx, (pc, 'cop', m, x)))
+                    if not returns:
+                        break
+                    nxt = (pc & 0xFF0000) | ((nxt + size) & 0xFFFF)
+                    hist = []
+                elif op in BAD:
                     self.diag["bad_" + BAD[op]].append((pc, ctx[0] if ctx else None))
                     self.badlog.append((pc, m, x, ctx))
                     if op != 0x42:
@@ -603,7 +658,7 @@ class Tracer:
 
     SNAP_FIELDS = ("kind", "tier", "iflags", "visited", "work", "summary", "waiters", "jsr_t", "jsl_t", "jmp_t",
                    "tables", "diag", "func_tier", "ram_calls", "pea", "prov", "ibank", "exit_site", "badlog",
-                   "deferred", "_deferred_seen", "_bankseen")
+                   "deferred", "_deferred_seen", "_bankseen", "copargs", "params")
 
     def snapshot(self):
         import copy

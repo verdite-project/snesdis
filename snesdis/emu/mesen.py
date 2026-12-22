@@ -307,7 +307,7 @@ class Mesen:
             for i in range(4):
                 snes.Port1SubPorts[i].Type = CONTROLLER_SNES
                 snes.Port2SubPorts[i].Type = CONTROLLER_SNES
-        snes.Region = 0                              # auto (NTSC for this ROM)
+        snes.Region = 0                              # auto: from the region byte of the header
         snes.DisableFrameSkipping = True             # render every frame even at max speed
         snes.Overscan.Top, snes.Overscan.Bottom = 7, 8
         snes.InterpolationType = 0

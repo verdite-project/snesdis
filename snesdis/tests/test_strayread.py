@@ -1,0 +1,93 @@
+"""The parts of strayread.py, movefix.py and coverage.py seeds that need no emulator, on made-up logs and bytes."""
+import types
+import unittest
+
+import numpy as np
+
+from snesdis.emu import covseeds, movefix, strayread
+from snesdis.emu.strayread import RAM
+
+
+class Log(types.SimpleNamespace):
+    """A made-up stream: [(place, opcode)]."""
+
+    def __init__(self, rows):
+        super().__init__(at=np.array([r[0] for r in rows]), op=np.array([r[1] for r in rows]), n=len(rows))
+
+
+STEP = [(k, 0xEA) for k in range(100, 120)]
+LOOP = [(200, 0xA5), (202, 0xF0)]
+HANDLER = [(500, 0xEA), (501, 0x40)]
+AFTER = [(k, 0xEA) for k in range(204, 230)]
+
+
+class Pairs(unittest.TestCase):
+    def pairs(self, a, b):
+        a, b = Log(a), Log(b)
+        segs, part = strayread.pairs(a, b, {500})
+        for i, j, n in segs:
+            self.assertTrue((a.at[i:i + n] == b.at[j:j + n]).all())
+        return segs, part, sum(n for _, _, n in segs)
+
+    def test_interrupt_elsewhere(self):
+        segs, part, n = self.pairs(STEP[:5] + HANDLER + STEP[5:], STEP[:9] + HANDLER + STEP[9:])
+        self.assertIsNone(part)
+        self.assertEqual(n, len(STEP) + 2)
+
+    def test_more_rounds_of_a_waiting_loop(self):
+        for x, y in ((3, 7), (7, 3)):
+            a = STEP + LOOP * x + HANDLER + LOOP + AFTER
+            b = STEP + LOOP * y + HANDLER + LOOP + AFTER
+            segs, part, n = self.pairs(a, b)
+            self.assertIsNone(part)
+            self.assertGreaterEqual(n, len(STEP) + 6 + 2 + len(AFTER))
+
+    def test_another_way(self):
+        _segs, part, _n = self.pairs(STEP + AFTER, STEP + [(900, 0xEA)] * 5)
+        self.assertEqual(part, (len(STEP), len(STEP)))
+
+
+class Table(unittest.TestCase):
+    def test_ends_at_its_lowest_target(self):
+        rom = bytearray(0x20000)                    # the test profile is HiROM with C0 as its first bank
+        for k, v in enumerate((0x1010, 0x1008, 0x1020, 0x1008)):
+            rom[0x11000 + 2 * k:0x11002 + 2 * k] = v.to_bytes(2, "little")
+        self.assertEqual(strayread.table_at(rom, 0x11000, 0xC1, 0x11004), 4)
+        self.assertIsNone(strayread.table_at(rom, 0x11000, 0xC1, 0x11003))      # not one of its words
+        rom[0x11002:0x11004] = b"\x07\x10"                                      # a target inside the table
+        self.assertIsNone(strayread.table_at(rom, 0x11000, 0xC1, 0x11004))
+
+
+class Places(unittest.TestCase):
+    def test_registers_and_low_ram_have_one_place(self):
+        at = strayread.place(np.array([0x814302, 0x004302, 0x800010, 0x7E0010]))
+        self.assertEqual(at[0], at[1])
+        self.assertEqual(at[2], at[3])
+        self.assertTrue((at >= RAM).all())
+
+
+class Movefix(unittest.TestCase):
+    def test_first_difference(self):
+        self.assertEqual(movefix.first_difference("  video FIRST DIFFERENCE at frame 144\n  apu  FIRST DIFFERENCE at frame 30\n"), 30)
+        self.assertIsNone(movefix.first_difference("RESULT: equal"))
+
+    def test_a_place_gets_one_line(self):
+        seeds = "ptrimm C0:1000 bank=C0   # read\nseed C0:2000 m8 x8 t1\n"
+        self.assertEqual(movefix.new_lines(["ptrimm C0:1000 bank=C1", "ptrimm C0:2000 bank=C1", "ptrimm C0:2000 bank=C2", ""], seeds),
+                         ["ptrimm C0:2000 bank=C1"])
+
+
+class TableLength(unittest.TestCase):
+    def test_from_the_targets_seen(self):
+        rom = bytearray(0x20000)
+        for k, v in enumerate((0x2000, 0xFFFF, 0x2008, 0x2010)):
+            rom[0x1000 + 2 * k:0x1002 + 2 * k] = v.to_bytes(2, "little")
+        rom[0x1008:0x100A] = b"\x00\x30"
+        trace = types.SimpleNamespace(kind=bytearray(0x20000))
+        trace.kind[0x1008] = 1                      # code behind the table
+        self.assertEqual(covseeds.table_length(rom, trace, 0xC0, 0x1000, [0xC02008], set()), (4, 3))
+        self.assertEqual(covseeds.table_length(rom, trace, 0xC0, 0x1000, [0xC12008], set()), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

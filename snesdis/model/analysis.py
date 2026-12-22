@@ -445,11 +445,49 @@ class Program:
     def _add_ref(self, target, site, kind):
         self.refs.setdefault(target, []).append((site, kind))
 
+    def is_displacement(self, ins):
+        """The index register holds the address inside the bank, and the operand is a displacement: `lda $0000,x`
+        up to $000F, and up to $00FF where the same register is used with one of those just before or behind.
+        Not so with a long operand: that is how tables at the start of a bank are read."""
+        mode = OPS[ins.op][1]
+        if mode not in ("ax", "ay", "alx") or ins.x or (ins.val & 0xFFFF) >= 0x100:
+            return False
+        return (ins.val & 0xFFFF) < 0x10 or mode != "alx" and ins.off in self._far_displacements()
+
+    def _far_displacements(self):
+        if self._displaced is None:
+            out = set()
+            runs = {"X": [], "Y": []}
+
+            def end(reg):
+                if any(self.insn[o].val & 0xFFFF < 0x10 for o in runs[reg]):
+                    out.update(runs[reg])
+                runs[reg] = []
+            nxt = None
+            for off in self.insn_offs:
+                ins = self.insn[off]
+                mn, mode = OPS[ins.op]
+                if off != nxt or mn in ("JSR", "JSL", "RTS", "RTL", "RTI", "JMP", "JML", "BRA", "BRL", "MVN", "MVP", "PLP", "SEP"):
+                    end("X")
+                    end("Y")
+                nxt = off + ins.ln
+                if mode in ("ax", "ay") and not ins.x and (ins.val & 0xFFFF) < 0x100:
+                    runs["Y" if mode == "ay" else "X"].append(off)
+                if mn in ("LDX", "TAX", "TYX", "PLX", "TSX"):
+                    end("X")
+                elif mn in ("LDY", "TAY", "TXY", "PLY"):
+                    end("Y")
+            end("X")
+            end("Y")
+            self._displaced = out
+        return self._displaced
+
     def _find_refs(self):
         img = self.img
         n = self.n
         self.calls = set()
         self.jumps = []           # (site, target, unconditional)
+        self._displaced = None
         for off in self.insn_offs:
             ins = self.insn[off]
             op = ins.op
@@ -478,7 +516,7 @@ class Program:
                 if addr is not None:
                     t = to_off(addr)
                     kind = "data"
-                    if mode in ("ax", "ay", "alx") and not ins.x and (addr & 0xFFFF) < 0x10 and t is not None and t < M.size:
+                    if t is not None and t < M.size and self.is_displacement(ins):
                         # `lda $0000,x` / `lda f:$C20000,x`: X holds the whole address inside the
                         # bank; the operand is the bank start, not a reference to what is there
                         t = None
@@ -522,8 +560,8 @@ class Program:
             ents = []
             for i in range(o, e, 2):
                 w = img[i] | (img[i + 1] << 8)
-                # a zero word is an empty entry, not a pointer to the routine at bank offset 0
-                t = to_off((tb.bank << 16) | w) if w else None
+                # a zero word is an empty entry, not a pointer to the routine at bank offset 0; so is $FFFF
+                t = to_off((tb.bank << 16) | w) if w not in (0, 0xFFFF) else None
                 if t is not None and (t >= n or self.region_of(t) is None):
                     t = None
                 ents.append(t)

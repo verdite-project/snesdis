@@ -7,7 +7,7 @@
            [--wram-exclude SPEC] [--wram-pages] [--dump-wram-at N]
            [--watch ADDR[:BYTES],...] [--shot-every N] [--save-at-end] [--quiet]
 
-Power-on state is fixed: RAM all zero, no battery file (unless --sram), NTSC, pad in port 1,
+Power-on state is fixed: RAM all zero, no battery file (unless --sram), the region of the header, pad in port 1,
 nothing in port 2. No window, no sound device, no host input devices (see mesen.py).
 
 Outputs, in --out (default build/emu/runs/NAME, NAME defaults to the input script's name):

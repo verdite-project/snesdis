@@ -52,6 +52,16 @@ a little before it. Look in A, X and Y for a value that is the *same* address in
 | a test of low address bits | `align` |
 | the processor stopped, or runs in data | go to an earlier frame; `diverge.py` does it by itself |
 
+`strayread.py`, with `--from` a little before that frame, does this search for you: it names the instructions that read other bytes than in the original,
+follows the pointer back to the constant or the ROM word it came from, and prints the line. `movefix.py` repeats build, compare and
+`strayread.py`, adds the lines to `db/seeds.txt`, and stops where it has no proposal:
+
+```
+python tools/emu/movefix.py --inputs inputs/first.inp --frames N
+```
+
+Its lines are proposals from one run. Replace the entries of a table by one line with `stride=` and `count=`: what the run did not use is still missing.
+
 Then look for the same kind of thing everywhere else. After each fix: trace, reloc, build must `MATCH`, move again.
 
 **Differences that are not faults**

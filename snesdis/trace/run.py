@@ -65,10 +65,15 @@ def new_tracer(img, database, prev_summary, bases):
     t.nobranch |= database.nobranch
     t.noexit |= database.noexit
     t.mxforce.update(database.mxforce)
+    t.cops.update(database.cops)
     for site, n in database.tablelen.items():
         o = to_off(site)
         if o is not None:
             t.table_limit[o] = n
+    for (s, e) in database.anybank:
+        o = to_off(s)
+        if o is not None:
+            t.anybank.update(range(o, o + (e - s)))
     for (s, e) in database.notcode:
         o = to_off(s)
         if o is not None:
@@ -376,6 +381,8 @@ def render(t, img, database):
             "#   hand-verified seed, tier 2/3 = heuristic (see docs/database.md)\n"
             "# jumptable <range> ...  16-bit code pointers read by the dispatch at site=\n"
             "# immptr <site> <target>  the immediate at <site> is the low word of the code address <target>\n")
+    if t.cops:
+        head += "# copargs <COP> +<n> ...  n bytes of parameters behind the COP; addresses among them at these offsets\n"
     lines = {}
     for (s, e, m, x, tier, _st, reg) in code_ranges(t, img, database):
         cs = canon(s)
@@ -388,7 +395,7 @@ def render(t, img, database):
         lines.setdefault(reg.module, []).append((cs, "code %s-%s m%d x%d t%d" % (
             fa(cs), fa(ce), 8 if m else 16, 8 if x else 16, tier)))
         banks = set(t.ibank.get(o) for o in range(s, e) if t.kind[o] == 1)
-        if s < M.size and banks != {reg.run}:
+        if s < M.size and banks != {reg.run} and s not in t.anybank:
             warns.append("code %s-%s traced in bank(s) %s but %s has run=%02X" % (
                 fa(cs), fa(ce), ",".join("%02X" % b for b in sorted(banks)), reg.path, reg.run))
     for site, (tab, ents, is_call) in sorted(t.tables.items()):
@@ -412,6 +419,14 @@ def render(t, img, database):
         if reg is not None:
             lines.setdefault(reg.module, []).append((cs, "immptr %s %s%s" % (
                 fa(cs), fa(canon(to_off(target))), "" if slot is None else " slot=$%04X" % slot)))
+    for off, (size, code, data, returns) in sorted(t.copargs.items()):
+        cs = canon(off)
+        reg = database.region_at(cs)
+        if size and reg is not None:
+            fields = "".join(" %s%d=%s" % (kind, 8 * w, ",".join(str(at) for (at, n) in fs if n == w))
+                             for kind, fs in (("code", code), ("ptr", data)) for w in (2, 3) if any(n == w for (_at, n) in fs))
+            lines.setdefault(reg.module, []).append((cs, "copargs %s +%d bank=%02X%s%s" % (
+                fa(cs), size, t.ibank.get(off, cs >> 16), fields, "" if returns else " end")))
     for mod in database.module_names():
         body = [l for (_, l) in sorted(lines.get(mod, []))]
         per[mod] = head + "\n".join(body) + ("\n" if body else "")
@@ -502,6 +517,23 @@ def main(argv=None):
             print("  %s: %s" % (k, " ".join(fa(canon_or(v)) if isinstance(v, int) else str(v) for v in e)))
     for (pc, m, x, ctx) in t.badlog[:20]:
         print("  bad opcode at %s (m%d x%d)" % (fa(pc), 8 if m else 16, 8 if x else 16))
+    # code behind a call that does not decode is left out without damage: say where, it is often the best pointer
+    # to what is missing (parameters behind the call, a routine that does not return, a wrong width)
+    stuck = {}
+    for e in t.diag["ret_rejected"]:
+        if t.kind[to_off(e[0])] != 1:
+            stuck.setdefault(e[2], []).append(e[0])
+    if stuck:
+        print("  not followed: the code after %d call(s), because of what comes at" % len(set(a for v in stuck.values() for a in v)))
+        for at, calls in sorted(stuck.items(), key=lambda kv: (-len(set(kv[1])), kv[0]))[:20]:
+            o = to_off(at)
+            print("    %s %s (%d call(s), such as the one before %s)" % (
+                fa(canon_or(at)), "" if o is None else OPS[img[o]][0] + (" $%02X" % img[o + 1] if img[o] == 0x02 else ""),
+                len(set(calls)), fa(canon_or(calls[0]))))
+    for (site, target, at) in sorted(set(t.diag["table_entry_left"]))[:20]:
+        if t.kind[to_off(target)] != 1:
+            print("  jump table of %s: the entry %s was not followed, because of what comes at %s" % (
+                fa(canon_or(site)), fa(target), fa(canon_or(at))))
     for (site, target) in sorted(t.immslot_rejected):
         if t.kind[to_off(target)] != 1:
             print("  immslot: value at %s (%s) does not decode as code; left as a number" % (fa(canon(site)), fa(target)))
