@@ -22,6 +22,7 @@ The tools need Python 3.11 or newer (`tomllib`).
 | `[run]` | `mirrors` | first banks of other views in which code may run (`0x00`, `0x80`), tried in this order |
 | `[sram]` | `size`, `bank` | save RAM in bytes, and its first bank when it is not `$30` (`$70` for `lorom`) |
 | `[trace]` | `trap` | opcodes that only stop the game (`["BRK", "STP"]`; also `COP`, `WDM`): one byte, and the trace ends there. Without it (the default) they are instructions like any other, and code that reaches one is suspect |
+| | `call` | opcodes the game uses as a call that comes back, for example to play a sound (`["COP"]`; also `BRK`): two bytes, and the trace goes on behind them with the same widths |
 | | `max_drop` | percentage of the recorded code that a new trace may lose before `trace.py` stops (default 1) |
 | `[pointers]` | `ffff_is_end` | a `$FFFF` word in a pointer table is an end marker, not a pointer (default `false`) |
 | | `bank_without_base` | tables may hold a bank byte without the bits of the first canonical bank, which the code adds (default `false`) |

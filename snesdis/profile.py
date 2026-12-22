@@ -31,7 +31,7 @@ KEYS = {
     "names": {"env": (str, None), "data_module": (str, "data")},
     "run": {"mirrors": (list, [])},
     "sram": {"size": (int, 0), "bank": (int, None)},
-    "trace": {"trap": (list, []), "max_drop": (float, 1.0)},
+    "trace": {"trap": (list, []), "call": (list, []), "max_drop": (float, 1.0)},
     "pointers": {"ffff_is_end": (bool, False), "bank_without_base": (bool, False)},
     "output": {"expand": (int, 0)},
     "plugins": {"codecs": (str, None), "overlays": (str, None), "emulator": (str, None)},
@@ -85,6 +85,11 @@ class Profile:
             if t not in TRAP_OPS:
                 raise ProfileError("%s: [trace] trap %r is not one of %s" % (where, t, ", ".join(TRAP_OPS)))
             self.traps.append(TRAP_OPS[t])
+        self.soft_calls = []
+        for t in val["trace", "call"]:
+            if t not in ("BRK", "COP") or t in val["trace", "trap"]:
+                raise ProfileError("%s: [trace] call %r must be BRK or COP, and not in trap as well" % (where, t))
+            self.soft_calls.append(TRAP_OPS[t])
         self.max_drop = val["trace", "max_drop"]
         self.ffff_is_end = val["pointers", "ffff_is_end"]
         self.bank_without_base = val["pointers", "bank_without_base"]

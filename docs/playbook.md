@@ -108,7 +108,7 @@ is telling it what goes on there, one line in `db/seeds.txt` for each fact:
 | a routine that takes a handler address in X, its bank in A | `immarg 80:8523 X bank=A m8 x16` |
 | a record field that holds the address of a state routine | `immslot <code range> $008E m16 x16` |
 | `jmp (table,x)` with the wrong number of entries | `tablelen <address of the jump> 101` |
-| a table of code addresses read in some other way | a `ptr16 to=code` line in the module's `data.txt`; code at its entries as seeds |
+| `lda table,x`, `pha`, `rts`; or a table of state routines copied into a record | `codetable <range> m16 x16 minus1 site=<the rts>`; without `minus1` if a `jmp ($cell)` follows |
 | data decoded as code | `notcode <range>` |
 
 All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then
@@ -127,12 +127,16 @@ the build matches), and what is left as data has been looked at once, bank by ba
   operand-width conflicts from 0 to 3 and the instructions reached with more than one width from 27 to 263: the error spreads
   through every call. Write the proof in a comment on the line. `trace.py` refuses to write a map that lost more than 1 % of the code (`CODE LOST`): read what it lists before
   you use `--accept-drop`.
+- *The vectors alone may find little.* Game C dispatches through pushed addresses and `rts`; the trace from its vectors gave a third of the code.
+  Look for `pha` + `rts` first, then for tables of words of `$8000` and up. The `data-ptr` lines in the shift report of a moved build
+  are also a hint: many of them close together in "data" are usually code that was not traced.
 - *Interrupt handlers have no width of their own:* they get that of the code they interrupt. The seeds
   `new` writes for them are a guess until the handler sets the flags itself.
 - *Routines that do not return to their caller, or return with other widths.* If the code after a call decodes as rubbish, look
   at the routine that was called, not at the rubbish (`preserve`, `noexit`, `setmx`).
 - *`BRK` and `STP`.* In some games they are traps, in some they are never used. If your trace runs into one, the path is
-  wrong, unless the game sets traps on purpose: then list them in `[trace] trap`.
+  wrong, unless the game sets traps on purpose: then list them in `[trace] trap`. If `BRK` or `COP` is everywhere in good code
+  with a changing second byte, it is a call (sounds, mostly): `[trace] call`.
 - *Programs that run from RAM* (often packed). They need an `overlay` line and a codec for the
   packing, and have a map of their own. Do not count them with the ROM.
 
@@ -373,8 +377,9 @@ When a check outgrows its budget, make the list smaller, not the wait longer.
 ## What the kit does not support
 
 - **Coprocessors**: SA-1, SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
-- **LoROM has never been tried on a real game.** Tracing, building and moving a made-up LoROM program is tested, and the map is tested
-  at its boundaries. Expect faults, first in the rules that find pointers. The same holds for ExHiROM, with less tested.
+- **LoROM has been tried on one real game** (SlowROM, 1 MB, code in the `$00` view; its save RAM was not looked at): it builds, moves and plays the same with its
+  four program banks moved. Not tried on a real one: code in the `$80` view, 2 MB and more, data banks that move.
+- **ExHiROM has never been tried on a real game.** Building a made-up program is tested. Expect faults, first in the rules that find pointers.
 - **`--move` is not a proof.** Moving a file into a new bank changes every address in it that the database knows. Bank numbers
   that are computed or stand in data are not found. The build says `NOT PROVED`; test it in the emulator.
 - **The emulator part runs on Windows only** (it loads the library of a pinned Mesen version). Building, tracing and checking do not need it.

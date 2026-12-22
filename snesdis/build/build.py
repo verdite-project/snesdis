@@ -452,11 +452,11 @@ def build(args):
         built = f.read()
     if shift:
         rc_ = shift_report(prog, g, built, build_dir, quiet)
-        if g.out is not M:                        # after the check: the header of the larger ROM
-            rom = bytearray(built)
+        rom = bytearray(built)                    # after the check: a moved ROM has a sum of its own
+        if g.out is not M:
             modbuild.fix_size(rom, g.out)
-            modbuild.fix_checksum(rom, g.out)
-            write_if_changed(out_rom, bytes(rom))
+        modbuild.fix_checksum(rom, g.out)
+        write_if_changed(out_rom, bytes(rom))
         return rc_
     if mod is not None:
         return mod_finish(prog, g, mod, built, build_dir, notes, quiet)
@@ -788,7 +788,7 @@ def shift_report(prog, g, built, build_dir, quiet):
     first_check = len(lines)
     lines += shiftcheck.report_lines(res, lambda o: describe_offset(prog, o))
     lines.append("raw values that look like ROM addresses (missing relocations or coincidences):")
-    for k in ("ctl", "long-rom", "abs-rom?", "abs-noctx", "imm-code", "imm-data", "imm-bank", "mvn-rom", "data-ptr"):
+    for k in ("ctl", "long-rom", "abs-rom?", "abs-noctx", "neg-index", "imm-code", "imm-data", "imm-bank", "mvn-rom", "data-ptr"):
         lst = scan.get(k, [])
         lines.append("  %-10s %d" % (k, len(lst)))
     detail = []
@@ -808,9 +808,16 @@ def shift_report(prog, g, built, build_dir, quiet):
         print("warning:", w)
     for l in lines if not quiet or not ok else lines[first_check:first_check + 1]:
         print(l)
+    idle = ok and not res.count["moved"] and any((g.shift or {}).get(k) for k in ("pad", "data", "rotate"))
     print("SHIFTED BUILD %s: %s (%d bytes moved; details in %s)" % (
-        "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"),
+        "NOT SHIFTED" if idle else "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"),
         res.count["moved"], os.path.relpath(os.path.join(build_dir, "shift-report.txt"), ROOT).replace("\\", "/")))
+    tight = [a for (a, what, _n, _need, _room) in g.shift_report if what == "no room"]
+    if tight:
+        print("not shifted for want of room: %s (a `filler <range>` line in db/seeds.txt names unused space)" % " ".join(tight))
+    if idle:
+        print("NOTHING MOVED: this ROM has the layout of the original, so it proves nothing about relocation")
+        return 1
     if g.moves:
         print(MOVE_NOTE)
     if raw:

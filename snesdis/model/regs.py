@@ -37,7 +37,7 @@ apart, and their returns do not count as returns of the routine.
 """
 import collections
 
-from snesdis.c816 import OPS, to_off, canon
+from snesdis.c816 import OPS, SOFT_CALLS, to_off, canon
 
 U = None                      # unknown abstract value
 CONFLICT = "X"                # used only in joins of concrete values
@@ -55,6 +55,7 @@ X_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in ("LDX", "TAX", "T
 Y_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in ("LDY", "TAY", "TXY", "PLY", "INY", "DEY"))
 D0 = frozenset(("D0",))
 B0 = frozenset(("B0",))
+A0 = ("A0",)                    # what A held at the entry: `pha : plb : rtl` sets DB to an argument
 
 
 # ---------------------------------------------------------------- values
@@ -89,9 +90,13 @@ def as_set(v):
         return v
     if isinstance(v, int):
         return frozenset((v,))
-    if isinstance(v, tuple) and v[0] == "s":
+    if isinstance(v, tuple) and v[0] in ("s", "A0"):
         return frozenset((v,))
     return U
+
+
+def no_a0(s):
+    return U if s is not U and A0 in s else s
 
 
 def uni(a, b):
@@ -171,6 +176,8 @@ def pop(st, size):
         else:
             if isinstance(v, int):
                 lo, hi = v & ((1 << (8 * need)) - 1), v >> (8 * need)
+            elif v == A0:
+                lo, hi = v, U
             else:
                 lo = hi = U
             got.append((need, lo))
@@ -290,8 +297,9 @@ class RegContexts:
         self.heuristic -= strong | set(p.table_targets) | set(self.asserts)
 
     @staticmethod
-    def _apply(summ, cur):
-        """Value after a call: summ is the callee's set of exit values ("P" = as called)."""
+    def _apply(summ, cur, a=U):
+        """Value after a call: summ is the callee's set of exit values ("P" = as called, "A" = the low byte
+        of `a`, what A held at the call)."""
         if summ is U:
             return U
         out = frozenset()
@@ -300,6 +308,11 @@ class RegContexts:
                 if cur is U:
                     return U
                 out = out | cur
+            elif v == "A":
+                b = a if a == A0 else lowbyte(a)
+                if b is U:
+                    return U
+                out = out | frozenset((b,))
             else:
                 out = out | frozenset((v,))
         return out if len(out) <= SETMAX else U
@@ -308,10 +321,10 @@ class RegContexts:
         st = st.copy()
         dd = bb = BOT
         for t in targets:
-            calls.append((off, t, st.d, st.db))
+            calls.append((off, t, st.d, no_a0(st.db)))
             summ = self.summary.get(t)
             rd = self._apply(summ[0], st.d) if summ else st.d
-            rb = self._apply(summ[1], st.db) if summ else st.db
+            rb = self._apply(summ[1], st.db, st.a) if summ else st.db
             dd = rd if dd == BOT else uni(dd, rd)
             bb = rb if bb == BOT else uni(bb, rb)
         if dd != BOT:
@@ -336,9 +349,29 @@ class RegContexts:
             for t in self.ijump_sites[off]:
                 succ.append((t, st))
             return
+        if op == 0x60 and st.s is not None and st.s <= -2:
+            # an address pushed before: RTS goes there, and that code returns to the one pushed below it
+            st = st.copy()
+            to = pop(st, 2)
+            tg = self.site_table.get(off, ((), False))[0]
+            if isinstance(to, int):
+                t = to_off(p.run_bank(off) << 16 | (to + 1) & 0xFFFF)
+                tg = [t] if t is not None and t in p.insn else []
+            below = st.copy()
+            back = pop(below, 2) if st.s <= -2 else U
+            if isinstance(back, int):
+                succ.append((to_off(p.run_bank(off) << 16 | (back + 1) & 0xFFFF), self._call_state(below, tg, off, calls)))
+            else:
+                succ.extend((t, st) for t in tg)
+            return
         if op == 0x60 or op == 0x6B:
             if st.s is None or st.s == 0:
                 exits.append((st.d, st.db))
+            return
+        if op in SOFT_CALLS:                        # BRK / COP as a call: the handler returns by RTI
+            st = st.copy()
+            st.a = st.x = st.y = st.c = U
+            succ.append((nxt, st))
             return
         if op in END_OPS:
             return
@@ -360,7 +393,7 @@ class RegContexts:
         if op == 0x0B:                              # PHD
             push(st, 2, st.d)
         elif op == 0x2B:                            # PLD
-            st.d = as_set(pop(st, 2))
+            st.d = no_a0(as_set(pop(st, 2)))
         elif op == 0x8B:                            # PHB
             push(st, 1, st.db)
         elif op == 0xAB:                            # PLB
@@ -374,7 +407,7 @@ class RegContexts:
             st.c = U
         elif op == 0x48:                            # PHA
             if m:
-                push(st, 1, lowbyte(st.a))
+                push(st, 1, st.a if st.a == A0 else lowbyte(st.a))
             else:
                 push(st, 2, U if (isinstance(st.a, tuple) and st.a[0] == "lo") else st.a)
         elif op == 0x68:                            # PLA
@@ -401,7 +434,7 @@ class RegContexts:
             pc = p.value(off)
             push(st, 2, (pc + 3 + (v - 0x10000 if v > 0x7FFF else v)) & 0xFFFF)
         elif op == 0x5B:                            # TCD
-            st.d = as_set(st.a)
+            st.d = no_a0(as_set(st.a))
         elif op == 0x7B:                            # TDC
             st.a = st.d
         elif op == 0x3B:                            # TSC
@@ -494,7 +527,7 @@ class RegContexts:
     def _fix(self, entry):
         """Fixed point of one context -> {(off, sw): State}."""
         insn = self.p.insn
-        st0 = State(D0, B0, 0, (), U, U, U, U)
+        st0 = State(D0, B0, 0, (), A0, U, U, U)
         states = {(entry, False): st0}
         work = [(entry, False)]
         inwork = set(work)
@@ -534,6 +567,8 @@ class RegContexts:
             for a in v:
                 if a == sym:
                     out.add("P")
+                elif a == A0:
+                    out.add("A")
                 elif isinstance(a, int):
                     out.add(a)
                 else:
@@ -553,7 +588,8 @@ class RegContexts:
         sym = {}
         for (off, sw), st in states.items():
             o = sym.get(off)
-            sym[off] = (st.d, st.db) if o is None else (uni(o[0], st.d), uni(o[1], st.db))
+            db = no_a0(st.db)
+            sym[off] = (st.d, db) if o is None else (uni(o[0], st.d), uni(o[1], db))
         return sym, calls, summ
 
     def explain(self, entry, i):

@@ -62,6 +62,9 @@ for _op in range(256):
 
 # opcodes the profile declares as deliberate stops ([trace] trap): one byte, nothing follows
 TRAPS = set()
+# BRK / COP that the game uses as calls of their handler ([trace] call): two bytes, and the RTI
+# brings P back, so the next instruction runs with the same widths
+SOFT_CALLS = set()
 _TABLE = [(OPS[op], OPLEN[op]) for op in range(256)]
 
 
@@ -70,6 +73,8 @@ def _apply_profile(profile):
         OPS[op], OPLEN[op] = _TABLE[op]
         TERMINATORS.discard(op)
     TRAPS.clear()
+    SOFT_CALLS.clear()
+    SOFT_CALLS.update(profile.soft_calls)
     for op in profile.traps:
         TRAPS.add(op)
         OPS[op], OPLEN[op] = (_TABLE[op][0][0], "imp"), (1,) * 4

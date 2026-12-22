@@ -55,6 +55,7 @@ import struct
 import sys
 import zlib
 
+from snesdis.c816 import fa
 from snesdis.emu.env import M, P, ROM, ROOT
 
 WRAM = 0x20000
@@ -439,7 +440,7 @@ def classify(args):
         for o in idx.tolist():
             ok = False
             for cell, size, banks, k in cover.get(o, ()):
-                key = (cell, size)
+                key = (cell, size, banks)       # RAM that two kinds of records share has two declarations
                 if key not in seen:
                     seen[key] = check(cell, size, banks)
                     if seen[key]:
@@ -518,6 +519,9 @@ def derive(args):
     database = dbmod.DB()
     img = tracemod.load_image(database)
     prog = analysis.Program(img, database)
+    for q in database.problems:
+        if q.sev == "error":                    # such a line declares nothing: say so here too
+            print("%s:%d: error: %s" % (q.file, q.line, q.msg), file=sys.stderr)
 
     ident = re.compile(r"[A-Za-z_@][A-Za-z0-9_@]*")
 
@@ -542,7 +546,7 @@ def derive(args):
         return prog.run_bank(t)
 
     def _addr(off):
-        a = (prog.run_bank(off) << 16) | (off & 0xFFFF)
+        a = prog.value(off)
         if a in database.operands or off >= M.size:
             return a
         return M.canon(off)   # code run through a mirror bank (00:84E1)
@@ -778,7 +782,7 @@ def derive(args):
         for fo, (fsz, _t, a24) in prog.ptr_fields.items():
             if fsz == 2 and t0 <= fo < t0 + 0x10000 and prog.region_of(fo) is prog.region_of(t0):
                 found[(fo - t0) % length][prog.run_bank(_t)] += 1
-        here = "%02X:%04X" % (prog.run_bank(off), off & 0xFFFF)
+        here = fa(prog.value(off))
         for k, banks in found.items():
             for bank in banks:
                 decls.setdefault((start + field + k, 2, size_, count), {}).setdefault(bank, (
@@ -833,7 +837,7 @@ def derive(args):
         pv = prog.prev_insn(off)
         if pv is not None and OPS[pv.op][0] == "LD" + reg and OPS[pv.op][1] in ("im", "ix", "i8") and \
                 pv.val in M.canon_banks and off not in breaks:
-            bankstores.setdefault(key, []).append(("%02X:%04X" % (prog.run_bank(off), off & 0xFFFF), pv.val, off))
+            bankstores.setdefault(key, []).append((fa(prog.value(off)), pv.val, off))
         s = source(off, reg)
         dp_src = None
         if s is not None and s[0] == "cell" and not s[1][2] and s[1][0] < 0x100:
@@ -841,12 +845,12 @@ def derive(args):
             s = scratch_source(s[2], s[1][0]) or s
         if s is None:
             continue
-        here = "%02X:%04X" % (prog.run_bank(off), off & 0xFFFF)
+        here = fa(prog.value(off))
         if s[0] in ("imm", "field"):
-            ev = "%s store at %s of the %s loaded at %02X:%04X" % (
+            ev = "%s store at %s of the %s loaded at %s" % (
                 s[0], here, "immediate" if s[0] == "imm" else "pointer field" + (
                     " (every runtime read)" if s[2] in romread and romread_bank(s[2]) is not None else ""),
-                prog.run_bank(s[2]), s[2] & 0xFFFF)
+                fa(prog.value(s[2])))
             for bk in (s[1] if isinstance(s[1], frozenset) else (s[1],)):
                 decls.setdefault(key, {}).setdefault(bk, ev)
         elif s[0] == "raw":
@@ -881,7 +885,7 @@ def derive(args):
         if src is None:
             continue
         dst = ((dbank - 0x7E) << 16) | regs["Y"]
-        here = "%02X:%04X" % (prog.run_bank(off), off & 0xFFFF)
+        here = fa(prog.value(off))
         decls[(dst, "copy", 0, regs["A"] + 1)] = {
             M.canon(src):
             "block copy at %s of $%X bytes from the ROM" % (here, regs["A"] + 1)}

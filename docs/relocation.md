@@ -27,7 +27,14 @@ meant. That expected value is computed from the original bytes and the layout ma
 
 **Room for padding** is the free end of a bank, then runs of 32 or more equal `$00`/`$FF` bytes. A run at the end of an object may be the tail of a
 table, so it is used only when the emulator never read it: `unreadfill.py --write --cdl FILE` records this in `db/unread_fill.txt`,
-from the code/data log of the original's runs. Without the file no such run is used.
+from the code/data log of the original's runs. Without the file no such run is used. A game may fill its banks with a pattern instead: name it with a `filler` line.
+
+A bank without room does not move, and a bank that is one file does not rotate. The build says `not shifted for want of room` for the first,
+and fails with `NOTHING MOVED` when no byte moved at all, but **read how many bytes moved, and in which banks**, before you call a comparison a proof.
+Do both builds: a table cut in two wrongly by the database can stay together in one and fall apart in the other.
+
+A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM and is not a ROM address. In the banks where that is so
+(`$00-$3F`, `$80-$BF`), operands from `$FF00` with a 16-bit index are taken as such and listed as `neg-index` in the report. For a real table there, write a line in `data.txt`.
 
 `align` and `unit` lines ([database.md](database.md#addresses-in-code-and-data)) are kept by every moved and modified build.
 

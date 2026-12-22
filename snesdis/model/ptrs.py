@@ -71,10 +71,9 @@ def _bank_form(E, V, bank):
     vb = (V >> 16) & 0xFF
     if vb == bank:
         return E
-    if (vb & 0x3F) == bank:
-        return "$3FFFFF & (%s)" % E
-    if (vb & 0x7F) == bank:
-        return "$7FFFFF & (%s)" % E
+    for mask in M.mirror_masks:
+        if (vb & mask) == bank:
+            return "$%02XFFFF & (%s)" % (mask, E)
     if (vb | 0xC0) == bank:
         return "$C00000 | (%s)" % E
     if (vb | 0x80) == bank:
@@ -88,10 +87,12 @@ def _bank_byte_form(E, V, val):
     vb = (V >> 16) & 0xFF
     if vb == val:
         return "^(%s)" % E if not E.replace("_", "").isalnum() else "^%s" % E
-    if (vb & 0x3F) == val:
-        return "^(%s) & $3F" % E
-    if (vb & 0x7F) == val:
-        return "^(%s) & $7F" % E
+    for mask in M.mirror_masks:
+        if (vb & mask) == val:
+            return "^(%s) & $%02X" % (E, mask)
+    for high in (0x80, 0xC0):                   # the FastROM or whole-bank view of a label that runs below $80
+        if (vb | high) == val:
+            return "^(%s) | $%02X" % (E, high)
     return None
 
 
@@ -181,13 +182,13 @@ class Finder:
     def ptrimms(self):
         """`ptrimm <site> bank=BB` lines (db/seeds.txt): the immediate is an address in bank BB."""
         p = self.p
-        for (a, bank, f, line) in p.db.ptrimms:
+        for (a, bank, less, f, line) in p.db.ptrimms:
             o = to_off(a)
             ins = p.insn.get(o) if o is not None else None
             if ins is None or ins.ln != 3:
                 p.problem("error", "ptrimm %s: not a 16-bit immediate" % fa(a), f, line)
                 continue
-            t = _is_rom_addr(p, (bank << 16) | ins.val)
+            t = _is_rom_addr(p, (bank << 16) | (ins.val + less) & 0xFFFF)
             if t is None and bank in (0x7E, 0x7F):
                 # an address inside a program that runs in RAM (the boot overlay): it moves with
                 # that program's own layout
@@ -198,7 +199,7 @@ class Finder:
             if E is None:
                 p.problem("error", "ptrimm %s: $%02X%04X is not a ROM address with a label" % (fa(a), bank, ins.val), f, line)
                 continue
-            self.add(o, ".loword(%s)" % E, "ptrimm, %s:%d" % (os.path.basename(f), line))
+            self.add(o, ".loword(%s%s)" % (E, "-1" if less else ""), "ptrimm, %s:%d" % (os.path.basename(f), line))
 
     def jmlstubs(self):
         """A JML instruction built in RAM: `lda #$5C / sta cell`, `lda #lo16 / sta cell+1`,
@@ -270,15 +271,16 @@ class Finder:
     # ---------------------------------------------------------------- pushed return addresses
     def retaddr(self):
         """`pea imm` / `lda #imm : pha` with imm+1 the start of a labelled instruction in the bank the
-        code runs in, or `pea imm : jml [hook]` with imm+1 the instruction after the jump: a return address pushed for a later RTS/RTL (the value is label-1)."""
+        code runs in, or `pea imm : jml [hook]` with imm+1 the instruction after the jump: a return address pushed for a later RTS/RTL (the value is label-1).
+        The same through X or Y only when the RTS follows and imm+1 is the instruction after it."""
         p = self.p
         for off in p.insn_offs:
             ins = p.insn[off]
             if ins.op == 0xF4:
                 pass
-            elif ins.op == 0xA9 and ins.ln == 3:
+            elif ins.op in (0xA9, 0xA2, 0xA0) and ins.ln == 3:
                 n = p.insn.get(off + 3)
-                if n is None or n.op != 0x48:
+                if n is None or n.op != {0xA9: 0x48, 0xA2: 0xDA, 0xA0: 0x5A}[ins.op]:
                     continue
             else:
                 continue
@@ -287,8 +289,17 @@ class Finder:
                 continue
             jump = p.insn.get(off + ins.ln)         # `pea next-1 : jml [hook]`: a call through a pointer, no label needed
             called = ins.op == 0xF4 and jump is not None and OPS[jump.op][0] in ("JMP", "JML") and jump.off + jump.ln == t
-            if t not in p.labels and not called:
-                continue
+            if ins.op != 0xF4:                      # `ldy #next-1 : phy : pha : rts`: the RTS calls what A holds
+                q, last = off + ins.ln, None
+                for _ in range(8):
+                    last = p.insn.get(q)
+                    if last is None or OPS[last.op][0] in STOP - {"REP", "SEP"}:
+                        break
+                    q += last.ln
+                called = last is not None and last.op in (0x60, 0x6B) and last.off + last.ln == t
+                jump = last if called else jump
+            if not called and (t not in p.labels or ins.op in (0xA2, 0xA0)):
+                continue                            # `ldx #$0002 : phx` saves a count far more often
             E, V = target_expr(p, t)
             if E is None:
                 continue
@@ -310,7 +321,7 @@ class Finder:
             return
         for off in p.insn_offs:
             ins = p.insn[off]
-            if ins.op not in (0x20, 0x22) or ins.tgt not in decl:
+            if ins.op not in (0x20, 0x22, 0x4C, 0x5C, 0x80, 0x82) or ins.tgt not in decl:
                 continue
             reg, bank = decl[ins.tgt]
             cellarg = int(reg[1:], 16) if reg.startswith("$") else None
@@ -392,6 +403,13 @@ class Finder:
                             break
                     if b is None:
                         continue
+                elif bank == "DB":
+                    db = self.rc.db.get(off)
+                    if db is None or db[0] != "const":
+                        p.problem("warning", "ptrarg: the data bank at the call at %s is not known; `ptrimm` for the "
+                                  "constant at %s says it" % (fa(canon(off)), fa(canon(src.off))))
+                        continue
+                    b = db[1]
                 else:
                     b = int(bank, 16)
                 o = _is_rom_addr(p, (b << 16) | src.val)
@@ -405,14 +423,16 @@ class Finder:
                     bf = _bank_byte_form(E, V, b)
                     if bf is not None:
                         self.add(bsite.off, bf, "ptrarg bank (DMA source bank register) of the call at %s" % fa(canon(off)))
-                if bank.startswith("A.") and ((V >> 16) & 0xFF) == b:
-                    nE = E if E.replace("_", "").isalnum() else "(%s)" % E
+                bf = _bank_byte_form(E, V, b) if bank.startswith("A.") else None
+                if bf is not None:
+                    if " " in bf:
+                        bf = "(%s)" % bf
                     if aimm.ln == 2:
-                        expr = "^%s" % nE
+                        expr = bf
                     elif bank == "A.lo":
-                        expr = "$%04X | ^%s" % (aimm.val & 0xFF00, nE) if aimm.val & 0xFF00 else "^%s" % nE
+                        expr = "$%04X | %s" % (aimm.val & 0xFF00, bf) if aimm.val & 0xFF00 else bf
                     else:
-                        expr = "(^%s << 8) | $%02X" % (nE, aimm.val & 0xFF)
+                        expr = "(%s << 8) | $%02X" % (bf, aimm.val & 0xFF)
                     self.add(aimm.off, expr, "ptrarg bank of the call at %s" % fa(canon(off)))
 
     # ---------------------------------------------------------------- MVN / MVP

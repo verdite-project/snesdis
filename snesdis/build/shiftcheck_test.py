@@ -80,7 +80,7 @@ def program():
         img[o:o + n] = v.to_bytes(n, "little")
     img[BLOB:BLOBEND] = pack(bytes(img[OV:OV + 5])).ljust(BLOBEND - BLOB, b"\xFF")
     labels = {o: NS(off=o, text=t, name=t) for (o, t) in ((A, "CodeA"), (B, "TableB"), (C, "CodeC"))}
-    p = NS(img=img, n=M.size + 5, insn=insn, insn_offs=sorted(insn), labels=labels, immptr={}, table_at={},
+    p = NS(img=img, n=M.size + 5, insn=insn, insn_offs=sorted(insn), labels=labels, immptr={}, neg_index=[], table_at={},
            label_by_name={lab.name: lab for lab in labels.values()}, cheap_names={},
            value=lambda o: canon(o), run_bank=lambda o: canon(o) >> 16, scope_of=lambda o: None, region_of=lambda o: 0,
            mem_address=lambda i: ((0xC10000 | i.val, False) if i.op == 0xBD else (i.val, True)),
