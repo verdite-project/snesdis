@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 
+from snesdis import cli
 from snesdis.spc700 import asm
 from snesdis.spc700.disasm import decode
 from snesdis.spc700.gensrc import DP_TWIN
@@ -51,6 +52,7 @@ def assemble_text(lines):
 
 
 def main(argv=None):
+    cli.parser(__doc__).parse_args(argv)
     image = build_image()
     lines = [".org $%04X" % ORG]
     pc = ORG

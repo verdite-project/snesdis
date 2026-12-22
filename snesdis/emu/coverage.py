@@ -70,6 +70,7 @@ import sys
 
 import numpy as np
 
+from snesdis import cli
 from snesdis.emu.env import M, P, ROOT
 COV_DIR = os.path.join(ROOT, "build", "emu", "coverage")
 # environment variable <NAME>_COV_MERGED_DIR (docs/profile.md): keep the merged sets somewhere else (new runs can be merged beside
@@ -589,18 +590,26 @@ def merge_files(paths, out):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if not argv or argv[0] in ("-h", "--help"):
+    if not argv:
         print(__doc__)
         return 0
-    cmd = argv[0]
+    if argv[0] == "report":
+        from snesdis.emu import dbreport
+        return dbreport.main(argv[1:])
+    ap = cli.parser(__doc__)
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    p = sub.add_parser("merge", help="merge .cov.tsv files (none given: every run of the original ROM)")
+    p.add_argument("files", nargs="*", metavar="FILE")
+    p.add_argument("-o", dest="out", metavar="OUT", default=MERGED)
+    sub.add_parser("sync", help="add the runs that the merged sets do not list yet")
+    p = sub.add_parser("show", help="what was seen at one address")
+    p.add_argument("addr", metavar="ADDR")
+    p.add_argument("files", nargs="*", metavar="FILE")
+    sub.add_parser("report", help="compare with the code map: the same as dbreport.py", add_help=False)
+    args = ap.parse_args(argv)
+    cmd = args.command
     if cmd == "merge":
-        args = argv[1:]
-        out = MERGED
-        if "-o" in args:
-            i = args.index("-o")
-            out = args[i + 1]
-            del args[i:i + 2]
-        paths = args
+        out, paths = args.out, args.files
         if paths:
             todo = [(paths, out)]
         else:
@@ -633,8 +642,8 @@ def main(argv=None):
             else:
                 print("%s: up to date" % os.path.basename(o))
     elif cmd == "show":
-        cov = load(*argv[2:])
-        a = int(argv[1].replace(":", ""), 16)
+        cov = load(*args.files)
+        a = int(args.addr.replace(":", ""), 16)
         hits = [cov.get(a)] if cov.get(a) else cov.at_rom(a)
         if not hits:
             print("%06X: not executed" % a)
@@ -642,10 +651,4 @@ def main(argv=None):
             print(s.to_line())
             if s.rjmp:
                 print("  rjmp:", ",".join("%06X" % t for t in s.rjmp))
-    elif cmd == "report":
-        from snesdis.emu import dbreport
-        dbreport.main(argv[1:])
-    else:
-        print("unknown command", cmd)
-        return 2
     return 0

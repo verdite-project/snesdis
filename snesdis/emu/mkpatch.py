@@ -7,19 +7,20 @@ The header checksum is left alone (the game does not verify it). Output goes und
 (gitignored); test ROMs are never committed.
 """
 import os
-import sys
 
+from snesdis import cli
 from snesdis.emu.env import M
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) < 3:
-        print(__doc__)
-        return 2
-    src, dst = argv[0], argv[1]
+    ap = cli.parser(__doc__)
+    ap.add_argument("src", metavar="ROM")
+    ap.add_argument("dst", metavar="OUT")
+    ap.add_argument("pokes", nargs="+", metavar="ADDR=HEX")
+    args = ap.parse_args(argv)
+    src, dst = args.src, args.dst
     rom = bytearray(open(src, "rb").read())
-    for spec in argv[2:]:
+    for spec in args.pokes:
         a, v = spec.split("=")
         a = int(a, 16)
         off = a if a < len(rom) else M.rom_off(a)

@@ -18,6 +18,8 @@ import tarfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from snesdis import cli
+
 CC65_TAG = "V2.19"
 CC65_URL = "https://github.com/cc65/cc65/archive/refs/tags/%s.tar.gz" % CC65_TAG
 CC65_SHA256 = "157b8051aed7f534e5093471e734e7a95e509c577324099c3c81324ed9d0de77"
@@ -128,13 +130,16 @@ def build(force=False):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if "--check" in argv:
+    ap = cli.parser(__doc__)
+    ap.add_argument("--force", action="store_true", help="rebuild from scratch")
+    ap.add_argument("--check", action="store_true", help="print the installed version, exit 1 if missing")
+    args = ap.parse_args(argv)
+    if args.check:
         v = installed_version()
         if not is_ready():
             print("cc65 not installed; run: python tools/setup.py")
             return 1
         print(v)
         return 0
-    build(force="--force" in argv)
+    build(force=args.force)
     return 0

@@ -5,6 +5,8 @@
     python tools/dis/reloc.py --check         report what would change, write nothing
     python tools/dis/reloc.py --stats         also print known/unknown/conflict counts per module
     python tools/dis/reloc.py --why ADDR      where D and DB stop being known for the routine at ADDR
+    python tools/dis/reloc.py --romread FILE  also tables at a bank start, from the emulator's ROM read log
+    python tools/dis/reloc.py --cov           also the banks the merged coverage saw pointers read from
 
 Inputs : the code map (db/modules/*/code.txt), db/seeds.txt (`entry`, `ijump` lines), hand-written
          context.txt ranges that start at a routine entry (taken as that routine's entry state).
@@ -17,10 +19,10 @@ See tools/snesdis/model/regs.py for the method.
 """
 import os
 import re
-import sys
 import time
 import collections
 
+from snesdis import cli
 from snesdis import c816
 from snesdis.codec import registry as codecreg
 from snesdis import profile as gameprofile
@@ -255,12 +257,18 @@ def counts(prog, rc, by_module=False):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    check = "--check" in argv
+    ap = cli.parser(__doc__)
+    ap.add_argument("--check", action="store_true", help="report what would change, write nothing")
+    ap.add_argument("--stats", action="store_true", help="also print known/unknown/conflict counts per module")
+    ap.add_argument("--why", metavar="ADDR", help="where D and DB stop being known for the routine at ADDR")
+    ap.add_argument("--romread", metavar="FILE", help="ROM read log of the emulator: tables at a bank start")
+    ap.add_argument("--cov", action="store_true", help="use the banks the merged coverage saw pointers read from")
+    args = ap.parse_args(argv)
+    check = args.check
     t0 = time.time()
     database, prog, rc = compute()
-    if "--why" in argv:
-        a = to_off(parse_addr(argv[argv.index("--why") + 1]))
+    if args.why:
+        a = to_off(parse_addr(args.why))
         r = prog.routine_of(a) if a not in rc.sym else a
         for i, name in ((0, "D"), (1, "DB")):
             print("%s: entry value %s" % (name, rc.entry.get(r, ["?", "?"])[i]))
@@ -268,8 +276,8 @@ def main(argv=None):
                 print("  %s %s" % (fa(canon(o)), why))
         return 0
     per = render(database, prog, rc)
-    rr_path = argv[argv.index("--romread") + 1] if "--romread" in argv else gameprofile.current().env("ROMREAD")
-    fnd = ptrs.Finder(prog, rc, ptrs.load_coverage(ROOT) if "--cov" in argv else None,
+    rr_path = args.romread or gameprofile.current().env("ROMREAD")
+    fnd = ptrs.Finder(prog, rc, ptrs.load_coverage(ROOT) if args.cov else None,
                       ptrs.load_romread(rr_path) if rr_path else None)
     found = fnd.run()
     if not rr_path:
@@ -305,7 +313,7 @@ def main(argv=None):
         nb, c["DB const"], c["DB conflict"], c["DB unknown"]))
     print("contexts %d (%d dropped continuation seeds, %d weak), %d analyses" % (
         len(rc.sym), len(rc.dropped), len(rc.weak), rc.rounds))
-    if "--stats" in argv:
+    if args.stats:
         for mod, c in sorted(counts(prog, rc, True).items()):
             print("  %-12s D %5d known %5d frame %4d unknown %4d conflict | DB %5d known %4d unknown %4d conflict" % (
                 mod, c["D const"], c["D frame"], c["D unknown"], c["D conflict"],

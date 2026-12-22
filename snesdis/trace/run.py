@@ -9,6 +9,7 @@
                                               all runs in one bank that is not the one the file says
                                               (a whole-bank file is cut at $8000 when that bank shows
                                               only the upper half)
+    python tools/dis/trace.py --accept-drop   write a map with much less code than the recorded one
 
 Inputs : db/seeds.txt, db/modules/*/trace.txt, db/modules.txt (see docs/database.md)
 Outputs: db/modules/<module>/code.txt   (code ranges with entry M/X state and tier,
@@ -29,9 +30,9 @@ The last lines say how much of the ROM looks like code and is not traced, and ho
 database does not know; dispatch.py lists them.
 """
 import os
-import sys
 import time
 
+from snesdis import cli
 from snesdis import c816
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, oplen, to_off, canon, fa
@@ -543,12 +544,15 @@ def recorded_bytes(database):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    accept = "--accept-drop" in argv
-    check = "--check" in argv
-    verbose = "-v" in argv
-    only = argv[argv.index("--module") + 1] if "--module" in argv else None
-    outdir = argv[argv.index("--out") + 1] if "--out" in argv else None
+    ap = cli.parser(__doc__)
+    ap.add_argument("--check", action="store_true", help="report differences, write nothing")
+    ap.add_argument("--module", metavar="NAME", help="rewrite only this module's code.txt")
+    ap.add_argument("--out", metavar="DIR", help="write the code maps under DIR instead")
+    ap.add_argument("--set-run", action="store_true", help="also write run=BB in db/modules.txt")
+    ap.add_argument("--accept-drop", action="store_true", help="write a map that has much less code than the recorded one")
+    ap.add_argument("-v", action="store_true", help="list every seed")
+    args = ap.parse_args(argv)
+    accept, check, verbose, only, outdir = args.accept_drop, args.check, args.v, args.module, args.out
     t0 = time.time()
     database = dbmod.DB(load_code=False)
     errors = [p for p in database.problems if p.sev == "error"]
@@ -556,7 +560,7 @@ def main(argv=None):
         print(p)
     img = load_image(database)
     t, bad_seeds = run_trace(img, database, verbose)
-    if "--set-run" in argv and not check and set_run_banks(t, database):
+    if args.set_run and not check and set_run_banks(t, database):
         database = dbmod.DB(load_code=False)
     per, warns = render(t, img, database)
     print(summary(t, img))

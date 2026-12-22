@@ -36,6 +36,8 @@ therefore still deterministic for a given ROM).
 import sys
 import os
 
+from snesdis import cli
+
 ORDER = ("B", "Y", "Select", "Start", "Up", "Down", "Left", "Right", "A", "X", "L", "R")
 LETTERS = "BYsSUDLRAXlr"
 BIT = {name: 1 << i for i, name in enumerate(ORDER)}
@@ -277,21 +279,20 @@ def compact(paths):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) >= 2 and argv[0] == "compact":
-        args = argv[1:]
-        dest = None
-        if "-o" in args:
-            i = args.index("-o")
-            dest = args[i + 1]
-            del args[i:i + 2]
-        text = compact(args)
-        if dest:
-            with open(dest, "w", encoding="utf-8", newline="\n") as f:
+    ap = cli.parser(__doc__)
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    p = sub.add_parser("compact", help="input logs -> one input script")
+    p.add_argument("logs", nargs="+", metavar="LOG")
+    p.add_argument("-o", dest="out", metavar="OUT.inp")
+    p = sub.add_parser("frames", help="number of frames of a script or log")
+    p.add_argument("script", metavar="SCRIPT")
+    args = ap.parse_args(argv)
+    if args.command == "compact":
+        text = compact(args.logs)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
         else:
             sys.stdout.write(text)
-    elif len(argv) == 2 and argv[0] == "frames":
-        print(InputSource.from_file(argv[1]).total_frames())
     else:
-        sys.exit("usage: inputs.py compact A.inlog [B.inlog ...] [-o OUT.inp]\n       inputs.py frames SCRIPT")
+        print(InputSource.from_file(args.script).total_frames())

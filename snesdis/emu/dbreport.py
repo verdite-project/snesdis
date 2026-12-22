@@ -34,6 +34,7 @@ import sys
 
 import numpy as np
 
+from snesdis import cli
 from snesdis.emu import coverage
 from snesdis.emu.coverage import canon, rom_offset
 from snesdis.emu.env import M, P
@@ -181,20 +182,12 @@ def load_cdl(path):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    out_dir = coverage.COV_DIR
-    findings_doc = reach = None
-    for opt in ("--out", "--findings", "--reach"):
-        if opt in argv:
-            i = argv.index(opt)
-            v = argv[i + 1]
-            del argv[i:i + 2]
-            if opt == "--out":
-                out_dir = v
-            elif opt == "--findings":
-                findings_doc = v
-            else:
-                reach = v
+    ap = cli.parser(__doc__)
+    ap.add_argument("--out", metavar="DIR", default=coverage.COV_DIR)
+    ap.add_argument("--findings", metavar="FILE", help="write the findings as a markdown document")
+    ap.add_argument("--reach", metavar="FILE", help="a markdown fragment to put into it")
+    args = ap.parse_args(argv)
+    out_dir, findings_doc, reach = args.out, args.findings, args.reach
     os.makedirs(out_dir, exist_ok=True)
     S = Static()
     legit = coverage.load(coverage.MERGED)

@@ -47,8 +47,8 @@ import bisect
 import collections
 import itertools
 import os
-import sys
 
+from snesdis import cli
 from snesdis import expr as exprmod
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, canon, fa, to_off
@@ -723,12 +723,7 @@ def coverage(dirs):
     return out
 
 
-def coverage_main(argv):
-    lst = None
-    if "--list" in argv:
-        i = argv.index("--list")
-        lst = argv[i + 1]
-        argv = argv[:i] + argv[i + 2:]
+def coverage_main(argv, lst=None):
     cov = coverage(argv)
     print("%-10s %7s  %s  %7s  %-22s %s" % ("kind", "fields", "  ".join("%7s" % os.path.basename(
         os.path.normpath(d))[-7:] for d in argv), "any", "never: target moved", "never: target did not move"))
@@ -878,10 +873,14 @@ def raw_scan(prog, g):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["selftest"]:
+    ap = cli.parser(__doc__)
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    sub.add_parser("selftest", help="synthetic cases, no ROM needed")
+    p = sub.add_parser("coverage", help="fields that changed value in no build")
+    p.add_argument("dirs", nargs="+", metavar="DIR", help="folder of a moved build, with its shift-fields.tsv")
+    p.add_argument("--list", metavar="FILE", help="write the fields no build changed")
+    args = ap.parse_args(argv)
+    if args.command == "selftest":
         from snesdis.build import shiftcheck_test
         return shiftcheck_test.main()
-    if argv[:1] == ["coverage"] and len(argv) > 1:
-        return coverage_main(argv[1:])
-    sys.exit(__doc__)
+    return coverage_main(args.dirs, args.list)

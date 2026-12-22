@@ -6,8 +6,8 @@ The listing printed here is an exploration aid.  Source files are produced by
 tools/spc700/gensrc.py, which adds names, comments and data layout from a map file and
 writes text that tools/spc700/asm.py assembles back to the same bytes.
 """
-import sys
 
+from snesdis import cli
 from snesdis.spc700.opcodes import OPCODES, SWAPPED, placeholders, length, RET_OPS, STOP_OPS, JMP_ABS, JMP_IND_X, BRA, CALL
 
 
@@ -175,13 +175,15 @@ def listing(mem, org, entries, tables=(), stops=()):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) < 2:
-        sys.exit(__doc__)
-    data = open(argv[0], "rb").read()
-    org = int(argv[1], 16)
+    ap = cli.parser(__doc__)
+    ap.add_argument("image", metavar="IMAGE")
+    ap.add_argument("org", metavar="ORG", help="load address, hex")
+    ap.add_argument("entries", nargs="*", metavar="ENTRY", help="entry point, or TABLE:COUNT: a table of code addresses")
+    args = ap.parse_args(argv)
+    data = open(args.image, "rb").read()
+    org = int(args.org, 16)
     ents, tabs = [], []
-    for a in argv[2:]:
+    for a in args.entries:
         if ":" in a:                       # TABLE:COUNT  word table of code addresses
             t, n = a.split(":")
             tabs.append((int(t, 16), int(n)))

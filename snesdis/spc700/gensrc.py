@@ -46,6 +46,7 @@ import os
 import re
 import sys
 
+from snesdis import cli
 from snesdis.spc700 import asm
 from snesdis.spc700.disasm import trace
 from snesdis.spc700.opcodes import OPCODES, RET_OPS, STOP_OPS, JMP_ABS, JMP_IND_X, BRA, placeholders
@@ -522,13 +523,15 @@ def write(image, mp, outdir, header=None):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 3:
-        sys.exit(__doc__)
-    image = open(argv[0], "rb").read()
+    ap = cli.parser(__doc__)
+    ap.add_argument("image", metavar="IMAGE")
+    ap.add_argument("map", metavar="MAP")
+    ap.add_argument("outdir", metavar="OUTDIR")
+    args = ap.parse_args(argv)
+    image = open(args.image, "rb").read()
     try:
-        mp = Map(argv[1])
-        labels, locs = write(image, mp, argv[2])
+        mp = Map(args.map)
+        labels, locs = write(image, mp, args.outdir)
     except (MapError, asm.AsmError) as e:
         sys.exit("gensrc: " + str(e))
     auto = [n for n in list(labels.values()) + list(locs.values())

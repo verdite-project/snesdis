@@ -29,6 +29,7 @@ import sys
 import urllib.request
 import zipfile
 
+from snesdis import cli
 from snesdis.toolchain import EXT_ROOT as EXT
 
 VERSION = "2.1.1"
@@ -51,10 +52,13 @@ def sha256(path):
 
 def main(argv=None):
     global DEST, EXE
-    argv = sys.argv[1:] if argv is None else argv
-    force = "--force" in argv
-    if "--dest" in argv:
-        DEST = os.path.abspath(argv[argv.index("--dest") + 1])
+    ap = cli.parser(__doc__)
+    ap.add_argument("--force", action="store_true", help="download again even if present")
+    ap.add_argument("--dest", metavar="DIR", help="unpack somewhere else")
+    args = ap.parse_args(argv)
+    force = args.force
+    if args.dest:
+        DEST = os.path.abspath(args.dest)
         EXE = os.path.join(DEST, "Mesen.exe")
     os.makedirs(EXT, exist_ok=True)
     if force or not (os.path.exists(ZIP) and sha256(ZIP) == SHA256):

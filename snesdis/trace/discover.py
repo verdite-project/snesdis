@@ -25,10 +25,10 @@ evidence must confirm or reject.
 """
 import math
 import os
-import sys
 import time
 from collections import Counter
 
+from snesdis import cli
 from snesdis import c816
 from snesdis.c816 import to_off, canon, fa, TERMINATORS
 from snesdis.mapping import M
@@ -298,12 +298,15 @@ HEADER = ("# Heuristic trace seeds written by tools/dis/discover.py -- do not ed
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if "--debug" in argv:
-        for a in argv[argv.index("--debug") + 1].split(","):
-            DEBUG.add(to_off(c816.parse_addr(a)))
-    check = "--check" in argv
-    verbose = "-q" not in argv
+    ap = cli.parser(__doc__)
+    ap.add_argument("--check", action="store_true", help="report only, write nothing")
+    ap.add_argument("-q", action="store_true", help="do not list the seeds while they are found")
+    ap.add_argument("--debug", metavar="ADDR[,ADDR...]", help="say why these candidates are taken or left")
+    args = ap.parse_args(argv)
+    for a in args.debug.split(",") if args.debug else ():
+        DEBUG.add(to_off(c816.parse_addr(a)))
+    check = args.check
+    verbose = not args.q
     t0 = time.time()
     global _DB
     database = _DB = dbmod.DB(load_code=False)

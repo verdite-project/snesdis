@@ -4,6 +4,7 @@ A command is a module with `main(argv)`. A game repository has a small file for 
 with `tools/` below (`kit sync` writes them), so `python tools/build.py` and `python -m snesdis build`
 are the same.
 """
+import argparse
 import importlib
 import os
 import sys
@@ -89,6 +90,11 @@ def wrappers():
 def command(name, *args):
     """Command line that runs a command of this package in a process of its own."""
     return [sys.executable, PACKAGE] + name.split() + list(args)
+
+
+def parser(doc):
+    """Command line of a tool: its own text as the help, and nothing it does not know is accepted."""
+    return argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
 
 
 def run(name, argv):

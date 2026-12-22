@@ -31,11 +31,15 @@ db/seeds.txt, hand-written context.txt at the entry address), otherwise unknown.
 an instruction is the join, over the contexts that reach it, of its symbolic value evaluated
 with that context's entry values.
 
+The contexts are analysed callees first (`_ranks`), so each one once; again only where routines
+call each other in a circle.
+
 An RTS/RTL with S not back at its entry value jumps to a pushed address and is not a return.
 Paths after `TCS`/`TXS` from an unknown value (a long jump into another activation) are kept
 apart, and their returns do not count as returns of the routine.
 """
 import collections
+import heapq
 
 from snesdis.c816 import OPS, to_off, canon
 
@@ -53,6 +57,9 @@ A_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in (
     (OPS[op][0] in ("ASL", "LSR", "ROL", "ROR", "INC", "DEC") and OPS[op][1] == "acc"))
 X_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in ("LDX", "TAX", "TSX", "TYX", "PLX", "INX", "DEX"))
 Y_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in ("LDY", "TAY", "TXY", "PLY", "INY", "DEY"))
+# instructions that leave everything the analysis follows as it is
+NEUTRAL = frozenset(op for op in range(256) if OPS[op][0] in ("STA", "STX", "STY", "STZ", "TSB", "TRB", "BIT", "NOP", "SEI", "CLI", "SED", "CLD", "CLV") or
+                    (OPS[op][0] in ("INC", "DEC") and OPS[op][1] != "acc"))
 D0 = frozenset(("D0",))
 B0 = frozenset(("B0",))
 A0 = ("A0",)                    # what A held at the entry: `pha : plb : rtl` sets DB to an argument
@@ -338,6 +345,9 @@ class RegContexts:
         op = ins.op
         m, x = ins.m, ins.x
         nxt = off + ins.ln
+        if op in NEUTRAL:
+            succ.append((nxt, st))
+            return
         if op == 0x20 or op == 0x22:
             tg = [ins.tgt] if ins.tgt is not None and p.kind[ins.tgt] == 1 else []
             succ.append((nxt, self._call_state(st, tg, off, calls)))
@@ -554,6 +564,8 @@ class RegContexts:
                 old = states.get(k)
                 if old is None:
                     states[k] = s2
+                elif old is s2:
+                    continue
                 else:
                     j = join_state(old, s2)
                     if j.key() == old.key():
@@ -619,6 +631,63 @@ class RegContexts:
                     out.append((off, why, st.s, st.stk))
         return sorted(set(out), key=lambda t: t[0])
 
+    # ------------------------------------------------------------ order of the contexts
+    def _leads_to(self, off):
+        """Instructions the one at `off` leads to, by flow or by a call, whatever the registers hold."""
+        p, ins = self.p, self.p.insn[off]
+        op = ins.op
+        out = list(self.site_table.get(off, ((), False))[0])
+        if op in (0x20, 0x22, 0x4C, 0x5C, 0x80, 0x82) or op in COND:
+            if ins.tgt is not None:
+                out.append(ins.tgt)
+            if op in (0x4C, 0x5C, 0x80, 0x82):
+                return out
+        elif op in (0x00, 0x02):
+            succ = []
+            self._step(off, ins, State(D0, B0, 0, (), U, U, U, U), succ, [], [])
+            return out + [t for (t, _s) in succ]
+        elif op in END_OPS or op in (0x60, 0x6B, 0x7C):
+            return out
+        out.append(off + ins.ln)
+        return out
+
+    def _ranks(self, contexts):
+        """{context: rank}: what a context calls has a lower rank, except in a recursion. The components of
+        the graph of all instructions (flow and calls) in the order Tarjan's algorithm finds them."""
+        insn = self.p.insn
+        index, low, comp, stack = {}, {}, {}, []
+        ncomp = 0
+        for root in contexts:
+            if root in index:
+                continue
+            index[root] = low[root] = len(index)
+            stack.append(root)
+            walk = [(root, iter(self._leads_to(root)))]
+            while walk:
+                node, it = walk[-1]
+                for t in it:
+                    if t not in insn:
+                        continue
+                    if t not in index:
+                        index[t] = low[t] = len(index)
+                        stack.append(t)
+                        walk.append((t, iter(self._leads_to(t))))
+                        break
+                    if t not in comp:
+                        low[node] = min(low[node], index[t])
+                else:
+                    walk.pop()
+                    if walk:
+                        low[walk[-1][0]] = min(low[walk[-1][0]], low[node])
+                    if low[node] == index[node]:
+                        while True:
+                            t = stack.pop()
+                            comp[t] = ncomp
+                            if t == node:
+                                break
+                        ncomp += 1
+        return {c: (comp[c], c) for c in contexts}
+
     # ------------------------------------------------------------ driver
     def run(self):
         p = self.p
@@ -628,12 +697,16 @@ class RegContexts:
         self.calls = {}                # context -> [(site, target, d set, db set)]
         callers = collections.defaultdict(set)
         contexts = sorted(self.call_entries | self.roots)
-        work = list(reversed(contexts))
-        inwork = set(work)
+        # called contexts first: a context is analysed again only when it takes part in a recursion
+        # (or calls through an address its own code pushed, which the ranks do not know)
+        rank = self._ranks(contexts)
+        work = [(rank[c], c) for c in contexts]
+        heapq.heapify(work)
+        inwork = set(contexts)
         rounds = 0
         limit = 30 * len(contexts) + 1000
         while work:
-            c = work.pop()
+            c = heapq.heappop(work)[1]
             inwork.discard(c)
             rounds += 1
             sym, calls, summ = self._analyse(c)
@@ -647,8 +720,11 @@ class RegContexts:
                 for cc in callers[c]:
                     if cc not in inwork:
                         inwork.add(cc)
-                        work.append(cc)
+                        heapq.heappush(work, (rank[cc], cc))
         self.rounds = rounds
+        # the joins below tell a conflict from an unknown value by what they meet first: address order
+        self.sym = {c: self.sym[c] for c in contexts}
+        self.calls = {c: self.calls[c] for c in contexts}
         # a root with no caller and no assertion whose entry is also reached by flow from another
         # context is a continuation (a seed inside a routine), not an entry point of its own
         called = self.called = set(t for calls in self.calls.values() for (_s, t, _d, _b) in calls)
