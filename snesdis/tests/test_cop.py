@@ -27,13 +27,13 @@ landing:
 """).replace("handler: sep #$20", """other:  inc a
         bra landing
 handler: sep #$20""")
-SEEDS = ("seed 00:8000 m8 x8 t1", "tablelen 80:8040 4", "cop $10 5 code16=1 ptr16=3", "cop $11 3 code24=0 end")
+SEEDS = ("seed 00:8000 m8 x8 t1", "cop $10 5 code16=1 ptr16=3", "cop $11 3 code24=0 end")
 
 
 @unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
 class Cop(unittest.TestCase):
     def setUp(self):
-        self.game = toyrom.Game(seeds=SEEDS[:1] + SEEDS[2:], source=SOURCE)
+        self.game = toyrom.Game(seeds=SEEDS, source=SOURCE)
         self.addCleanup(self.game.close)
 
     def ok(self, want, name, *args):
@@ -80,12 +80,23 @@ class Cop(unittest.TestCase):
 fourth: inc a
         rts
         brk""")
-        game = toyrom.Game(seeds=("seed 00:8000 m8 x8 t1", "tablelen 80:8040 4", "cop $20 2 code16=0 list=$7000"), source=source)
+        game = toyrom.Game(seeds=("seed 00:8000 m8 x8 t1", "cop $20 2 code16=0 list=$7000"), source=source)
         self.addCleanup(game.close)
         code, out = game.run("trace")
         text = game.read("db", "modules", "main", "code.txt")
         self.assertIn("+8 bank=80 code16=6", text, out)
         self.assertIn("code %s-" % toyrom.at(game.names["fourth"]), text)
+
+    def test_declared_table_goes_on_behind_bad_entries(self):
+        source = toyrom.SOURCE.replace(".word .loword(one), .loword(two), .loword(three), .loword(one)",
+                                       ".word .loword(one), $FFFF, .loword(two), .loword(three), .loword(last)").replace(
+            "three:  brk", "three:  stp").replace("nmi:    rti", "last:   inc a\n        rts\nnmi:    rti")
+        game = toyrom.Game(seeds=(), source=source)
+        self.addCleanup(game.close)
+        game.write("db/seeds.txt", "seed 00:8000 m8 x8 t1\ntablelen %s 5\n" % toyrom.at(0x808000 + game.rom.index(b"\xFC")))
+        code, out = game.run("trace")
+        self.assertIn("the entry %s was not followed" % toyrom.at(game.names["three"]), out)
+        self.assertIn("code %s-" % toyrom.at(game.names["last"]), game.read("db", "modules", "main", "code.txt"), out)
 
     def test_bad_lines(self):
         for line in ("cop $10", "cop $10 2 code24=0", "cop $10 2 code16=1", "cop $100 2", "cop $10 2 other=0", "cop $10 1\ncop $10 1"):

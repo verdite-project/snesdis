@@ -4,7 +4,8 @@
 
 One round: build the moved ROM, compare it with the original (compare.py), take the first frame that differs, follow both
 ROMs around it (strayread.py), and add the lines it proposes to db/seeds.txt, under a heading that says where they come
-from. It ends when nothing differs in the N frames, or when a difference is left for which no line could be proposed:
+from. A difference of timing alone has no such line: then the rest of the frames is swept, window by window, for reads that
+differ. It ends when nothing differs in the N frames, or when a difference is left for which no line could be proposed:
 then strayread.py without --lines shows the place, and the rest is reading code.
 
 The lines are proposals. Each was seen in one run at one place; the pointer may be one of a table or of a record, and a
@@ -24,6 +25,7 @@ from snesdis.cli import command
 from snesdis.emu.env import ROOT
 
 CHANNELS = "video,apu,spc,ppu"
+SWEEP = 100                            # frames of one window of the sweep; 200 MB of log
 WINDOWS = (20, 80, 250)                 # frames before the difference to follow, tried in this order
 
 
@@ -65,7 +67,24 @@ def main(argv=None):
     folder = os.path.join(ROOT, "build", a.name)
     rom, moved = p.rom_path, os.path.join(folder, p.output("sfc"))
     seeds = os.path.join(p.db_dir, "seeds.txt")
-    good, at, added = a.start, None, 0
+    good, at, added, sweep = a.start, None, 0, None
+
+    def ask(start, frames):
+        """New lines from strayread.py for these frames."""
+        out = call("emu strayread", "--a", rom, "--b", moved, "--inputs", a.inputs, "--from", str(start),
+                   "--frames", str(frames), "--max", "60", "--lines", "--name", a.name)[1].split("\n")
+        with open(seeds, encoding="utf-8") as f:
+            return new_lines([l for l in out if l.startswith(("ptrimm ", "ptrfield ", "unit "))], f.read())
+
+    def add(lines, where):
+        nonlocal added
+        with open(seeds, encoding="utf-8") as f:
+            old = f.read()
+        with open(seeds, "w", encoding="utf-8", newline="\n") as f:
+            f.write(old.rstrip("\n") + "\n" + ("" if added else "\n# proposed by movefix.py, from one run each: read the code\n") +
+                    "\n".join(lines) + "\n")
+        added += len(lines)
+        print("round %d: %s: %d line(s), such as %s%s" % (turn, where, len(lines), lines[0], verdict), flush=True)
     for turn in range(1, a.rounds + 1):
         call("reloc")
         if os.path.exists(moved):
@@ -77,6 +96,8 @@ def main(argv=None):
             return 1
         verdict = "" if code == 0 else "  (the static check says no: %s)" % os.path.join(folder, "shift-report.txt")
         while True:
+            if at is None and sweep is not None and sweep < a.frames:
+                at, fresh = good, True                      # still sweeping: do not ask for the frames
             if at is None:
                 upto = min(a.frames, good + 1200)
                 text = call("emu compare", "--a", rom, "--b", moved, "--inputs", a.inputs, "--frames", str(upto),
@@ -93,24 +114,33 @@ def main(argv=None):
                         return 0
                     continue
                 fresh = True
-            for w in WINDOWS:
+            lines = []
+            for w in WINDOWS if sweep is None else ():
                 start = max(0, at - w)
-                proposed = call("emu strayread", "--a", rom, "--b", moved, "--inputs", a.inputs, "--from", str(start),
-                                "--frames", str(at - start + 8), "--max", "60", "--lines", "--name", a.name)[1].split("\n")
-                with open(seeds, encoding="utf-8") as f:
-                    old = f.read()
-                lines = new_lines([l for l in proposed if l.startswith(("ptrimm ", "ptrfield ", "unit "))], old)
+                lines = ask(start, at - start + 8)
                 if lines or start == 0 or not fresh:
                     break
             if lines:
-                with open(seeds, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(old.rstrip("\n") + "\n" + ("" if added else "\n# proposed by movefix.py, from one run each: read the code\n") +
-                            "\n".join(lines) + "\n")
-                added += len(lines)
-                print("round %d: frame %d: %d line(s), such as %s%s" % (turn, at, len(lines), lines[0], verdict), flush=True)
+                add(lines, "frame %d" % at)
                 fresh = False
                 break
+            if fresh and sweep is None:
+                sweep = max(0, at - 4)
             if fresh:
+                while sweep < a.frames and not lines:           # the rest, whatever the frames look like
+                    lines = ask(sweep, SWEEP)
+                    if not lines:
+                        sweep += SWEEP - 10
+                if lines:
+                    add(lines, "sweep at frame %d" % sweep)
+                    break
+                text = call("emu compare", "--a", rom, "--b", moved, "--inputs", a.inputs, "--frames", str(a.frames),
+                            "--channels", CHANNELS, "--name", a.name)[1]
+                at = first_difference(text)
+                if at is None:
+                    print("round %d: no difference in %d frames%s\n%d line(s) added to db/seeds.txt" % (turn, a.frames, verdict, added))
+                    return 0
+                print("\n".join(l for l in text.split("\n") if "DIFFERENCE" in l or "identical" in l))
                 print("round %d: frame %d differs, and no line could be proposed%s" % (turn, at, verdict))
                 print("%d line(s) added to db/seeds.txt; next:\n  strayread.py --a %s --b %s --inputs %s --from %d --frames %d" % (
                     added, rom, moved, a.inputs, max(0, at - WINDOWS[0]), WINDOWS[0] + 8))

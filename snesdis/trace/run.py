@@ -92,9 +92,17 @@ def run_trace(img, database, verbose=False, immslots=True):
                    key=lambda s: (1, s[8], 0) if s[8] else (0, s[3], s[0]))
     prev_summary = None
     bases = set()
+    go_on = set()
     t = None
-    for r in range(ROUNDS):
+    for r in range(ROUNDS + 1):
+        if r == ROUNDS:
+            # one round more for declared tables that ended at an entry which does not decode: go on behind it.
+            # Not before: while the widths some routine returns with are unknown, good entries look like that too
+            go_on = set(o for o, n in t.table_limit.items() if o in t.tables and len(t.tables[o][1]) < n)
+            if not go_on:
+                break
         t = new_tracer(img, database, prev_summary, bases)
+        t.go_on = go_on
         for (a, m, x, tier, func, *_rest) in tier1:
             t.seed(a, m, x, as_func=func)
         t.run()

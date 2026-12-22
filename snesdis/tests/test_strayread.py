@@ -42,9 +42,28 @@ class Pairs(unittest.TestCase):
             self.assertIsNone(part)
             self.assertGreaterEqual(n, len(STEP) + 6 + 2 + len(AFTER))
 
+    def test_interrupt_returns_into_the_other_half_of_the_loop(self):
+        a = STEP + LOOP * 3 + LOOP[:1] + HANDLER + LOOP[1:] + LOOP * 4 + AFTER
+        b = STEP + LOOP * 5 + HANDLER + LOOP + AFTER
+        self.assertIsNone(self.pairs(a, b)[1])
+        self.assertIsNone(self.pairs(b, a)[1])
+        # the log begins inside the handler
+        self.assertIsNone(self.pairs(HANDLER + LOOP[1:] + LOOP + AFTER, HANDLER + LOOP + AFTER)[1])
+
     def test_another_way(self):
         _segs, part, _n = self.pairs(STEP + AFTER, STEP + [(900, 0xEA)] * 5)
         self.assertEqual(part, (len(STEP), len(STEP)))
+
+
+class Compared(unittest.TestCase):
+    def test_constant_that_is_an_address(self):
+        def stream(reg, back=None):
+            return types.SimpleNamespace(at=np.array([0x100, 0x103, 0x200]), op=np.array([0xE0, 0xF0, 0xEA]), p=np.zeros(3, int), db=np.zeros(3, int),
+                                         operand=np.array([0x9000, 1, 0]), x=np.array([reg] * 3), back=back)
+        a, b = stream(0x9000), stream(0x8FF0, lambda o: o + 0x10)
+        self.assertEqual(strayread.compared(a, b, 2, 2, 0xC00200), "ptrimm C0:0100 bank=C0")
+        b.back = lambda o: o
+        self.assertIsNone(strayread.compared(a, b, 2, 2, 0xC00200))
 
 
 class Table(unittest.TestCase):

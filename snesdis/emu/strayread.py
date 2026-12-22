@@ -110,9 +110,15 @@ def pairs(a, b, entries):
 
     def wait(s, i, want, todo):
         """s is in a short loop before i: the index where it comes to `want` after more rounds, or None."""
-        loop = set(s.at[max(0, i - 12):i].tolist())
-        if len(loop) > 6 or s.at[i] not in loop:
+        ahead = np.flatnonzero(s.at[i:i + 5] == want)
+        if ahead.size and (s.op[max(0, i - 4):i] == 0x40).any():        # back from an interrupt into the middle of the loop
+            return i + int(ahead[0])
+        lo = max(0, i - 20000)
+        seen = lo + np.flatnonzero(s.at[lo:i + 8] == s.at[i])
+        near = np.flatnonzero(np.diff(seen) <= 6)
+        if not near.size:
             return None
+        loop = set(s.at[seen[near[-1]]:seen[near[-1] + 1]].tolist())
         found, end = [], min(s.n, i + 60000)
         while i < end and s.at[i] != want:
             if s.at[i] in entries:
@@ -351,6 +357,26 @@ def unit_for(a, b, r, j_of, bank, end_a, end_b, size, rom_a, rom_b):
     return "unit %s-%s" % (fa(canon(oa)), fa(canon(oa + d + size)))
 
 
+def compared(a, b, i, j, code_a):
+    """The `ptrimm` line when the streams part at i, j behind a comparison with a constant that is an address: the
+    register holds the same place in both, and the constant is what it is in A."""
+    from snesdis.c816 import canon, fa
+    if i < 2 or j < 2 or OPS[int(a.op[i - 1])][1] != "r" or a.at[i - 2] != b.at[j - 2] or a.at[i - 2] >= RAM:
+        return None
+    r = {0xC9: "a", 0xE0: "x", 0xC0: "y"}.get(int(a.op[i - 2]))
+    v = int(a.operand[i - 2])
+    if r is None or a.p[i - 2] & (0x20 if r == "a" else 0x10) or v != int(b.operand[j - 2]):
+        return None
+    va, vb = int(getattr(a, r)[i - 2]), int(getattr(b, r)[j - 2])
+    if va == vb or v not in (va, vb):
+        return None
+    for bank in (code_a >> 16, int(a.db[i - 2])):
+        oa, ob = M.rom_off(bank << 16 | va), M.rom_off(bank << 16 | vb)
+        if oa is not None and ob is not None and b.back(ob) == oa:
+            return "ptrimm %s bank=%02X" % (fa(canon(int(a.at[i - 2]))), bank)
+    return None
+
+
 def line_for(a, b, r, j_of, bank, rom_a, rom_b, far=False):
     """The seed line for an origin, when the value there is the same in both ROMs (so it was not relocated)."""
     from snesdis.c816 import canon, fa
@@ -485,6 +511,10 @@ def main(argv=None):
                 say("  %s %s" % (name, st.text(q)))
         if part[0]:
             r, op = origin.code(part[0] - 1), int(sa.op[part[0] - 1])
+            line = compared(sa, sb, *part, int(sa.pc[part[0]]))
+            if line:
+                say("    the constant it was compared with is an address\n    line: %s" % line)
+                lines.append(line)
             if r[0] or op in (0x6C, 0xDC, 0x60, 0x6B, 0x40):
                 propose(r, int(sa.pc[part[0]]) >> 16, far=op in (0x22, 0x5C),
                         ends=(int(sa.pc[part[0]]), int(sb.pc[part[1]]), 1))

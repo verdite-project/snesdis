@@ -52,6 +52,7 @@ class Tracer:
         self.tabledata = set()
         self.exit_site = {}
         self.prev_summary = None
+        self.go_on = set()                    # sites of declared tables that are read on behind a bad entry
         self.table_limit = {}      # site off -> max entries (manual override)
         self.pl_fail = None
         self.table_bases = set()   # offsets of known table starts (from a previous run)
@@ -272,7 +273,7 @@ class Tracer:
             if not self.plausible(tgt, m, x):
                 self.noplaus += 1
                 self.diag["table_entry_implausible"].append((site, tgt, self.pl_fail[0], self.pl_fail[1]))
-                if declared:
+                if declared and site in self.go_on:
                     ents.append(None)          # the table is longer all the same: go on behind this one
                     self.diag["table_entry_left"].append((site, tgt, self.pl_fail[0]))
                     continue
