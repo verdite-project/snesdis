@@ -9,12 +9,13 @@ Source syntax follows ca65 where it can, with the usual Sony SPC700 mnemonics
     NAME = expr                 constant (also used for RAM variables and registers)
     Label:                      global label
     @local:                     cheap local label, visible between two global labels
-    .org expr                   set the load address (once, before any output)
+    .org expr                   set the address; the first one is the load address, a later one goes forward and
+                                fills up to it: .org expr, fill  ($00 without fill)
     .byte e, e, ...             bytes
     .word e, e, ...             16-bit little-endian words   (.addr is the same)
     .res n [, fill]             n filler bytes
     .include "file.s"           relative to the including file
-    .assert expr, "message"     checked after the last pass
+    .assert expr, "message"     checked after the last pass; expr may compare: a <= b, a = b
 
     mov a, #$12     mov a, var     mov a, var+x     mov a, [ptr]+y     mov a, [ptr+x]
     mov a, (x)      mov (x)+, a    set1 flags.3     bbs flags.BIT_NAME, target
@@ -27,6 +28,7 @@ absolute form.  The "<" (low byte) and ">" (high byte) operators are available, 
 page-1 variable used after SETP is written "<var".
 
 Expressions: $hex, %binary, decimal, symbols, + - * / & | ^ << >> ~ unary - < >, ( ).
+In .assert also = <> < > <= >=, which bind weaker than all others and give 1 or 0.
 """
 import argparse
 import os
@@ -45,7 +47,7 @@ class AsmError(Exception):
 # ----------------------------------------------------------------------------------------
 # expressions
 
-_TOKEN = re.compile(r"\s*(?:(\$[0-9A-Fa-f]+)|(%[01]+)|(\d+)|(@?[A-Za-z_][A-Za-z0-9_]*)|(<<|>>|[-+*/&|^~<>()]))")
+_TOKEN = re.compile(r"\s*(?:(\$[0-9A-Fa-f]+)|(%[01]+)|(\d+)|(@?[A-Za-z_][A-Za-z0-9_]*)|(<<|>>|<>|<=|>=|[-+*/&|^~<>=()]))")
 
 
 class Unknown(Exception):
@@ -77,8 +79,9 @@ def tokenize(text):
 class Parser:
     """Recursive-descent expression evaluator over a token list."""
 
-    def __init__(self, toks, lookup):
+    def __init__(self, toks, lookup, compare=False):
         self.t, self.i, self.lookup = toks, 0, lookup
+        self.top = self.p_compare if compare else self.p_or
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else (None, None)
@@ -91,7 +94,7 @@ class Parser:
         return None
 
     def parse(self):
-        v = self.p_or()
+        v = self.top()
         if self.i != len(self.t):
             raise AsmError("unexpected %r in expression" % (self.peek()[1],))
         return v
@@ -121,6 +124,15 @@ class Parser:
                 v <<= r
             elif o == ">>":
                 v >>= r
+
+    # only in .assert: elsewhere < and > are the byte operators
+    def p_compare(self):
+        v = self.p_or()
+        o = self.take("=", "<>", "<", ">", "<=", ">=")
+        if o:
+            r = self.p_or()
+            v = int({"=": v == r, "<>": v != r, "<": v < r, ">": v > r, "<=": v <= r, ">=": v >= r}[o])
+        return v
 
     def p_or(self):
         return self._bin(self.p_xor, ("|",))
@@ -160,7 +172,7 @@ class Parser:
             self.i += 1
             return self.lookup(v)
         if self.take("("):
-            v = self.p_or()
+            v = self.top()
             if not self.take(")"):
                 raise AsmError("missing )")
             return v
@@ -254,8 +266,8 @@ class Assembler:
             return self.symbols[k]
         return lookup
 
-    def evaluate(self, text, scope):
-        return Parser(tokenize(text), self.lookup_in(scope)).parse()
+    def evaluate(self, text, scope, compare=False):
+        return Parser(tokenize(text), self.lookup_in(scope), compare).parse()
 
     # -- pass 1 -------------------------------------------------------------------------
     def read(self, path):
@@ -328,9 +340,16 @@ class Assembler:
 
     def _directive(self, word, rest, where, base):
         if word == ".org":
-            if self.org is not None:
-                raise AsmError(".org may be used once")
-            self.org = self.pc = self.evaluate(rest, self.scope)
+            args = split_args(rest)
+            at, fill = (self.evaluate(a, self.scope) for a in (args + ["0"])[:2]) if 1 <= len(args) <= 2 else (None, 0)
+            if at is None:
+                raise AsmError(".org needs an address, and perhaps a filler byte")
+            if self.org is None:
+                self.org = self.pc = at
+            elif at < self.pc:
+                raise AsmError(".org $%04X lies before the current address $%04X" % (at, self.pc))
+            else:
+                self._add(where, "f", (at - self.pc, fill), at - self.pc)
         elif word == ".include":
             m = re.match(r'^"(.+)"$', rest)
             if not m:
@@ -488,9 +507,11 @@ class Assembler:
             listing.append((ln.pc, bytes(out[start:]), ln.file))
         for expr, msg, scope, where in self.asserts:
             try:
-                ok = self.evaluate(expr, scope)
+                ok = self.evaluate(expr, scope, True)
             except Unknown as e:
                 raise AsmError("%s: undefined symbol %s in .assert" % (where, e)) from None
+            except AsmError as e:
+                raise AsmError("%s: %s" % (where, e)) from None
             if not ok:
                 raise AsmError("%s: %s" % (where, msg))
         self.out = out
