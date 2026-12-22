@@ -343,8 +343,10 @@ class Generator:
         the grid at C6:46EA+). A run that ends an object (a label or a typed/codec range starts
         after it) qualifies too when the comparison runs never read or executed a byte of it
         (evidence True: the caller decides from db/unread_fill.txt or a CDL given as cdl=FILE).
-        Unread alone is not enough: C8:1CC7 is inside the table at C8:1000."""
+        Unread alone is not enough: C8:1CC7 is inside the table at C8:1000.
+        Every run inside a `filler` range of db/seeds.txt qualifies (evidence False)."""
         out = []
+        free = [(to_off(a), to_off(a) + (b - a)) for (a, b, _f, _l) in self.db.fillers if to_off(a) is not None]
         for r in regs:
             if getattr(r, "fixed", False):
                 continue
@@ -352,7 +354,7 @@ class Generator:
             for (fo, fe) in self._fill_runs(r):
                 if self._in_unit(fo, fe):
                     continue
-                if fe == stop or self.p.kind[fe] != 0:
+                if fe == stop or self.p.kind[fe] != 0 or any(a <= fo and fe <= b for (a, b) in free):
                     out.append((fo, fe, False))
                 elif fe in self.p.labels or any(a == fe for (a, _e) in self.p._ranges):
                     out.append((fo, fe, True))

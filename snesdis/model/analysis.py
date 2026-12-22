@@ -445,10 +445,19 @@ class Program:
     def _add_ref(self, target, site, kind):
         self.refs.setdefault(target, []).append((site, kind))
 
+    def negative_index(self, ins, addr, t):
+        """True for `lda $FFC8,x` with the data bank at $00-$3F or $80-$BF and a 16-bit index: the sum
+        runs over into the next bank, whose low half is the same RAM, so the operand is X - $38 and
+        no address. A table that really stands there (below the header) needs its line in data.txt."""
+        return (OPS[ins.op][1] in ("ax", "ay") and not ins.x and (addr & 0xFFFF) >= 0xFF00
+                and (addr >> 16) & 0x7F < 0x40 and t is not None
+                and ((addr & 0xFFFF) >= 0xFFB0 or not any(to_off(d.start) == t for d in self.db.data)))
+
     def _find_refs(self):
         img = self.img
         n = self.n
         self.calls = set()
+        self.neg_index = []       # instructions whose operand is a negative displacement
         self.jumps = []           # (site, target, unconditional)
         for off in self.insn_offs:
             ins = self.insn[off]
@@ -481,6 +490,9 @@ class Program:
                     if mode in ("ax", "ay", "alx") and not ins.x and (addr & 0xFFFF) < 0x10 and t is not None and t < M.size:
                         # `lda $0000,x` / `lda f:$C20000,x`: X holds the whole address inside the
                         # bank; the operand is the bank start, not a reference to what is there
+                        t = None
+                    elif self.negative_index(ins, addr, t):
+                        self.neg_index.append(off)
                         t = None
             if t is None or t >= n or self.region_of(t) is None:
                 continue

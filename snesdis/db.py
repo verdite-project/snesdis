@@ -190,10 +190,11 @@ class DB:
         self.notcode = []           # (start, end)
         self.immslots = []          # (start, end, operand, m, x, minus1): stores of code addresses
         self.ptrfield_seeds = []    # (addr, size, bank, file, line) from `ptrfield`
+        self.fillers = []           # (start, end, file, line): unused space, whatever its bytes look like
         self.units = []             # (start, end, file, line): ranges that move only as one piece
         self.aligns = []            # (start, end, n, file, line): ranges that move only by multiples of n
         self.ptrargs = []           # (routine, register, bank spec, file, line): data pointers passed in a register
-        self.ptrimms = []           # (site, bank, file, line): immediates that are addresses, by hand
+        self.ptrimms = []           # (site, bank, minus1, file, line): immediates that are addresses, by hand
         self.wramptr_seeds = []     # (RAM address, size, bank, stride, count, file, line): pointer cells in
                                     # WRAM by hand (tools/emu/wramptr.py decl; not used by the build)
         self.wramstack_seeds = []   # (first RAM address, last RAM address, (banks), file, line): stack memory
@@ -486,6 +487,12 @@ class DB:
                 rg = self._range(t[1], path, n)
                 if rg is not None:
                     self.units.append((rg[0], rg[1], path, n))
+            elif cmd == "filler" and len(t) >= 2:
+                # filler <range>: unused space nothing reads, also when it is not one run of one byte
+                # (stripes of $00 and $FF with stray bits): a padded shifted build may take room there
+                rg = self._range(t[1], path, n)
+                if rg is not None:
+                    self.fillers.append((rg[0], rg[1], path, n))
             elif cmd == "align":
                 # align <range> <n>: the range keeps its address modulo n (a reader takes meaning from
                 # the low bits of addresses inside it): a shifted or modified build moves it only by a
@@ -549,28 +556,29 @@ class DB:
                 self.hooks.append((a, wid.get("m", 0), wid.get("x", 0), int("minus1" in t[2:])))
             elif cmd == "ptrarg" and len(t) >= 4:
                 # ptrarg <routine> X|Y|A bank=A.lo|A.hi|BB: at a call of <routine> the register holds a
-                # data address whose bank is the low/high byte of A (or BB). `$cell` instead of a
+                # data address whose bank is the low/high byte of A (or BB, or DB: the data bank at the call). `$cell` instead of a
                 # register: the last 16-bit immediate stored to that RAM cell before the call
                 a = self._addr(t[1], path, n)
                 reg = t[2].upper()
                 pos, kv = _kv(t[3:])
                 bank = kv.get("bank", "")
-                if a is None or not (reg in ("A", "X", "Y") or re.match(r"^\$[0-9A-F]{4}$", reg)) or pos or not (bank in ("A.lo", "A.hi") or
+                if a is None or not (reg in ("A", "X", "Y") or re.match(r"^\$[0-9A-F]{4}$", reg)) or pos or not (bank in ("A.lo", "A.hi", "DB") or
                                                                           re.match(r"^[0-9A-Fa-f]{2}$", bank) or
                                                                           re.match(r"^\$[0-9A-Fa-f]{4}$", bank)):
-                    self.problem("error", path, n, "want: ptrarg <routine> X|Y|A|$cell bank=A.lo|A.hi|BB|$addr")
+                    self.problem("error", path, n, "want: ptrarg <routine> X|Y|A|$cell bank=A.lo|A.hi|DB|BB|$addr")
                     continue
                 self.ptrargs.append((a, reg, bank, path, n))
             elif cmd == "ptrimm" and len(t) >= 3:
                 # ptrimm <site> bank=BB: the 16-bit operand (immediate or absolute) at <site> is an address
                 # in bank BB (a pointer whose use no rule can follow; the evidence goes in the comment)
                 a = self._addr(t[1], path, n)
+                # minus1: a return address, the byte before the code (pushed for an RTS or RTL)
                 pos, kv = _kv(t[2:])
                 bank = kv.get("bank", "")
-                if a is None or pos or not re.match(r"^[0-9A-Fa-f]{2}$", bank):
-                    self.problem("error", path, n, "want: ptrimm <site> bank=BB")
+                if a is None or pos not in ([], ["minus1"]) or not re.match(r"^[0-9A-Fa-f]{2}$", bank):
+                    self.problem("error", path, n, "want: ptrimm <site> bank=BB [minus1]")
                     continue
-                self.ptrimms.append((a, int(bank, 16), path, n))
+                self.ptrimms.append((a, int(bank, 16), bool(pos), path, n))
             elif cmd == "wramptr" and len(t) >= 3:
                 # wramptr <RAM addr> ptr16|ptr24|ptrlo bank=BB [stride=N count=K]: a WRAM cell that holds a ROM
                 # address in bank BB (ptrlo: only its low byte is left, the high byte was overwritten) (for the

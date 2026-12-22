@@ -182,13 +182,13 @@ class Finder:
     def ptrimms(self):
         """`ptrimm <site> bank=BB` lines (db/seeds.txt): the immediate is an address in bank BB."""
         p = self.p
-        for (a, bank, f, line) in p.db.ptrimms:
+        for (a, bank, less, f, line) in p.db.ptrimms:
             o = to_off(a)
             ins = p.insn.get(o) if o is not None else None
             if ins is None or ins.ln != 3:
                 p.problem("error", "ptrimm %s: not a 16-bit immediate" % fa(a), f, line)
                 continue
-            t = _is_rom_addr(p, (bank << 16) | ins.val)
+            t = _is_rom_addr(p, (bank << 16) | (ins.val + less) & 0xFFFF)
             if t is None and bank in (0x7E, 0x7F):
                 # an address inside a program that runs in RAM (the boot overlay): it moves with
                 # that program's own layout
@@ -199,7 +199,7 @@ class Finder:
             if E is None:
                 p.problem("error", "ptrimm %s: $%02X%04X is not a ROM address with a label" % (fa(a), bank, ins.val), f, line)
                 continue
-            self.add(o, ".loword(%s)" % E, "ptrimm, %s:%d" % (os.path.basename(f), line))
+            self.add(o, ".loword(%s%s)" % (E, "-1" if less else ""), "ptrimm, %s:%d" % (os.path.basename(f), line))
 
     def jmlstubs(self):
         """A JML instruction built in RAM: `lda #$5C / sta cell`, `lda #lo16 / sta cell+1`,
@@ -402,6 +402,13 @@ class Finder:
                             break
                     if b is None:
                         continue
+                elif bank == "DB":
+                    db = self.rc.db.get(off)
+                    if db is None or db[0] != "const":
+                        p.problem("warning", "ptrarg: the data bank at the call at %s is not known; `ptrimm` for the "
+                                  "constant at %s says it" % (fa(canon(off)), fa(canon(src.off))))
+                        continue
+                    b = db[1]
                 else:
                     b = int(bank, 16)
                 o = _is_rom_addr(p, (b << 16) | src.val)
@@ -415,14 +422,16 @@ class Finder:
                     bf = _bank_byte_form(E, V, b)
                     if bf is not None:
                         self.add(bsite.off, bf, "ptrarg bank (DMA source bank register) of the call at %s" % fa(canon(off)))
-                if bank.startswith("A.") and ((V >> 16) & 0xFF) == b:
-                    nE = E if E.replace("_", "").isalnum() else "(%s)" % E
+                bf = _bank_byte_form(E, V, b) if bank.startswith("A.") else None
+                if bf is not None:
+                    if " " in bf:
+                        bf = "(%s)" % bf
                     if aimm.ln == 2:
-                        expr = "^%s" % nE
+                        expr = bf
                     elif bank == "A.lo":
-                        expr = "$%04X | ^%s" % (aimm.val & 0xFF00, nE) if aimm.val & 0xFF00 else "^%s" % nE
+                        expr = "$%04X | %s" % (aimm.val & 0xFF00, bf) if aimm.val & 0xFF00 else bf
                     else:
-                        expr = "(^%s << 8) | $%02X" % (nE, aimm.val & 0xFF)
+                        expr = "(%s << 8) | $%02X" % (bf, aimm.val & 0xFF)
                     self.add(aimm.off, expr, "ptrarg bank of the call at %s" % fa(canon(off)))
 
     # ---------------------------------------------------------------- MVN / MVP

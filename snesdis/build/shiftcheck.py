@@ -27,6 +27,7 @@
      long-rom   long operand into ROM written as a number
      abs-rom?   absolute data operand >= $8000 (or any, with DB a ROM bank) whose data bank is unknown
      abs-noctx  absolute data operand $2000-$7FFF, $4400-$7FFF with an unknown data bank
+     neg-index  `lda $FFC8,x` in a bank with RAM below $2000: taken as X - $38, not as an address
      imm-code   16-bit immediate equal to the address of a routine start / code label in the bank
                 the code runs in (LDA/LDX/LDY/PEA/CPX..)
      imm-data   16-bit immediate equal to a data label (start of a typed range, codec range or
@@ -276,6 +277,7 @@ def symbolic_fields(prog, g):
     """-> (fields, problems, pinned, bank_starts): every value the generator wrote as an expression, and
     every operand it left as a number although the CPU's rules give it a ROM target."""
     fields, problems, pinned, starts = [], [], [], []
+    neg = set(prog.neg_index)
     for off in prog.insn_offs:
         ins = prog.insn[off]
         if off in g.sym_sites:
@@ -286,6 +288,8 @@ def symbolic_fields(prog, g):
         if t is None or t >= prog.n or (t >= M.size and off < M.size):
             continue
         mode = OPS[ins.op][1]
+        if off in neg:
+            continue                                    # lda $FFC8,x: X - $38, no address
         if mode in ("ax", "ay", "alx") and (ins.val & 0xFFFF) < 0x10:
             starts.append(off)                          # lda $0000,y: the register holds the address
             continue
@@ -496,7 +500,8 @@ def check_accounting(img, lay, areas, built, res):
             res.bad("overlap", a, "original bytes placed twice")
         if a > pos:
             res.count["dropped"] += a - pos
-            if not all(b in (0x00, 0xFF) and len(list(g)) >= 8 for (b, g) in itertools.groupby(img[pos:a])):
+            runs = [(b, len(list(g))) for (b, g) in itertools.groupby(img[pos:a])]
+            if not all(b in (0x00, 0xFF) and (n >= 8 or len(runs) == 1) for (b, n) in runs):
                 res.bad("unmapped", pos, "%d original byte(s) that are not filler are in no piece" % (a - pos))
         pos = max(pos, b)
         if cur is not None:
@@ -760,6 +765,7 @@ def raw_scan(prog, g):
     out = collections.defaultdict(list)
     labels = prog.labels
     routines = set(prog.routines)
+    neg = set(prog.neg_index)
     for off in prog.insn_offs:
         ins = prog.insn[off]
         mn, mode = OPS[ins.op]
@@ -794,6 +800,9 @@ def raw_scan(prog, g):
                     out["imm-code"].append((off, "PEA $%04X (return address -1?)" % P))
                 elif o is not None and o in labels:
                     out["imm-data"].append((off, "PEA $%04X" % P))
+                continue
+            if off in neg:
+                out["neg-index"].append((off, "%s $%04X (-$%X)" % (mn, P, 0x10000 - P)))
                 continue
             db = prog.ctx["DB"].get(off)
             if db is None or db[0] != "const":
