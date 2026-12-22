@@ -241,9 +241,9 @@ def main(argv=None):
     sb = json.load(open(os.path.join(db, "summary.json")))
     print("A: %s  %d frames  %.0f fps" % (args.a, la, sa["fps"]))
     print("B: %s  %d frames  %.0f fps" % (args.b, lb, sb["fps"]))
-    for n, x in (("A", sa), ("B", sb)):
+    for side, x in (("A", sa), ("B", sb)):
         if x.get("cpu_stopped"):
-            print("%s: the processor stopped (STP, or WAI with nothing to wake it)" % n)
+            print("%s: the processor stopped (STP, or WAI with nothing to wake it)" % side)
     if pad_diff:
         print("ERROR: pad input differs at frame %d (the runs did not get the same input)" % pad_diff)
         return 2

@@ -350,11 +350,10 @@ Tests that take hours are not run. The budget, and the default of this method:
 |---|---|---|---|
 | after each edit of `db/` | seconds | `python tools/build.py --build-dir build/x`, `python tools/lint.py` | about 10 s |
 | before each commit | a minute | `make check` | under a minute |
-| every day, after a change that can touch an address | 3 minutes | `make sample` | 4 minutes: 50 jobs, two moved ROMs, 24 threads |
-| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh clone, a copy without `.git` | @MILE@ |
+| every day, after a change that can touch an address | 3 minutes | `make sample` | 4 minutes: 40 jobs, two moved ROMs, 14 processes |
+| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh clone, a copy without `.git` | 13 minutes: 200 jobs, two moved ROMs, 14 processes |
 
-When a check outgrows its budget, make the list smaller, not the wait longer; a smaller list that holds every kind of case finds
-nearly all that the big one finds.
+When a check outgrows its budget, make the list smaller, not the wait longer.
 
 - **Use a sample every day.** Most of the time spent on a finished disassembly is emulator time. `jobcmp.py sample` picks
   the jobs that together hold every kind of action, requirement, start state and known difference, then
