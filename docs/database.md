@@ -270,6 +270,10 @@ so; if not, a difference is an error. `--strict-assets`: every range must come f
 `--mod` is the opposite: the tree is used as it is, sizes may change, what follows moves, the checksum is set anew, and the report lists the
 changes. A size change in a `fixed` file or inside a `unit`, or without room in the bank, stops the build.
 
+The pointers inside an edited range follow the link too. The build finds them by comparing the old bytes with the new ones, and that says nothing about what lies between the first and the
+last edit: a pointer there stops the build, and it warns that a pointer in added bytes would stay a number. A codec whose files hold pointers says itself where they are, `edited_fields`
+([profile.md](profile.md)); then any edit works, and pointers can be added and deleted.
+
 `<tree>/.extracted/` records what was extracted, with a hash of the codecs. After a change of a codec, unedited files are extracted again and an edited one is a
 conflict: `python tools/assettree.py status | migrate | reextract | adopt`.
 
@@ -288,6 +292,9 @@ python tools/build.py --build-dir build/x
 | `--mod [--assets DIR]` | a changed game |
 | `--shift SPEC` | moved code and data ([relocation.md](relocation.md)) |
 | `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. **Not a proof:** bank numbers that are computed or stand in data are not found |
+
+A build first removes the ROM, the shift map and the reports of the one before. A moved or modified ROM is called `<name>.unchecked.sfc` until its build has passed, and keeps that name
+(as the map does, `shift-map.unchecked.tsv`) when it has not: no comparison takes it by mistake.
 
 Exit status 0 only on `MATCH` (or `MOD BUILD OK`, `SHIFTED BUILD OK`) with a database without errors. A line with an error is left out of the build; the last line is then `BUILD NOT OK`, and says whether
 the bytes match all the same. Files whose source did not change are not assembled again. Give each task its own build directory.

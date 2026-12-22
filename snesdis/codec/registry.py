@@ -38,6 +38,21 @@ class Codecs:
         what the codec has to write, or None for an address the form cannot name)."""
         return []
 
+    def edited_fields(self, codec, address, data, tree):
+        """Where the pointers of an edited range are, for a --mod build: the range of `codec` that starts at the ROM
+        address `address` has become `data`, built from the asset tree `tree`. Without this hook the build compares the
+        old bytes with the new ones, which cannot tell what became of a pointer between two edits.
+
+        -> None for a range the codec says nothing about, else the list of all its pointers, also those an edit left
+        alone: [(offset in data, target)] or [(offset, target, form)], form as in pointer_fields ("ptr16" without one).
+        A target is
+            an address              a place of the original ROM; it follows the link, also into an edited range
+            (start, offset)         `offset` bytes behind the start of the codec range at the ROM address `start`, in
+                                    the new bytes of that range (which may be this one)
+        The bytes in data must hold the pointer as if every range still began where it did in the original:
+        target, or start + offset."""
+        return None
+
     def label_files(self, database):
         """({codec: text of db/assets/labels/<codec>/labels.txt}, [messages about labels left out])."""
         return {}, []

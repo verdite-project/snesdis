@@ -59,9 +59,9 @@ def long_form(E, V, P):
     return None
 
 
-def far_statement(prog, o, E, V, a24):
-    """The line for the 24-bit pointer field at o that names a24, by the label expression E (value V); or None."""
-    base = prog.packed.get(o)
+def far_statement(base, E, V, a24):
+    """The line for a 24-bit pointer field that names a24, by the label expression E (value V); or None. base: that of a
+    packed pointer (model/packed.py), or None."""
     if base is not None:
         s = packed.statement(E, V, a24, base)
         return s and "    " + s
@@ -1711,7 +1711,7 @@ class Generator:
             if size == 2 and (V & 0xFFFF) == (a24 & 0xFFFF):
                 text = "    .addr .loword(%s)" % E
             elif size == 3:
-                text = far_statement(self.p, o, E, V, a24)
+                text = far_statement(self.p.packed.get(o), E, V, a24)
         if text is None:
             img = self.p.img
             text = "    .byte " + ", ".join("$%02X" % b for b in img[o:o + size])

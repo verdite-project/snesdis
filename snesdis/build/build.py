@@ -57,7 +57,9 @@ stops every build with a message naming it and the command that migrates it.
 
 Steps: load db/ -> analyse -> generate ca65 source under DIR/src -> cut the data slices from
 baserom.sfc into DIR/rom -> assemble the files that changed -> link DIR/<name>.sfc -> compare
-SHA-1 with baserom.sfc. Exit status 0 only on MATCH (MOD BUILD OK, SHIFTED BUILD OK) with a database
+SHA-1 with baserom.sfc. The outputs of an earlier build are removed first. Until a --shift or --mod build has
+passed, its ROM is <name>.unchecked.sfc and its map shift-map.unchecked.tsv; if it fails they stay so, and no
+comparison finds them. Exit status 0 only on MATCH (MOD BUILD OK, SHIFTED BUILD OK) with a database
 without errors: a line with an error is left out of the build, so the result does not speak for it.
 """
 import argparse
@@ -92,6 +94,43 @@ ROOT = gameprofile.current().root
 
 def output(ext):
     return gameprofile.current().output(ext)
+
+
+UNCHECKED = "unchecked."                # in front of the extension while a build runs, and for good when it fails
+SHIFT_MAP = "shift-map.tsv"
+
+
+def unchecked(name):
+    stem, ext = os.path.splitext(name)
+    return stem + "." + UNCHECKED + ext[1:]
+
+
+def drop_outputs(args):
+    """Before anything can fail: take away what an earlier build left for the comparisons. A ROM and its shift map get
+    their names back when this build has passed (publish)."""
+    build_dir = os.path.abspath(args.build_dir)
+    if os.path.normcase(build_dir) == os.path.normcase(os.path.join(ROOT, "build")):
+        raise SystemExit("use a sub-directory of build/ (for example --build-dir build/%s)" % "default")
+    names = [output("sfc"), unchecked(output("sfc")), SHIFT_MAP, unchecked(SHIFT_MAP), "shift-report.txt", "shift-fields.tsv"]
+    if args.mod or args.shift is not None:
+        names += [output("map"), output("labels")]
+    for name in names:
+        path = os.path.join(build_dir, name)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise SystemExit("the output of an earlier build cannot be removed, perhaps because a program has it open: %s" % e)
+
+
+def publish(build_dir):
+    for name in (output("sfc"), SHIFT_MAP):
+        path = os.path.join(build_dir, unchecked(name))
+        if os.path.exists(path):
+            os.replace(path, os.path.join(build_dir, name))
+
+
 INCBIN_RE = re.compile(r'^\s*\.incbin\s+"([^"]+)"', re.M)
 
 
@@ -283,6 +322,12 @@ def build(args):
     seen = {}
     code = build_rom(args, seen)
     errors = list(dict.fromkeys(str(p) for p in seen["problems"]() if p.sev == "error")) if "problems" in seen else []
+    build_dir = os.path.abspath(args.build_dir)
+    left = os.path.join(build_dir, unchecked(output("sfc")))
+    if (code == 0 and not errors) or not (args.mod or args.shift is not None) and "bytes" in seen:
+        publish(build_dir)              # a normal build that does not match keeps its ROM: it is there to be looked at
+    elif os.path.exists(left):
+        print("the ROM of this build has not passed, so it is only kept as %s" % os.path.relpath(left, ROOT).replace("\\", "/"))
     if not errors:
         return code
     for e in errors[:20]:
@@ -300,8 +345,6 @@ def build_rom(args, seen):
     profile = gameprofile.current()
     t0 = time.time()
     build_dir = os.path.abspath(args.build_dir)
-    if os.path.normcase(build_dir) == os.path.normcase(os.path.join(ROOT, "build")):
-        raise SystemExit("use a sub-directory of build/ (for example --build-dir build/%s)" % "default")
     if args.clean and os.path.isdir(build_dir):
         shutil.rmtree(build_dir)
     os.makedirs(build_dir, exist_ok=True)
@@ -388,7 +431,7 @@ def build_rom(args, seen):
             inc_digest.update(files[rel].encode("utf-8"))
     inc_digest.update((toolchain.installed_version() or "").encode())
     inc_digest = inc_digest.hexdigest()
-    out_rom = os.path.join(build_dir, output("sfc"))
+    out_rom = os.path.join(build_dir, unchecked(output("sfc")))
     st_ = {"jobs": 0, "t3": None}
 
     def assemble_and_link():
@@ -448,7 +491,7 @@ def build_rom(args, seen):
             return 2
 
         # link (one run: the ROM and the RAM-resident programs)
-        cmd = [ld65, "-C", os.path.join("src", output("cfg")), "-o", output("sfc")]
+        cmd = [ld65, "-C", os.path.join("src", output("cfg")), "-o", unchecked(output("sfc"))]
         if args.map or shift or mod is not None:
             cmd += ["-m", output("map"), "-Ln", output("labels")]
         cmd += [os.path.relpath(o, build_dir) for (_r, o) in objs]
@@ -556,7 +599,7 @@ def build_rom(args, seen):
         return 1
     if ok:
         print("MATCH: %s is byte-identical to %s, SHA-1 %s%s" % (
-            os.path.relpath(out_rom, ROOT).replace("\\", "/"), profile.rom_file, profile.sha1, note))
+            os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"), profile.rom_file, profile.sha1, note))
     else:
         print("MISMATCH")
 
@@ -721,7 +764,7 @@ def mod_finish(prog, g, plan, built, build_dir, notes, quiet):
     if edge_open:
         plan.warns.append("data that may be one block across a bank edge was parted at %s (a `unit` line over the edge keeps it together)" %
                           " ".join(fa(a) for a in edge_open))
-    out_rom = os.path.join(build_dir, output("sfc"))
+    out_rom = os.path.join(build_dir, unchecked(output("sfc")))
     if errors or plan.errors:
         plan.errors += errors
         os.remove(out_rom)
@@ -744,7 +787,7 @@ def mod_finish(prog, g, plan, built, build_dir, notes, quiet):
     if g.moves:
         print(MOVE_NOTE)
     print("MOD BUILD OK: %s, %d changed codec range(s), SHA-1 %s%s" % (
-        os.path.relpath(out_rom, ROOT).replace("\\", "/"), len(plan.changed), hashlib.sha1(rom).hexdigest(),
+        os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"), len(plan.changed), hashlib.sha1(rom).hexdigest(),
         " (identical to %s)" % gameprofile.current().rom_file if same else ""))
     return 0
 
@@ -846,7 +889,7 @@ def shift_report(prog, g, built, build_dir, quiet):
     detail += ["imm16-bank\t%s" % fa(canon(o)) for o in res.lone_banks]
     with open(os.path.join(build_dir, "shift-report.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n\n" + "\n".join(detail) + "\n")
-    with open(os.path.join(build_dir, "shift-map.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    with open(os.path.join(build_dir, unchecked(SHIFT_MAP)), "w", encoding="utf-8", newline="\n") as f:
         f.write("# original start (canonical)\toriginal end\tnew run address\n")
         for (a, b, cur) in sorted(g.pieces):
             f.write("%s\t%s\t%06X\n" % (fa(canon(a)), fa(canon(b - 1) + 1), cur))
@@ -864,7 +907,7 @@ def shift_report(prog, g, built, build_dir, quiet):
         print(l)
     idle = ok and not res.count["moved"] and any((g.shift or {}).get(k) for k in ("pad", "data", "rotate"))
     print("SHIFTED BUILD %s: %s (%d bytes moved; details in %s)" % (
-        "NOT SHIFTED" if idle else "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"),
+        "NOT SHIFTED" if idle else "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc") if ok and not idle else unchecked(output("sfc"))), ROOT).replace("\\", "/"),
         res.count["moved"], os.path.relpath(os.path.join(build_dir, "shift-report.txt"), ROOT).replace("\\", "/")))
     tight = [a for (a, what, _n, _need, _room) in g.shift_report if what == "no room"]
     if tight:
@@ -911,6 +954,7 @@ def main(argv=None):
     ap.add_argument("--expand", metavar="SIZE", type=lambda v: int(v, 0))
     ap.add_argument("--move", metavar="FILE=BANK", action="append", default=[])
     args = ap.parse_args(argv)
+    drop_outputs(args)
     args.moves, args.out = {}, None
     for spec in args.move:
         path, _, bank = spec.partition("=")
