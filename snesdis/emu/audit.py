@@ -108,7 +108,7 @@ def write_config(path, rom, known, builds=()):
     ops = OPERATIONS[1].split()
     pages = [M.rom_off(i << 13) for i in range(2048)]
     vec = [int.from_bytes(rom[i:i + 2], "little") for i in (M.rom_off(a) for a in (0xFFEA, 0xFFEE, 0xFFE4, 0xFFE6, 0xFFFA, 0xFFFE))]
-    vec = [v for i, v in enumerate(vec) if v or i == 0]             # the first is the NMI: it counts the frames
+    # the first is the NMI: it counts the frames. An address of 0 counts too: a handler can stand at the start of RAM
     with open(path, "wb") as f:
         f.write(b"ORG1" + struct.pack("<I", len(rom)))
         f.write(struct.pack("<2048I", *[NONE if p is None else p for p in pages]))
@@ -142,7 +142,7 @@ def read_result(path):
                 v[5] = by if by is not None else v[5] | RAM
                 if v[0] in (COMPARE, SAME):
                     v[7], v[8] = (M.canon(t & 0xFFFFFF) if t & RAM else t for t in v[7:9])
-                finds.append(Find(*v))
+                finds.append(on_rom(Find(*v)))
     return head, ran, finds, held
 
 
@@ -292,7 +292,14 @@ def base_of(f, rom):
     if f.hi == NONE:
         return False
     word = rom[f.org] | rom[f.hi] << 8
+    if f.use == RETURN:                                             # nothing is added to an address a return takes
+        return f.vmin - word in (0, 1)
     return word == f.vmin and (word >= 0x100 or not f.arith) or word >= 0x100 and 0 <= f.vmin - word < 0x1000
+
+
+def on_rom(f):
+    """A byte the CPU made (half of a return address) is no place in the ROM: the find without it."""
+    return f._replace(**{k: NONE for k in ("org", "hi", "bank") if getattr(f, k) >= 0x80000000})
 
 
 def one_less(f, rom):

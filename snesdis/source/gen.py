@@ -1737,6 +1737,16 @@ class Generator:
             if old is None or old[1] < re_ - rs:
                 self.slices[name] = (rs, re_ - rs)
 
+    def _cut_at_aligns(self, segs):
+        """An `align` line can name a label in the middle of untyped data: a piece starts there, so that padding fits in front."""
+        out = []
+        for (a, b, fill) in segs:
+            for c in sorted(o for o in self._align_starts if a < o < b):
+                out.append((a, c, fill))
+                a = c
+            out.append((a, b, fill))
+        return out
+
     def _emit_raw(self, reg, s, e, out, state):
         img = self.p.img
         has_code = self._reg_has_code[reg.off]
@@ -1759,7 +1769,7 @@ class Generator:
                 o += 1
         if nf < e:
             segs.append((nf, e, False))
-        for (a, b, fill) in segs:
+        for (a, b, fill) in self._cut_at_aligns(segs):
             self._item_start(a, out)
             if fill:
                 self._emit_fill(a, b, out, state)

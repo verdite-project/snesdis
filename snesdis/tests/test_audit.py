@@ -161,6 +161,18 @@ class Origins(unittest.TestCase):
         finds = self.finds(*rows)
         self.assertEqual([(f.use, f.org) for f in finds], [(audit.RETURN, 0x48002)])
 
+    def test_interrupt_handler_at_address_0(self):
+        """The IRQ vector is $0000, the start of RAM: what the interrupt pushes comes from the CPU."""
+        rows = (row(0xC48000, (0xEA,), s=0x1FF7), row(0x000000, (0x40,), s=0x1FF3), row(0xC48001, (0xEA,), s=0x1FF7))
+        self.assertEqual(self.finds(*rows), [])
+
+    def test_half_of_a_return_address(self):
+        """A find whose upper byte came from the CPU: the word cannot be read from the ROM."""
+        f = audit.Find(audit.RETURN, 0xC48019, 0x48002, 0x80012345, audit.NONE, 0, 0, 0x849040, 0x849040, 0x9040, 0, 1)
+        self.assertEqual(audit.on_rom(f), f._replace(hi=audit.NONE))
+        self.assertFalse(audit.base_of(audit.on_rom(f), self.rom))
+        self.assertEqual(len(audit.group([audit.on_rom(f)], self.rom)), 1)
+
     def test_start_of_a_bank(self):
         """ldx #$0010 : lda $0000,x in bank $CD: a number, until a moved build moves the start of that bank."""
         self.rom[CONST:CONST + 2] = b"\x10\x00"

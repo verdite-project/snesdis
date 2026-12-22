@@ -141,6 +141,14 @@ class FileEdge(unittest.TestCase):
         self.assertIn("cuts the instruction", said[0][1])
 
 
+class Align(unittest.TestCase):
+    def test_label_inside_untyped_data(self):
+        g = Generator.__new__(Generator)
+        g._align_starts = {8, 40, 64}
+        self.assertEqual(g._cut_at_aligns([(0, 32, False), (32, 64, True), (64, 70, False)]),
+                         [(0, 8, False), (8, 32, False), (32, 40, True), (40, 64, True), (64, 70, False)])
+
+
 class FreeSpace(unittest.TestCase):
     def test_a_unit_keeps_its_end(self):
         img = bytes(range(1, 33)) + b"\xFF" * 96
