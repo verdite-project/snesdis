@@ -360,8 +360,8 @@ class Finder:
                         break
                     if src is not None and (aimm is not None or not bank.startswith("A.")):
                         break
-                    if mn in STOP:
-                        break
+                    if mn in STOP and not (mn == "REP" or mn == "SEP" and not pi.val & 0x10):
+                        break                              # (a change of the width of A leaves the registers as they are)
                 if src is None:
                     continue
                 if bank.startswith("A."):

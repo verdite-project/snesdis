@@ -121,6 +121,22 @@ fourth: inc a
         site = game.names["far"] - 0x810000 - 0x8000 + 0x8000 + game.rom[0x8000:].index(b"\x8E\x02\x43") - 3
         self.assertRegex(text, r"%s \.loword\(data_%06X" % (toyrom.at(0x810000 | site), game.names["blob"]))
 
+    def test_argument_in_front_of_a_change_of_width(self):
+        source = toyrom.SOURCE.replace("""        jsr near
+""", """        rep #$10
+.i16
+        ldx #.loword(blob)
+        rep #$20
+        jsr near
+        sep #$20
+""")
+        game = toyrom.Game(seeds=(), source=source)
+        self.addCleanup(game.close)
+        game.write("db/seeds.txt", "seed 00:8000 m8 x8 t1\nptrarg %s X bank=82\n" % toyrom.at(game.names["near"]))
+        game.run("trace")
+        game.run("reloc")
+        self.assertIn("# ptrarg X of the call", game.read("db", "modules", "far", "operands.auto.txt"))
+
     def test_bad_lines(self):
         for line in ("cop $10", "cop $10 2 code24=0", "cop $10 2 code16=1", "cop $100 2", "cop $10 2 other=0", "cop $10 1\ncop $10 1"):
             self.game.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")
