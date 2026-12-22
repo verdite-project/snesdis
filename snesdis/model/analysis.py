@@ -481,11 +481,19 @@ class Program:
             end("Y")
             self._displaced = out
         return self._displaced
+    def negative_index(self, ins, addr, t):
+        """True for `lda $FFC8,x` with the data bank at $00-$3F or $80-$BF and a 16-bit index: the sum
+        runs over into the next bank, whose low half is the same RAM, so the operand is X - $38 and
+        no address. A table that really stands there (below the header) needs its line in data.txt."""
+        return (OPS[ins.op][1] in ("ax", "ay") and not ins.x and (addr & 0xFFFF) >= 0xFF00
+                and (addr >> 16) & 0x7F < 0x40 and t is not None
+                and ((addr & 0xFFFF) >= 0xFFB0 or not any(to_off(d.start) == t for d in self.db.data)))
 
     def _find_refs(self):
         img = self.img
         n = self.n
         self.calls = set()
+        self.neg_index = []       # instructions whose operand is a negative displacement
         self.jumps = []           # (site, target, unconditional)
         self._displaced = None
         for off in self.insn_offs:
@@ -520,6 +528,9 @@ class Program:
                         # `lda $0000,x` / `lda f:$C20000,x`: X holds the whole address inside the
                         # bank; the operand is the bank start, not a reference to what is there
                         t = None
+                    elif self.negative_index(ins, addr, t):
+                        self.neg_index.append(off)
+                        t = None
             if t is None or t >= n or self.region_of(t) is None:
                 continue
             if t >= M.size and off < M.size and (kind == "data" or self.kind[t] != 1):
@@ -547,7 +558,7 @@ class Program:
                 continue
             if merged and o < merged[-1][1]:
                 m = merged[-1]
-                if (o - m[0]) % 2 or tb.bank != m[2].bank:
+                if (o - m[0]) % 2 or tb.bank != m[2].bank or tb.minus1 != m[2].minus1:
                     self.problem("error", "jump table %s overlaps the one at %s out of step" % (fa(tb.start), fa(m[2].start)))
                     continue
                 m[1] = max(m[1], e)
@@ -561,7 +572,7 @@ class Program:
             for i in range(o, e, 2):
                 w = img[i] | (img[i + 1] << 8)
                 # a zero word is an empty entry, not a pointer to the routine at bank offset 0; so is $FFFF
-                t = to_off((tb.bank << 16) | w) if w not in (0, 0xFFFF) else None
+                t = to_off((tb.bank << 16) | (w + tb.minus1) & 0xFFFF) if w not in (0, 0xFFFF) else None
                 if t is not None and (t >= n or self.region_of(t) is None):
                     t = None
                 ents.append(t)
@@ -582,7 +593,7 @@ class Program:
                 continue
             ins = self.insn[s]
             if OPS[ins.op][1] not in ("im", "ix") or ins.ln != 3 or self.value(t) is None \
-                    or ins.val != (self.value(t) & 0xFFFF):
+                    or ins.val != (self.value(t) - ip.minus1 & 0xFFFF):
                 self.problem("error", "immptr %s does not match the instruction" % fa(ip.site))
                 continue
             self.immptr[s] = t

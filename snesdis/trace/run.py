@@ -38,7 +38,7 @@ from snesdis.build import overlays
 from snesdis import db as dbmod
 
 ROUNDS = 4
-HEAD_LINES = 6          # comment lines at the top of every code.txt
+HEAD_LINES = 8          # comment lines at the top of every code.txt
 DAMAGE_KEYS = ("overlap", "flag_conflict", "forbidden", "io_call", "bank_conflict")
 
 
@@ -51,6 +51,13 @@ def load_image(database, rom_path=None):
     return bytes(img)
 
 
+def map_lines(text):
+    """The lines of a code map that say something: no comments, no blank lines. None for no file."""
+    if text is None:
+        return None
+    return [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+
+
 def image_size():
     n = M.size
     for (s, e, vo) in c816.OVERLAYS:
@@ -61,11 +68,12 @@ def image_size():
 def new_tracer(img, database, prev_summary, bases):
     t = Tracer(img)
     t.preserve |= database.preserve
+    t.returns.update(database.returns)
     t.blacklist |= database.skipcall
     t.nobranch |= database.nobranch
     t.noexit |= database.noexit
     t.mxforce.update(database.mxforce)
-    t.cops.update(database.cops)
+    t.services.update(database.services)
     for site, n in database.tablelen.items():
         o = to_off(site)
         if o is not None:
@@ -90,6 +98,10 @@ def run_trace(img, database, verbose=False, immslots=True):
     tier1 = [s for s in database.seeds if s[3] <= 1]
     later = sorted((s for s in database.seeds if s[3] > 1),
                    key=lambda s: (1, s[8], 0) if s[8] else (0, s[3], s[0]))
+    tables = [(s, e, bank, m, x, less, site, [
+        None if w in (0, 0xFFFF) else bank << 16 | (w + less) & 0xFFFF for w in (
+            img[o] | img[o + 1] << 8 for o in range(to_off(s), to_off(s) + (e - s), 2))])
+        for (s, e, bank, m, x, less, site, _f, _l) in database.codetables if to_off(s) is not None]
     prev_summary = None
     bases = set()
     go_on = set()
@@ -105,7 +117,14 @@ def run_trace(img, database, verbose=False, immslots=True):
         t.go_on = go_on
         for (a, m, x, tier, func, *_rest) in tier1:
             t.seed(a, m, x, as_func=func)
+        for (s, e, _bank, m, x, _less, _site, targets) in tables:
+            t.table_bases.add(to_off(s))
+            t.tabledata.update(range(to_off(s), to_off(s) + (e - s)))
+            for a in targets:
+                if a is not None:
+                    t.seed(a, m, x)
         t.run()
+        t.codetables = tables
         prev_summary = {k: set(v) for k, v in t.summary.items() if v}
         bases = set(to_off(v[0]) for v in t.tables.values() if to_off(v[0]) is not None)
         if verbose:
@@ -147,7 +166,7 @@ def immslot_scan(t, img, database):
     out = []
     if not database.immslots:
         return out
-    for (s, e, slot, m, x) in database.immslots:
+    for (s, e, slot, m, x, less) in database.immslots:
         o = to_off(s)
         end = o + (e - s)
         while o < end:
@@ -169,7 +188,7 @@ def immslot_scan(t, img, database):
                 j += ln
             if hit:
                 bank = t.ibank.get(o, M.bank_of(o))
-                out.append((o, (bank << 16) | val, m, x))
+                out.append((o, (bank << 16) | (val + less) & 0xFFFF, m, x))
             o += 3
     return out
 
@@ -247,18 +266,19 @@ def hook_scan(t, img, database):
     out = []
     if not database.hooks:
         return out
-    want = {}
-    for (cell, m, x) in database.hooks:
+    want, minus1 = {}, {}
+    for (cell, m, x, less) in database.hooks:
         c = cell & 0xFFFF if (cell >> 16) & 0x7F < 0x40 or cell < 0x7E2000 else cell
+        minus1[cell] = less
         want[c] = (cell, 0, m, x)
         want[c + 2] = (cell, 2, m, x)
         want[c + 1] = (cell, 1, m, x)          # a 16-bit store of the middle and the bank byte
 
     def flush(cells):
-        for c in cells.values():
+        for cell, c in cells.items():
             if c.get(0):
                 v, tm, tx = c[0]
-                out.append((v[2], t.ibank.get(v[2], M.bank_of(v[2])) << 16 | v[0], tm, tx, None))
+                out.append((v[2], t.ibank.get(v[2], M.bank_of(v[2])) << 16 | (v[0] + minus1[cell]) & 0xFFFF, tm, tx, None))
 
     regs, cells, nxt = {}, {}, None        # register -> (immediate, bytes, site); cell -> {0: , 2: }
     for o in sorted(k for k in t.iflags if k < M.size):
@@ -290,7 +310,7 @@ def hook_scan(t, img, database):
                     c[part] = (v, tm, tx)
                 if len(c) == 2:
                     if c[0] and c[2]:
-                        out.append((c[0][0][2], (c[2][0][0] & 0xFF) << 16 | c[0][0][0], tm, tx, None))
+                        out.append((c[0][0][2], (c[2][0][0] & 0xFF) << 16 | (c[0][0][0] + minus1[cell]) & 0xFFFF, tm, tx, None))
                     cells.pop(cell)
         else:
             for r, names in REG_WRITERS.items():
@@ -387,10 +407,12 @@ def render(t, img, database):
             "# Change the seeds (db/seeds.txt, trace.txt in this directory) and re-run the tracer.\n"
             "# code <range> <A width> <index width> <tier>   tier 1 = reached from a vector or a\n"
             "#   hand-verified seed, tier 2/3 = heuristic (see docs/database.md)\n"
-            "# jumptable <range> ...  16-bit code pointers read by the dispatch at site=\n"
-            "# immptr <site> <target>  the immediate at <site> is the low word of the code address <target>\n")
-    if t.cops:
-        head += "# copargs <COP> +<n> ...  n bytes of parameters behind the COP; addresses among them at these offsets\n"
+            "# jumptable <range> ...  16-bit code pointers read by the dispatch at site= (minus1: the byte before,\n"
+            "#   as RTS takes it)\n"
+            "# immptr <site> <target>  the immediate at <site> is the low word of the code address <target>\n"
+            "#   (minus1: of the byte before it)\n")
+    if t.services:
+        head += "# copargs <COP or BRK> +<n> ...  n bytes of parameters behind it; addresses among them at these offsets\n"
     lines = {}
     other = {}                  # (file, its run bank, the banks its code runs in) -> [range]
     for (s, e, m, x, tier, _st, reg) in code_ranges(t, img, database):
@@ -424,16 +446,28 @@ def render(t, img, database):
         lines.setdefault(reg.module, []).append((cs, "jumptable %s-%s site=%s bank=%02X m%d x%d%s" % (
             fa(cs), fa(cs + 2 * len(ents)), fa(canon(site)), tab >> 16, 8 if sm else 16, 8 if sx else 16,
             " call" if is_call else "")))
+    rets = set(e[0] for e in t.diag["push_ret_trick"])
+    for (s, e, bank, m, x, less, site, _targets) in getattr(t, "codetables", ()):
+        cs = canon(to_off(s))
+        reg = database.region_at(cs)
+        if reg is None:
+            warns.append("code table at %s is outside every range of db/modules.txt" % fa(cs))
+            continue
+        call = site is not None and to_off(site) in set(map(to_off, rets))
+        lines.setdefault(reg.module, []).append((cs, "jumptable %s-%s%s bank=%02X m%d x%d%s%s" % (
+            fa(cs), fa(cs + (e - s)), "" if site is None else " site=" + fa(canon(to_off(site))), bank,
+            8 if m else 16, 8 if x else 16, " minus1" if less else "", " call" if call else "")))
     for (site, target, slot) in getattr(t, "immptrs", ()):
         cs = canon(site)
         reg = database.region_at(cs)
         if reg is not None:
-            lines.setdefault(reg.module, []).append((cs, "immptr %s %s%s" % (
-                fa(cs), fa(canon(to_off(target))), "" if slot is None else " slot=$%04X" % slot)))
+            lines.setdefault(reg.module, []).append((cs, "immptr %s %s%s%s" % (
+                fa(cs), fa(canon(to_off(target))), "" if slot is None else " slot=$%04X" % slot,
+                "" if img[site + 1] | img[site + 2] << 8 == target & 0xFFFF else " minus1")))
     for off, (size, code, data, returns) in sorted(t.copargs.items()):
         cs = canon(off)
         reg = database.region_at(cs)
-        if size and reg is not None:
+        if (size or not returns) and reg is not None:
             fields = "".join(" %s%d=%s" % (kind, 8 * w, ",".join(str(at) for (at, n) in fs if n == w))
                              for kind, fs in (("code", code), ("ptr", data)) for w in (2, 3) if any(n == w for (_at, n) in fs))
             lines.setdefault(reg.module, []).append((cs, "copargs %s +%d bank=%02X%s%s" % (
@@ -525,9 +559,9 @@ def main(argv=None):
     print(summary(t, img))
     for k in DAMAGE_KEYS:
         for e in t.diag[k][:20]:
-            print("  %s: %s" % (k, " ".join(fa(canon_or(v)) if isinstance(v, int) else str(v) for v in e)))
+            print("  %s: %s" % (k, diag_text(k, e)))
     for (pc, m, x, ctx) in t.badlog[:20]:
-        print("  bad opcode at %s (m%d x%d)" % (fa(pc), 8 if m else 16, 8 if x else 16))
+        print("  bad opcode at %s (m%d x%d): %s" % (fa(pc), 8 if m else 16, 8 if x else 16, OPS[img[to_off(pc)]][0]))
     # code behind a call that does not decode is left out without damage: say where, it is often the best pointer
     # to what is missing (parameters behind the call, a routine that does not return, a wrong width)
     stuck = {}
@@ -539,12 +573,14 @@ def main(argv=None):
         for at, calls in sorted(stuck.items(), key=lambda kv: (-len(set(kv[1])), kv[0]))[:20]:
             o = to_off(at)
             print("    %s %s (%d call(s), such as the one before %s)" % (
-                fa(canon_or(at)), "" if o is None else OPS[img[o]][0] + (" $%02X" % img[o + 1] if img[o] == 0x02 else ""),
+                fa(canon_or(at)), "" if o is None else OPS[img[o]][0] + (" $%02X" % img[o + 1] if img[o] in (0x00, 0x02) else ""),
                 len(set(calls)), fa(canon_or(calls[0]))))
     for (site, target, at) in sorted(set(t.diag["table_entry_left"]))[:20]:
         if t.kind[to_off(target)] != 1:
             print("  jump table of %s: the entry %s was not followed, because of what comes at %s" % (
                 fa(canon_or(site)), fa(target), fa(canon_or(at))))
+    if any(img[to_off(b[0])] in (0x00, 0x02) for b in t.badlog):
+        print("  (if the game calls its BRK or COP handler on purpose, `lda #n : cop #0`: `cop any 0` or `brk any 0` in db/seeds.txt)")
     for (site, target) in sorted(t.immslot_rejected):
         if t.kind[to_off(target)] != 1:
             print("  immslot: value at %s (%s) does not decode as code; left as a number" % (fa(canon(site)), fa(target)))
@@ -580,7 +616,8 @@ def main(argv=None):
                 old = f.read()
         except OSError:
             old = None
-        if old != text:
+        # with --check a comment does not count: a newer kit may word the header differently
+        if (map_lines(old) != map_lines(text)) if check else old != text:
             changed.append(mod)
         if check or (only and mod != only):
             continue
@@ -610,6 +647,16 @@ def main(argv=None):
     if t.badlog or any(t.diag[k] for k in DAMAGE_KEYS) or (dropped and not accept):
         return 1
     return 1 if (check and changed) else 0
+
+
+def diag_text(kind, entry):
+    """One line of t.diag: an address, then what belongs to it."""
+    if kind == "overlap":
+        pc, m, x = entry
+        return "%s (m%d x%d)" % (fa(canon_or(pc)), 8 if m else 16, 8 if x else 16)
+    if kind == "bank_conflict":                  # (address it runs at, bank of the first trace)
+        return "%s runs in bank %02X and in bank %02X" % (fa(canon_or(entry[0])), entry[1], entry[0] >> 16)
+    return " ".join(fa(canon_or(v)) if isinstance(v, int) else str(v) for v in entry)
 
 
 def canon_or(v):

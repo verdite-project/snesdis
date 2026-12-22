@@ -62,6 +62,7 @@ for _op in range(256):
 
 # opcodes the profile declares as deliberate stops ([trace] trap): one byte, nothing follows
 TRAPS = set()
+SOFT_INTERRUPTS = {"brk": 0x00, "cop": 0x02}
 _TABLE = [(OPS[op], OPLEN[op]) for op in range(256)]
 
 

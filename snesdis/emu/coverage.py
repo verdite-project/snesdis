@@ -636,7 +636,7 @@ def main(argv=None):
                 print("%s: up to date" % os.path.basename(o))
     elif cmd == "show":
         cov = load(*argv[2:])
-        a = int(argv[1], 16)
+        a = int(argv[1].replace(":", ""), 16)
         hits = [cov.get(a)] if cov.get(a) else cov.at_rom(a)
         if not hits:
             print("%06X: not executed" % a)

@@ -181,6 +181,12 @@ class Mapping:
         False for the banks whose lower half is RAM and registers ($00-$3F, $80-$BF with HiROM)."""
         return self.rom_off(bank << 16 | (0x8000 if self.mode == "lorom" else 0)) is not None
 
+    @property
+    def mirror_masks(self):
+        """Bank masks that lead from a bank to its lower view, the usual one first. With LoROM only bit 7
+        is no part of the ROM address, so a label may move into any bank under `& $7F`."""
+        return (0x7F, 0x3F) if self.mode == "lorom" else (0x3F, 0x7F)
+
     def with_base(self, a24):
         """An address whose bank byte is stored without the bits of the first canonical bank."""
         return a24 | self.base << 16

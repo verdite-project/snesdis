@@ -44,10 +44,9 @@ def long_form(E, V, P):
         return "$C00000 | %s" % E
     if (V | 0x800000) == P:
         return "$800000 | %s" % E                     # the FastROM view of a bank $00-$7D
-    if (V & 0x3FFFFF) == P:
-        return "$3FFFFF & %s" % E
-    if (V & 0x7FFFFF) == P:
-        return "$7FFFFF & %s" % E                     # banks $40-$7D: ROM without the $80 bit
+    for mask in M.mirror_masks:                       # $00-$3F, or (all of LoROM) $00-$7D: without the $80 bit
+        if (V & (mask << 16 | 0xFFFF)) == P:
+            return "$%02XFFFF & %s" % (mask, E)
     if ((V & 0x3FFFFF) | 0x400000) == P:
         return "$400000 | ($3FFFFF & %s)" % E
     if ((V & 0x3FFFFF) | 0x800000) == P:
@@ -349,8 +348,10 @@ class Generator:
         the grid at C6:46EA+). A run that ends an object (a label or a typed/codec range starts
         after it) qualifies too when the comparison runs never read or executed a byte of it
         (evidence True: the caller decides from db/unread_fill.txt or a CDL given as cdl=FILE).
-        Unread alone is not enough: C8:1CC7 is inside the table at C8:1000."""
+        Unread alone is not enough: C8:1CC7 is inside the table at C8:1000.
+        Every run inside a `filler` range of db/seeds.txt qualifies (evidence False)."""
         out = []
+        free = [(to_off(a), to_off(a) + (b - a)) for (a, b, _f, _l) in self.db.fillers if to_off(a) is not None]
         for r in regs:
             if getattr(r, "fixed", False):
                 continue
@@ -358,7 +359,7 @@ class Generator:
             for (fo, fe) in self._fill_runs(r):
                 if self._in_unit(fo, fe):
                     continue
-                if fe == stop or self.p.kind[fe] != 0:
+                if fe == stop or self.p.kind[fe] != 0 or any(a <= fo and fe <= b for (a, b) in free):
                     out.append((fo, fe, False))
                 elif fe in self.p.labels or any(a == fe for (a, _e) in self.p._ranges):
                     out.append((fo, fe, True))
@@ -1016,6 +1017,8 @@ class Generator:
                 rt = p.ref_text(t, ins.off)
                 if rt is not None and (rt[1] & 0xFFFF) == P:
                     return ".loword(%s)" % rt[0], True
+                if rt is not None and (rt[1] - 1 & 0xFFFF) == P:        # what an RTS takes
+                    return ".loword(%s-1)" % rt[0], True
             return _hex(P, 2 * (ins.ln - 1)), False
         if mode == "i8":
             return _hex(P, 2), False
@@ -1034,7 +1037,7 @@ class Generator:
         if ins.op in (0x22, 0x5C):
             if ins.tgt is not None:
                 rt = p.ref_text(ins.tgt, ins.off)
-                f = long_form(rt[0], rt[1], P) if rt is not None else None      # or a mirror bank of it
+                f = long_form(rt[0], rt[1], P) if rt is not None else None     # also through another view
                 if f is not None:
                     return f, True
             return _hex(P, 6), False
@@ -1254,7 +1257,7 @@ class Generator:
                 self._emit_raw(reg, o, ms, out, state)
             self._item_start(ms, out)
             if what == "table":
-                self._emit_table(ms, me, obj.entries, 2, out, state, jump=True)
+                self._emit_table(ms, me, obj.entries, 2, out, state, jump=True, minus1=obj.minus1)
             elif what == "asset":
                 self._emit_asset(ms, me, obj, out, state)
             else:
@@ -1276,7 +1279,7 @@ class Generator:
                 out.append((inner, "%s = * + %d" % (lab.name, inner - o)))
                 self._emitted.add(inner)
 
-    def _emit_table(self, s, e, ents, size, out, state, jump=False):
+    def _emit_table(self, s, e, ents, size, out, state, jump=False, minus1=0):
         p = self.p
         img = p.img
         for n, o in enumerate(range(s, e, size)):
@@ -1289,8 +1292,8 @@ class Generator:
                 rt = p.ref_text(t, o)
                 if rt is not None:
                     E, V = rt
-                    if size == 2 and (V & 0xFFFF) == v:
-                        text = "    .addr .loword(%s)" % E
+                    if size == 2 and (V - minus1) & 0xFFFF == v:
+                        text = "    .addr .loword(%s%s)" % (E, "-1" if minus1 else "")
                     elif size == 3:
                         f = long_form(E, V, v)
                         if f is not None:

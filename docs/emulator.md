@@ -11,6 +11,7 @@ python tools/emu/selftest.py       # is the harness telling the truth here? (--q
 - [Runs](#runs)
 - [Input scripts](#input-scripts)
 - [Comparing two ROMs](#comparing-two-roms)
+- [Audit](#audit)
 - [Coverage](#coverage)
 - [Jobs](#jobs)
 - [Start states](#start-states)
@@ -62,6 +63,19 @@ Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc
 
 The region comes from the header of the cartridge: a European game runs with 312 lines and 50 frames a second. All counts are in frames, so an input script is
 good for one version of a game only.
+`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both ([relocation.md](relocation.md#3-compare)).
+
+## Audit
+
+```
+python tools/emu/audit.py --inputs S.inp [--inputs T.inp] [--moved build/rot] [--frames N] [--all] [--banks] [--seeds FILE]
+```
+
+Plays the original and follows every byte from the ROM through registers, work RAM, stack, block moves and DMA to the place where it is used in an address of the ROM.
+Lists what the database does not know ([relocation.md](relocation.md#2-ask-the-running-game)); exit status 0 when there is nothing. About 1 minute for 4,000 frames. Its accounting is a
+small C program, compiled once with the compiler that built the assembler. A run starts at power-on: a save state would hold addresses whose origin is not known.
+
+Not followed: values made by shifts and by the multiplier, addresses inside HDMA tables that are built in RAM by those, save RAM, and what the sound CPU does.
 
 ## Coverage
 

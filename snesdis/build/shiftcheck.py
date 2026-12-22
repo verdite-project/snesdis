@@ -27,6 +27,7 @@
      long-rom   long operand into ROM written as a number
      abs-rom?   absolute data operand >= $8000 (or any, with DB a ROM bank) whose data bank is unknown
      abs-noctx  absolute data operand $2000-$7FFF, $4400-$7FFF with an unknown data bank
+     neg-index  `lda $FFC8,x` in a bank with RAM below $2000: taken as X - $38, not as an address
      imm-code   16-bit immediate equal to the address of a routine start / code label in the bank
                 the code runs in (LDA/LDX/LDY/PEA/CPX..)
      imm-data   16-bit immediate equal to a data label (start of a typed range, codec range or
@@ -44,6 +45,7 @@
 """
 import bisect
 import collections
+import itertools
 import os
 import sys
 
@@ -82,6 +84,7 @@ KINDS = collections.OrderedDict((
     ("mvn-bank", ("MVN / MVP source bank", "in the field")),
     ("bank-base", ("24-bit operand at the start of a label's bank", "in the field")),
     ("jumptable", ("jump table entry", "database")),
+    ("jumptable-1", ("entry of a table of return addresses (routine - 1)", "database")),
     ("ptr16", ("16-bit entry of a typed pointer table", "database")),
     ("ptr24", ("24-bit entry of a typed pointer table", "in the field")),
     ("codec16", ("16-bit pointer field in codec or untyped data", "database")),
@@ -213,6 +216,9 @@ def _operand_fields(prog, ins, out, problems, pinned):
             const()
             return
         a = prog.value(label)
+        view = v << 16 | a & 0xFFFF
+        if v < 0x100 and v != a >> 16 and to_off(view) == label and "^" in ent_text(prog, off):
+            a = view                                    # the bank byte of another view of the label ($06 for $86)
         cands = [k for k, p in (("imm-bank", "bank"), ("imm-lo", "lo"), ("imm-hi", "hi")) if PARTS[p](a) == v]
         if n == 1 and len(cands) > 1:
             # two parts of the address are the same byte: only here the database's operator decides
@@ -275,6 +281,7 @@ def symbolic_fields(prog, g):
     """-> (fields, problems, pinned, bank_starts): every value the generator wrote as an expression, and
     every operand it left as a number although the CPU's rules give it a ROM target."""
     fields, problems, pinned, starts = [], [], [], []
+    neg = set(prog.neg_index)
     for off in prog.insn_offs:
         ins = prog.insn[off]
         if off in g.sym_sites:
@@ -288,6 +295,8 @@ def symbolic_fields(prog, g):
         if t is None or t >= prog.n or (t >= M.size and off < M.size):
             continue
         mode = OPS[ins.op][1]
+        if off in neg:
+            continue                                    # lda $FFC8,x: X - $38, no address
         if mode in ("ax", "ay", "alx") and ((ins.val & 0xFFFF) < 0x10 or prog.is_displacement(ins)):
             starts.append(off)                          # lda $0000,y: the register holds the address
             continue
@@ -300,7 +309,7 @@ def symbolic_fields(prog, g):
                 banks[i] = ("ptr16" if d.args["_size"] == 2 else "ptr24", d.args["_size"], b)
     for o, tb in prog.table_at.items():
         for i in range(o, o + (tb.end - tb.start), 2):
-            banks[i] = ("jumptable", 2, tb.bank)
+            banks[i] = ("jumptable-1" if tb.minus1 else "jumptable", 2, tb.bank)
     for off in sorted(g.sym_data):
         if off in banks:
             kind, n, bank = banks[off]
@@ -311,11 +320,14 @@ def symbolic_fields(prog, g):
             problems.append((off, "symbolic data field of no known kind"))
             continue
         v = int.from_bytes(prog.img[off:off + n], "little")
+        bias = 0
+        if kind == "jumptable-1":
+            v, bias = (v + 1) & 0xFFFF, -1
         a = v if n == 3 else (bank << 16) | v
         t = to_off(a)
         if t is None and n == 3 and gameprofile.current().bank_without_base:
             t = to_off(M.with_base(a))                  # stored without the $C0 bits
-        fields.append(Field(off, off, n, kind, t, a, "addr"))
+        fields.append(Field(off, off, n, kind, t, a, "addr", bias))
     return fields, problems, pinned, starts
 
 
@@ -489,7 +501,8 @@ def check_image(img, lay, fields, read, lo, hi, res):
 
 
 def check_accounting(img, lay, areas, built, res):
-    """Every original ROM byte is placed or left-out filler; the pieces do not overlap; what no piece
+    """Every original ROM byte is placed or left-out filler (runs of $00 or $FF: what a shrunk run gave up
+    and the free end of a bank can lie side by side); the pieces do not overlap; what no piece
     covers in the new ROM is filler. areas: [(file offset, size, filler byte)]."""
     pos = 0
     new = []
@@ -498,7 +511,8 @@ def check_accounting(img, lay, areas, built, res):
             res.bad("overlap", a, "original bytes placed twice")
         if a > pos:
             res.count["dropped"] += a - pos
-            if len(set(img[pos:a])) != 1 or img[pos] not in (0x00, 0xFF):
+            runs = [(b, len(list(g))) for (b, g) in itertools.groupby(img[pos:a])]
+            if not all(b in (0x00, 0xFF) and (n >= 8 or len(runs) == 1) for (b, n) in runs):
                 res.bad("unmapped", pos, "%d original byte(s) that are not filler are in no piece" % (a - pos))
         pos = max(pos, b)
         if cur is not None:
@@ -739,7 +753,7 @@ def _near_banks(prog, off, span=48):
         if ins is None or prog.region_of(o) is not reg or ins.op not in (0xA9, 0xA2, 0xA0):
             continue
         v = ins.val if ins.ln == 2 else (ins.val if ins.val < 0x100 else None)
-        if v is not None and v in M.canon_banks and v not in banks:
+        if v is not None and (v in M.canon_banks or M.mode == "lorom" and M.canon_bank(v) is not None) and v not in banks:
             banks.append(v)
     return banks
 
@@ -762,6 +776,7 @@ def raw_scan(prog, g):
     out = collections.defaultdict(list)
     labels = prog.labels
     routines = set(prog.routines)
+    neg = set(prog.neg_index)
     for off in prog.insn_offs:
         ins = prog.insn[off]
         mn, mode = OPS[ins.op]
@@ -797,11 +812,15 @@ def raw_scan(prog, g):
                 elif o is not None and o in labels:
                     out["imm-data"].append((off, "PEA $%04X" % P))
                 continue
+            if off in neg:
+                out["neg-index"].append((off, "%s $%04X (-$%X)" % (mn, P, 0x10000 - P)))
+                continue
             db = prog.ctx["DB"].get(off)
             if db is None or db[0] != "const":
                 if P >= 0x8000:
                     out["abs-rom?"].append((off, "%s $%04X (DB unknown)" % (mn, P)))
-                elif 0x4400 <= P < 0x8000 or 0x2000 <= P < 0x2100:
+                elif (0x4400 <= P < 0x8000 or 0x2000 <= P < 0x2100) and any(
+                        to_off(b << 16 | P) is not None for b in M.canon_banks):       # LoROM: never ROM
                     out["abs-noctx"].append((off, "%s $%04X (DB unknown)" % (mn, P)))
             continue
         if mode in ("im", "ix") and ins.ln == 3 and ins.op in ADDR_IMM_OPS:

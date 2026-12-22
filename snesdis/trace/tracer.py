@@ -70,23 +70,29 @@ class Tracer:
         self.forbid = set()                   # image offsets that must never be decoded as code
         self.nobranch = set()                 # conditional branches whose taken edge is not followed
         self.noexit = set()                   # RTS/RTL that are not a return of their routine
+        self.returns = {}                     # run address of a routine -> (m, x) its caller goes on with
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
-        self.cops = {}                        # signature byte -> (parameter bytes, [(offset, size)] of code addresses
+        self.services = {}                    # (opcode of COP or BRK, second byte or None for any) -> (parameter bytes, [(offset, size)] of code addresses
                                               # among them, [(offset, size)] of data addresses, returns?, mask of a
-                                              # list in front of them or 0): `cop` lines
+                                              # list in front of them or 0): `cop` and `brk` lines
         self.anybank = set()                  # offsets of code that is known to run in more than one bank
-        self.copargs = {}                     # offset of a COP -> (parameter bytes, code, data, returns?)
+        self.copargs = {}                     # offset of a COP or BRK -> (parameter bytes, code, data, returns?)
         self.params = set()                   # offsets of the parameter bytes: neither code nor free data
 
     def bad_op(self, off):
         """An opcode that no path runs into: BRK/COP/STP/WDM, but for a declared trap or COP service."""
         op = self.rom[off]
-        return op in BAD and op not in TRAPS and not (op == 0x02 and self.rom[off + 1] in self.cops)
+        return op in BAD and op not in TRAPS and not self.service(off)
+
+    def service(self, off):
+        """The line that makes the COP or BRK at off a call of the game's handler, or None."""
+        op = self.rom[off]
+        return self.services.get((op, self.rom[off + 1])) or self.services.get((op, None))
 
     def cop_params(self, off):
-        """The parameters of the COP at off: (bytes, code addresses, data addresses, returns?). A list of words in front
+        """The parameters of the COP or BRK at off: (bytes, code addresses, data addresses, returns?). A list of words in front
         of them, which goes on as long as a word has a bit of the mask, is counted here."""
-        size, code, data, returns, mask = self.cops[self.rom[off + 1]]
+        size, code, data, returns, mask = self.service(off)
         n = 0
         if mask:
             while n < 64 and (self.rom[off + 2 + n] | self.rom[off + 3 + n] << 8) & mask:
@@ -95,7 +101,7 @@ class Tracer:
         return size + n, [(at + n, k) for at, k in code], [(at + n, k) for at, k in data], returns
 
     def cop_targets(self, pc):
-        """Code addresses among the parameters of the COP at pc: a word is in the bank of the program."""
+        """Code addresses among the parameters of the COP or BRK at pc: a word is in the bank of the program."""
         off = to_off(pc)
         out = []
         for (at, size) in self.cop_params(off)[1]:
@@ -184,7 +190,7 @@ class Tracer:
                     if operand & 0x10: x = 1
                 if op in (0x60, 0x6B, 0x40, 0x6C, 0x7C, 0xDC) or op in TRAPS:
                     break
-                if op == 0x02:
+                if op in (0x00, 0x02):
                     size, _code, _data, returns = self.cop_params(off)
                     stack += [(t, m, x) for t in self.cop_targets(pc)]
                     if not returns:
@@ -224,7 +230,7 @@ class Tracer:
                         pass
                     elif self.bad_op(to) or self.kind[to] == 2:
                         self.pl_fail = (pc, 65); return False
-                    elif self.strict and self.kind[to] == 0 and (to in self.tabledata or (op == 0x22 and M.bank_of(to) not in self.code_banks)):
+                    elif self.strict and self.kind[to] == 0 and (to in self.tabledata or (op == 0x22 and self.code_banks and M.bank_of(to) not in self.code_banks)):
                         self.pl_fail = (pc, 903); return False
                     elif self.kind[to] == 1:
                         self.pl_known_calls += 1
@@ -315,6 +321,7 @@ class Tracer:
     def do_return(self, m, x, ctx):
         if ctx is None:
             return
+        m, x = self.returns.get(ctx[0], (m, x))
         if (m, x) not in self.summary[ctx]:
             self.exit_site[(ctx, m, x)] = self._lastpc
             self.summary[ctx].add((m, x))
@@ -398,7 +405,7 @@ class Tracer:
                 if op in TRAPS:               # a deliberate stop: the path ends here
                     self.diag["trap"].append((pc, ctx[0] if ctx else None))
                     break
-                if op == 0x02 and operand in self.cops:
+                if op in (0x00, 0x02) and self.service(off):
                     # a service of the game: parameters follow, and the code goes on behind them
                     size, _code, _data, returns = self.copargs[off] = self.cop_params(off)
                     self.params.update(range(off + 2, off + 2 + size))
@@ -410,7 +417,7 @@ class Tracer:
                     if not returns:
                         break
                     nxt = (pc & 0xFF0000) | ((nxt + size) & 0xFFFF)
-                    hist = []
+                    hist = hist if size == 0 else []
                 elif op in BAD:
                     self.diag["bad_" + BAD[op]].append((pc, ctx[0] if ctx else None))
                     self.badlog.append((pc, m, x, ctx))
@@ -639,7 +646,14 @@ class Tracer:
                         pass
                     return (bank << 16) | addr
                 return None
-            elif op in (0xDA, 0x5A):
+            elif op in (0xDA, 0x5A):     # PHX / PHY; LDY #return-1 : PHY : PHA : RTS calls what A holds
+                if not x and bal >= 0 and i > 0 and hs[i - 1][0] == (0xA2 if op == 0xDA else 0xA0):
+                    bank = pc >> 16
+                    if is_long and i > 2 and hs[i - 2][0] == 0x48 and hs[i - 2][2] and hs[i - 3][0] == 0xA9:
+                        bank = hs[i - 3][1] & 0xFF
+                    t = (bank << 16) | (hs[i - 1][1] + 1) & 0xFFFF
+                    if to_off(t) is not None and self.plausible(t, m, x):
+                        return t
                 bal += 1 if x else 2
             elif op in (0x0B, 0xD4):
                 bal += 2

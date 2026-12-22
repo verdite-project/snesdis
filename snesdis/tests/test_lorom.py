@@ -112,6 +112,20 @@ class LoRom(unittest.TestCase):
                 where = (blob >> 16 & 0x7F) * 0x8000 + (blob & 0x7FFF)
                 self.assertEqual(rom[where:where + 12], b"MADE UP DATA")
 
+    def test_unit_at_the_end_of_a_bank_is_not_free_space(self):
+        """A table that ends in filler bytes looks like the free end of its bank; a `unit` line says that it is a table."""
+        g = self.prepare(seeds=["unit 82:FF00-83:8000"])
+        _rom, _labels, out = self.build("pad", "SHIFTED BUILD OK", "--shift", "pad=16,data=16")
+        with open(os.path.join(g.root, "build", "pad", "shift-report.txt"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"BANK_82 +no room")
+        with open(os.path.join(g.root, "build", "pad", "shift-map.tsv"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^82:8000\t83:0000\t828000$")
+        self.assertNotIn("nothing moved", out)
+
+    def test_nothing_moved_is_said(self):
+        self.prepare()
+        self.build("none", "WARNING: nothing moved", "--shift", "none")
+
     def test_expanded(self):
         g = self.prepare()
         rom, labels, _out = self.build("large", "SHIFTED BUILD OK", "--shift", "none", "--move", "data/bank82.s=84", "--map")
@@ -165,6 +179,12 @@ class Tables(unittest.TestCase):
                   0x300: (8, 0xC0, "e"), 0x304: (4, 0xC1, "f")}
         self.assertEqual({a: t[0] for a, t in reloc.trim_tables(tables).items()},
                          {0x100: 2, 0x105: 4, 0x200: 8, 0x208: 4, 0x300: 2, 0x304: 4})
+
+    def test_a_part_of_a_table_ends_with_it(self):
+        """Code that reads a table from its middle on: the records behind the table are not entries."""
+        from snesdis.model import reloc
+        tables = {0x100: (8, 0xC0, "a"), 0x108: (40, 0xC0, "b"), 0x180: (4, 0xC0, "c")}
+        self.assertEqual({a: t[0] for a, t in reloc.trim_tables(tables, {0x100: 0x110, 0x108: 0x140}).items()}, {0x100: 8, 0x108: 4, 0x180: 4})
 
 
 if __name__ == "__main__":
