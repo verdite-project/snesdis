@@ -212,6 +212,15 @@ def meet(a, b, i, j, n=64, kinds=24, far=1500000):
 def follow(a, b, entries, rounds=200):
     """-> (segments, [(i, j) where the streams part]). Behind such a place it goes on where both run the same code again."""
     segs, parts = pairs(a, b, entries)
+    if parts is not None and parts[0] < 1000:
+        # the logs begin in the middle of a frame, and one of them just before an interrupt that the other has behind it:
+        # begin at the interrupts that let them run together longest
+        first = [np.flatnonzero(np.isin(s.at[:200000], list(entries)))[:2].tolist() for s in (a, b)]
+        for i in first[0]:
+            for j in first[1]:
+                more, part = pairs(a, b, entries, i, j)
+                if parts is not None and (part is None or part[0] > parts[0]):
+                    segs, parts = more, part
     parts = [] if parts is None else [parts]
     while parts and len(parts) < rounds:
         m = meet(a, b, *parts[-1])
@@ -519,7 +528,8 @@ def find(a, b, segs, limit, loose=1 << 60):
                         hits.append((q, where[q], ch))
     out, seen = [], set()
     for h in sorted(hits, key=lambda h: h[0]):
-        key = (int(a.at[h[0]]), h[2])
+        # once for each place and each part of the ROM it reads: another caller may bring another pointer
+        key = (int(a.at[h[0]]), h[2], int(a.ea[h[0]]) >> 8)
         if key not in seen:
             seen.add(key)
             out.append(h)

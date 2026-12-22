@@ -74,7 +74,7 @@ def main(argv=None):
         """New lines from strayread.py for these frames. Sets `followed`, the part of the instructions it could follow."""
         nonlocal followed
         out = call("emu strayread", "--a", rom, "--b", moved, "--inputs", a.inputs, "--from", str(start),
-                   "--frames", str(frames), "--max", "60", "--lines", "--name", a.name)[1].split("\n")
+                   "--frames", str(frames), "--max", "400", "--lines", "--name", a.name)[1].split("\n")
         n = [l.split() for l in out if l.startswith("# ") and "followed" in l]
         followed = int(n[0][1]) / max(1, int(n[0][3])) if n else 0
         with open(seeds, encoding="utf-8") as f:

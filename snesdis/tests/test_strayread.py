@@ -75,6 +75,15 @@ class Follow(unittest.TestCase):
         self.assertIsNone(strayread.meet(Log(LOOP * 200), Log(LOOP * 100), 0, 0))       # a loop that waits says nothing
 
 
+    def test_one_log_begins_behind_the_interrupt(self):
+        frames = [HANDLER + LOOP[1:] + LOOP + [(1000 + 100 * f + k, 0xEA) for k in range(50)] + LOOP * 5 for f in range(4)]
+        a = Log(LOOP[:1] + frames[0] + frames[1] + frames[2] + frames[3])
+        b = Log(LOOP[1:] + LOOP * 2 + frames[1] + frames[2] + frames[3])
+        segs, parts = strayread.follow(a, b, {500})
+        self.assertEqual(parts, [])
+        self.assertGreater(sum(n for _i, _j, n in segs), 150)
+
+
 class Compared(unittest.TestCase):
     def test_constant_that_is_an_address(self):
         def stream(reg, back=None):

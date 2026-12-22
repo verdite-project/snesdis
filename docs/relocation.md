@@ -49,6 +49,7 @@ a little before it. Look in A, X and Y for a value that is the *same* address in
 | a jump table that is read past its known end | `tablelen` |
 | a pushed address and `rts` into the middle of something | an operand `.loword(label-1)` and a seed |
 | a base and a computed offset | `unit`, or `fixed` |
+| a header in front of code, which the loader steps over | `unit` from the header into the code |
 | a test of low address bits | `align` |
 | the processor stopped, or runs in data | go to an earlier frame; `diverge.py` does it by itself |
 

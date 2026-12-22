@@ -56,7 +56,8 @@ C1:0000-C2:0000    unsorted  unsorted/bank_C1.s
 ```
 
 - Every ROM byte belongs to one line; a line is one source file and may not cross a bank.
-- `run=BB`: the code runs in this other bank (a mirror). `trace.py --set-run` writes it for a new game.
+- `run=BB`: the code runs in this other bank (a mirror). Under HiROM the upper half of a bank whose code is also reached from bank `00` (reset, interrupts) keeps
+  `run=80` or `run=00`: a file without it may be moved to the lower half, which bank `00` does not show. The check of moved ROMs refuses that. `trace.py --set-run` writes it for a new game.
 - `fixed`: the file keeps its address (header and vectors; data addressed by bank and computed offset).
 - `image=NAME`: not ROM, but a program that runs from RAM; needs an `overlay` seed and a packing plug-in.
 - `extra <module> <file under db/>`: further database files of a module.
