@@ -47,7 +47,7 @@ class Origins(unittest.TestCase):
                 row(0x80800B, (0xB7, 0x20), a=0x8D, y=2, ea=0x8D9236))
 
     def finds(self, *rows):
-        return [f for f in self.follow(*rows)[2] if f.use != audit.BANK]
+        return sorted((f for f in self.follow(*rows)[2] if f.use != audit.BANK), key=lambda f: (f.use, f.pc, f.org))
 
     def test_pointer_from_data(self):
         f, = self.finds(*self.through_ram())
@@ -76,6 +76,64 @@ class Origins(unittest.TestCase):
                 row(0x808100, (0xA9, 0x34, 0x92), a=0x9234), row(0x808103, (0xCD, 0x78, 0x12), a=0x9234, ea=0x801278))
         f, = self.finds(*rows)
         self.assertEqual((f.use, f.org, f.tmin), (audit.SAME, CONST, 0xCD9234))
+
+    def record(self, data_known, base_known):
+        """lda f:C42000 : sec : sbc #$9234 (or its place in the table: here the same) : tax : lda $8D9234,x"""
+        self.rom[TABLE:TABLE + 2] = b"\x44\x92"
+        if data_known:
+            self.known[TABLE:TABLE + 2] = bytes([2 + 0xD]) * 2
+        if base_known:
+            self.known[CONST:CONST + 2] = bytes([2 + 0xD]) * 2
+        self.known[0x8106:0x8109] = bytes([2 + 0xD]) * 2 + b"\1"
+        return (row(0x808000, (0xAF, 0x00, 0x20, 0xC4)), row(0x808100, (0xE9, 0x34, 0x92), a=0x9244, p=1), row(0x808103, (0xAA,), a=0x10, p=1),
+                row(0x808105, (0xBF, 0x34, 0x92, 0x8D), a=0x10, x=0x10, p=1, ea=0x8D9244))
+
+    def test_distance_from_a_base(self):
+        """An index that is the difference of two addresses: right in a moved ROM when both are addresses, or it is no index."""
+        for data, base, want in ((True, True, []), (True, False, [CONST]), (False, True, [TABLE]), (False, False, [CONST, TABLE])):
+            with self.subTest(data=data, base=base):
+                self.known[TABLE:TABLE + 2] = self.known[CONST:CONST + 2] = bytes(2)
+                finds = self.finds(*self.record(data, base))
+                self.assertEqual(sorted((f.use, f.org) for f in finds), [(audit.LESS, o) for o in want])
+                self.assertTrue(all(audit.base_of(f, self.rom) for f in finds))
+
+    def test_a_number_less_a_number(self):
+        """The same with an offset that has nothing to do with the base of the table."""
+        rows = list(self.record(False, False))
+        self.known[0x8106:0x8109] = bytes([2 + 0xD]) * 2 + b"\1"
+        self.rom[CONST:CONST + 2] = b"\x00\x12"
+        rows[1] = row(0x808100, (0xE9, 0x00, 0x12), a=0x9244, p=1)
+        self.assertEqual(self.finds(*rows), [])
+
+    def to_ppu(self, reg):
+        """lda #$9234 : sta $10 : DMA of 2 bytes from 7E:0010 to a register"""
+        return (row(0x808100, (0xA9, 0x34, 0x92)), row(0x808103, (0x85, 0x10), a=0x9234, ea=0x10),
+                row(0x808105, (0xA9, 0x01, reg), a=0x9234), row(0x808108, (0x8D, 0x00, 0x43), a=reg << 8 | 1, ea=0x804300),
+                row(0x80810B, (0xA9, 0x10, 0x00), a=reg << 8), row(0x80810E, (0x8D, 0x02, 0x43), a=0x10, ea=0x804302),
+                row(0x808111, (0xA9, 0x7E, 0x02), a=0x10), row(0x808114, (0x8D, 0x04, 0x43), a=0x027E, ea=0x804304),
+                row(0x808117, (0xA9, 0x00, 0x00), a=0x027E), row(0x80811A, (0x8D, 0x06, 0x43), a=0, ea=0x804306),
+                row(0x80811D, (0xA9, 0x01), a=0, p=0x20), row(0x80811F, (0x8D, 0x0B, 0x42), a=1, p=0x20, ea=0x80420B))
+
+    def test_address_sent_to_the_video_memory(self):
+        """A constant that the database takes for an address goes to the screen by DMA: the moved ROM shows something else."""
+        self.assertEqual(self.finds(*self.to_ppu(0x18)), [])               # a number
+        self.known[CONST:CONST + 2] = bytes([2 + 0xD]) * 2
+        self.assertEqual([(f.use, f.org, f.tmin, f.pc) for f in self.finds(*self.to_ppu(0x18))],
+                         [(audit.SHOWN, CONST, 0x2118, 0x811F), (audit.SHOWN, CONST + 1, 0x2118, 0x811F)])
+        self.assertEqual(self.finds(*self.to_ppu(0x40)), [])               # the sound processor
+
+    def test_address_stored_to_a_register(self):
+        self.known[CONST:CONST + 2] = bytes([2 + 0xD]) * 2
+        rows = (row(0x808100, (0xA9, 0x34, 0x92)), row(0x808103, (0x8D, 0x18, 0x21), a=0x9234, ea=0x802118))
+        self.assertEqual([(f.use, f.org) for f in self.finds(*rows)], [(audit.SHOWN, CONST), (audit.SHOWN, CONST + 1)])
+
+    def test_address_in_an_hdma_table(self):
+        """The table is 7E:0010: one line, two bytes; then the end."""
+        self.known[CONST:CONST + 2] = bytes([2 + 0xD]) * 2
+        rows = (row(0x808100, (0xA9, 0x34, 0x92)), row(0x808103, (0x85, 0x11), a=0x9234, ea=0x11),
+                row(0x808105, (0xA9, 0x01, 0x00), a=0x9234), row(0x808108, (0x85, 0x10), a=1, p=0x20, ea=0x10), row(0x80810A, (0x64, 0x13), p=0x20, ea=0x13)) + \
+            self.to_ppu(0x0D)[2:-1] + (row(0x80811F, (0x8D, 0x0C, 0x42), a=1, p=0x20, ea=0x80420C),)
+        self.assertEqual([(f.use, f.org, f.tmin) for f in self.finds(*rows)], [(audit.SHOWN, CONST, 0x210D), (audit.SHOWN, CONST + 1, 0x210D)])
 
     def test_base_plus_offset(self):
         """index + constant: the constant is the base; a base the database knows excuses the number added to it."""
@@ -207,6 +265,21 @@ class Report(unittest.TestCase):
         self.assertEqual(audit.rows_of([4, 6]), [(4, 2, 2)])
         self.assertEqual(audit.rows_of([4, 9]), [(4, 0, 1), (9, 0, 1)])
 
+    def test_what_is_sent_to_the_ppu(self):
+        """One paragraph for a constant, with the line that pins it, and one for a run of data."""
+        rom = bytearray(0x200)
+        rom[0x100:0x103] = b"\xA2\x80\xE0"
+        known = mock.Mock(code=bytearray(0x200), start={0x100: (0, 0)}, prog=mock.Mock(insn={0x100: mock.Mock(ln=3)}))
+        known.code[0x100:0x103] = b"\1\1\1"
+        known.place = lambda o: "x"
+        finds = [audit.Find(audit.SHOWN, 0x50, o, audit.NONE, audit.NONE, 0, 0, 0x2118, 0x2118, 0x7E0123, 7, 1) for o in (0x40, 0x41, 0x42, 0x101, 0x102)]
+        with mock.patch.object(audit, "M", HIROM):
+            rows = audit.shown_rows(finds, known, rom)
+        self.assertEqual([len(r) for r in rows], [1, 2])
+        self.assertIn("C0:0040-C0:0042", rows[0][0])
+        self.assertIn("by way of 7E:0123 to $2118", rows[1][0])
+        self.assertIn("C0:0100 $E080", rows[1][1])
+
     def test_offset_is_no_pointer(self):
         rom = b"\x04\x00\x34\x92"
         f = audit.Find(1, 0, 0, 1, audit.NONE, 0, 1, 0, 0, 0x2D91, 0, 1)
@@ -258,6 +331,61 @@ class Diverge(unittest.TestCase):
         for other in ((3, "INC $20"), (3, "INC $06"), (3, "DEC $07"), (3, "INC $07,X")):
             a = self.CARRY[:2] + [other] + self.CARRY[3:]
             self.assertEqual(self.first(a, a[:2] + a[3:])[:2], (2, 2), other)
+
+
+class Picture(unittest.TestCase):
+    """The same instructions in both ROMs, and another byte on the screen."""
+    ROM = bytes.fromhex("A234928610" "E220" "A9018D0B42" "8F182100" "E610" "54007E" "C230" "8D1821" "EA")
+    #                    8000   8003   8005   8007 8009     800C       8010   8012     8015   8017     801A
+
+    def line(self, pc, text, a=0, x=0, y=0, p=0x00, ea=None):
+        return "%06X  %06X $00 $00         %-20s A:%04X X:%04X Y:%04X S:01FF D:0000 DB:80 P:nvmxdizc %02X%s" % (
+            pc, pc, text, a, x, y, p, " [$%06X]" % ea if ea is not None else "")
+
+    def memory(self, wram=b""):
+        rom = bytearray(HIROM.size)
+        rom[0x8000:0x8000 + len(self.ROM)] = self.ROM
+        m = diverge.Memory(rom, wram.ljust(0x20000, b"\0"))
+        m.io[:7] = bytes((0, 0x18, 0x10, 0, 0x7E, 2, 0))
+        return m
+
+    def play(self, lines, **kw):
+        with mock.patch.object(diverge, "M", HIROM):
+            m = self.memory(**kw)
+            for i, text in enumerate(lines):
+                m.step(i, text)
+        return m
+
+    def frames(self, word):
+        return [self.line(0x808000, "LDX #$%04X" % word), self.line(0x808003, "STX $10", x=word, ea=0x10), self.line(0x808005, "SEP #$20"),
+                self.line(0x808007, "LDA #$01", p=0x20), self.line(0x808009, "STA $420B", a=1, p=0x20, ea=0x80420B)]
+
+    def test_constant_sent_by_dma(self):
+        a, b = self.play(self.frames(0x9234)), self.play(self.frames(0xA234))
+        self.assertEqual(a.sent, [(4, 0x2118, [(0x34, 0x7E0010, 1), (0x92, 0x7E0011, 1)])])
+        places = list(range(5))
+        self.assertEqual(diverge.other_picture(a.sent, b.sent, places, places), (a.sent[0], b.sent[0], 1))
+        self.assertIsNone(diverge.other_picture(a.sent, a.sent, places, places))
+        self.assertIsNone(diverge.other_picture(a.sent, b.sent, places, places[::-1]))       # not the same instruction
+
+    def test_what_was_there_before(self):
+        m = self.play(self.frames(0)[2:], wram=b"\0" * 16 + b"\x55\x66")
+        self.assertEqual(m.sent, [(2, 0x2118, [(0x55, 0x7E0010, None), (0x66, 0x7E0011, None)])])
+
+    def test_other_ways(self):
+        """inc of the cell, a block move into it, a direct store of a word."""
+        m = self.play([self.line(0x808010, "INC $10", p=0x20, ea=0x10), self.line(0x808012, "MVN", x=0x9000, y=0x11),
+                       self.line(0x808017, "STA $2118", a=0x1234, ea=0x802118)], wram=b"\0" * 16 + b"\xFF\x66")
+        self.assertEqual((m.wram[0x10], m.by[0x10], m.wram[0x11], m.by[0x11]), (0, 0, 0, 1))
+        self.assertEqual(m.sent, [(2, 0x2118, [(0x34, None, 2), (0x12, None, 2)])])
+
+    def test_hdma_table(self):
+        """Two lines on their own, then one byte for five lines."""
+        m = self.memory(bytes((0x82, 1, 2, 5, 3, 0)))
+        m.io[0x10:0x18] = bytes((0, 0x0D, 0, 0, 0x7E, 0, 0, 0))
+        with mock.patch.object(diverge, "M", HIROM):
+            m.store(7, 0x80420C, 2, 1)
+        self.assertEqual([[t[0] for t in s[2]] for s in m.sent], [[1, 2, 3]])
 
 
 if __name__ == "__main__":

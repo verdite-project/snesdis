@@ -211,6 +211,51 @@ class Compared(Mod):
         self.mod(code=1, want=r"error: One .*: an edited pointer holds C3:0023, .* cannot tell which is meant", one=b[:1] + own + long[3:])
 
 
+class TwoCodecs(Mod):
+    """The same ranges, the last two from another codec: a pointer from one codec into the changed range of another."""
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.plugin("Bytes")
+        g, lines = cls.game, cls.game.read("db/assets/bytes.txt").splitlines()
+        g.write("db/assets/bytes.txt", "\n".join([lines[0], lines[1]]) + "\n")
+        g.write("db/assets/other.txt", "\n".join([lines[0], lines[2], lines[3]]) + "\n")
+
+    def test_a_place_behind_the_old_end(self):
+        b, two = self.old["one"], self.old["two"]
+        to = lambda n: ((self.game.names["two"] + n) & 0xFFFF).to_bytes(2, "little")
+        longer = two + b"NEW TEXT"
+        inside = b[:1] + to(len(two)) + b[3:]
+        # Two grew, and the pointer that went to GOAL holds an address that is both in its new part and the start of Three
+        self.mod(code=1, want=r"error: One .*: an edited pointer holds C3:\w+, .* place in Two, now longer, and one in Three: .*cannot tell", one=inside, two=longer)
+        # without the growth, and into the old part of the longer one, there is no doubt
+        self.mod(one=inside)
+        self.assertTrue(self.word("one", 1).startswith(self.old["three"]))
+        self.mod(one=b[:1] + to(10) + b[3:], two=longer)
+        self.assertTrue(self.word("one", 1).startswith(two[10:]))
+
+    def test_the_pointer_was_in_that_range_before(self):
+        b, two = self.old["one"], self.old["two"]
+        long = b[:17] + (int.from_bytes(b[17:19], "little") + 12).to_bytes(2, "little") + b[19:21] + bytes(12) + b[21:]
+        own = (int.from_bytes(two[4:6], "little") + 12).to_bytes(2, "little")
+        self.mod(one=long, two=two[:4] + own + two[6:])
+        self.assertTrue(self.word("two", 4).startswith(bytes((14, 15, 16, 17))))
+
+
+class Unit(Mod):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        n = cls.game.names
+        cls.game.write("db/seeds.txt", cls.game.read("db/seeds.txt") + "unit %s-%s\n" % (toyrom.at(n["one"]), toyrom.at(n["three"] + 4)))
+
+    def test_only_the_last_thing_may_change_its_size(self):
+        self.mod(three=self.old["three"] + b"MORE")
+        self.assertEqual(self.rom[self.starts["three"]:self.starts["three"] + 8], self.old["three"] + b"MORE")
+        self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
+        self.mod(code=1, want="inside the unit", two=self.old["two"] + b"MORE")
+
+
 class Outputs(Mod):
     """A build that fails leaves nothing that a comparison could take for its result."""
     def files(self):

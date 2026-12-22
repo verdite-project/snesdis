@@ -14,6 +14,8 @@ stack, block moves and DMA, and lists what the database is missing:
     no origin   addresses of the ROM made by arithmetic from which no address can be traced (for information,
                 unless --moved says that the target moved)
     compared    numbers compared with an address the database knows (the end of a table, for example)
+    shown       the other way round: addresses of the database that went to the video memory or to a register of the
+                PPU, by a store, by DMA or by HDMA. That word is a number, and a moved ROM shows something else
     cut off     only with --moved: reads whose address the database knows and that reach another byte in that
                 build, because something moved between the base and the byte, or the byte was taken for free space
 
@@ -54,8 +56,9 @@ OPERATIONS = ("", "LDA LDX LDY STA STX STY STZ ADC SBC AND ORA EOR CMP CPX CPY B
 MODES = {"imp": 0, "acc": 1, "im": 2, "ix": 2, "i8": 2, "d": 3, "dx": 4, "dy": 5, "di": 6, "dxi": 7, "diy": 8, "dil": 9, "dily": 10,
          "sr": 11, "sry": 12, "a": 13, "ax": 14, "ay": 15, "al": 16, "alx": 17, "ai": 18, "axi": 19, "ail": 20, "r": 21, "rl": 21, "bm": 22}
 USES = ("pointer in RAM", "index", "operand", "jump through it", "return to it", "DMA source", "HDMA table", "address in an HDMA table",
-        "block move source", "compared", "bank", "equal to an address in a comparison", "wrong bank", "cut off from its base")
-RETURN, COMPARE, BANK, SAME, WRONG, APART = 4, 9, 10, 11, 12, 13
+        "block move source", "compared", "bank", "equal to an address in a comparison", "wrong bank", "cut off from its base",
+        "one end of a distance", "sent to the PPU")
+RETURN, COMPARE, BANK, SAME, WRONG, APART, LESS, SHOWN = 4, 9, 10, 11, 12, 13, 14, 15
 FORMAT = "[ByteCode,11] [P,2h] [SP,4h] [D,4h] [DB,2h] [A,4h] [X,4h] [Y,4h][EffectiveAddress,10][Align,60]"
 
 Find = collections.namedtuple("Find", "use pc org hi bank by arith tmin tmax vmin first count")
@@ -140,7 +143,7 @@ def read_result(path):
                 v[0], v[6], v[10], v[11] = int(t[1]), int(t[7]), int(t[11]), int(t[12])
                 by = M.rom_off(v[5])                # an address as it ran, like pc
                 v[5] = by if by is not None else v[5] | RAM
-                if v[0] in (COMPARE, SAME):
+                if v[0] in (COMPARE, SAME, LESS):
                     v[7], v[8] = (M.canon(t & 0xFFFFFF) if t & RAM else t for t in v[7:9])
                 finds.append(on_rom(Find(*v)))
     return head, ran, finds, held
@@ -338,6 +341,31 @@ def proposal(g):
     return ["ptrfield %s %s%s" % (fa(M.canon(o)), kind, " stride=%d count=%d" % (st, n) if n > 1 else "") for o, st, n in rows_of(g["words"])]
 
 
+def shown_rows(finds, known, rom):
+    """The findings "sent to the PPU" -> a list of paragraphs, one for a constant in code or a run of data bytes."""
+    places = collections.OrderedDict()
+    for f in sorted(finds, key=lambda f: f.org):
+        o = f.org
+        if known.code[o]:
+            while o > 0 and o not in known.start and f.org - o < 4:
+                o -= 1
+        elif places:
+            last = next(reversed(places))
+            if not known.code[last] and f.org - places[last][-1].org <= 1:
+                o = last
+        places.setdefault(o, []).append(f)
+    out = []
+    for o, fs in places.items():
+        r = ["  %s%s  %s  %d byte(s)%s to $%04X by %s, first in frame ~%d" % (
+            fa(M.canon(o)), "" if known.code[o] or fs[-1].org == o else "-" + fa(M.canon(fs[-1].org)), known.place(o), len({f.org for f in fs}),
+            "" if fs[0].vmin == NONE else " by way of %s" % fa(fs[0].vmin), fs[0].tmin, ", ".join(sorted({at(f.pc) for f in fs})[:4]), min(f.first for f in fs))]
+        ins = known.prog.insn.get(o) if known.code[o] else None
+        if ins is not None and ins.ln == 3:
+            r.append("      in operands.txt: %s $%04X" % (fa(M.canon(o)), rom[o + 1] | rom[o + 2] << 8))
+        out.append(r)
+    return out
+
+
 def moved_by(folder):
     """-> a function: did this address of the original move in that build?"""
     from snesdis.emu.wramptr import ShiftMap
@@ -397,7 +425,8 @@ def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False
     finds = [f for f in finds if f.pc not in ok and f.org not in ok and f.by not in ok]
     wrong = [f for f in finds if f.use == WRONG]
     apart = [f for f in finds if f.use == APART]
-    finds = [f for f in finds if f.use not in (WRONG, APART)]
+    shown = [f for f in finds if f.use == SHOWN]
+    finds = [f for f in finds if f.use not in (WRONG, APART, SHOWN)]
     lost = [f for f in finds if f.use not in (BANK, COMPARE) and (f.org == NONE or not base_of(f, rom))]
     finds = [f for f in finds if f.use in (BANK, COMPARE) or f.org != NONE and base_of(f, rom)]
     data = [f for f in finds if f.org != NONE and f.use not in (BANK, COMPARE) and not is_operand(f)]
@@ -451,6 +480,9 @@ def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False
             at(g["by"]), known.place(g["by"]), g["bank"], ", ".join(at(u) for u in list(g["users"])[:4]))])
     section("addresses the database has in another bank", text,
             "a pointer table that is too long (`python tools/show.py` on it), or a wrong bank= or DB=; the line in db/ has to change")
+    section("addresses in the database that are sent to the PPU", shown_rows(shown, known, rom),
+            "numbers, by their use: a moved ROM shows something else. A pointer table that is too long, or a constant taken for an address;\n   "
+            "a transfer that also sends work RAM nobody looks at is harmless (db/audit_ok.txt)")
     text, sites = [], collections.OrderedDict()
     for f in sorted(apart, key=lambda f: f.first):
         sites.setdefault(f.pc, []).append(f)

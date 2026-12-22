@@ -111,7 +111,7 @@ class CodeRange:
 
 
 class Table:
-    __slots__ = ("start", "end", "site", "call", "module", "bank", "m", "x", "entries", "minus1")
+    __slots__ = ("start", "end", "site", "call", "module", "bank", "m", "x", "entries", "minus1", "size", "func")
 
 
 class ImmPtr:
@@ -210,7 +210,7 @@ class DB:
         self.wramstack_seeds = []   # (first RAM address, last RAM address, (banks), file, line): stack memory
         self.hooks = []             # (RAM cell, m, x, minus1): 24-bit cells that hold the address of code
         self.immargs = []           # (routine, register, slot, m, x, bank register): routines that store a register into a code slot
-        self.codetables = []        # (start, end, bank, m, x, minus1, site, file, line): tables of code addresses by hand
+        self.codetables = []        # (start, end, bank, m, x, minus1, site, file, line, bytes of an entry, targets are routines?): tables of code addresses by hand
         self.ijumps = []            # (site, slot or None, [targets], file, line): indirect jump targets
         self.entries = []           # (addr, {"D": v, "DB": v}, file, line): asserted entry states
         self.copfields = []         # pointer fields among those parameters
@@ -598,12 +598,13 @@ class DB:
                     a = parse_num(t[1]) if t[1].startswith("$") else parse_addr(t[1])
                 except ValueError:
                     a = None
-                wid = [parse_mx(tok) for tok in t[2:] if tok != "minus1"]
+                # ptr16: only the low word is there (`jmp (cell)`); the next cell is something else
+                wid = [parse_mx(tok) for tok in t[2:] if tok not in ("minus1", "ptr16")]
                 if a is None or None in wid:
-                    self.problem("error", path, n, "want: hook <cell> [m8|m16] [x8|x16] [minus1]")
+                    self.problem("error", path, n, "want: hook <cell> [ptr16] [m8|m16] [x8|x16] [minus1]")
                     continue
                 wid = dict(wid)
-                self.hooks.append((a, wid.get("m", 0), wid.get("x", 0), int("minus1" in t[2:])))
+                self.hooks.append((a, wid.get("m", 0), wid.get("x", 0), int("minus1" in t[2:]), "ptr16" not in t[2:]))
             elif cmd == "ptrarg" and len(t) >= 4:
                 # ptrarg <routine> X|Y|A bank=A.lo|A.hi|BB: at a call of <routine> the register holds a
                 # data address whose bank is the low/high byte of A (or BB, or DB: the data bank at the call). `$cell` instead of a
@@ -612,9 +613,9 @@ class DB:
                 reg = t[2].upper()
                 pos, kv = _kv(t[3:])
                 bank = kv.get("bank", "")
-                if a is None or not (reg in ("A", "X", "Y") or re.match(r"^\$[0-9A-F]{4}$", reg)) or pos or not (bank in ("A.lo", "A.hi", "DB") or
+                if a is None or not (reg in ("A", "X", "Y") or re.match(r"^\$([0-9A-F]{2}){1,2}$", reg)) or pos or not (bank in ("A.lo", "A.hi", "DB") or
                                                                           re.match(r"^[0-9A-Fa-f]{2}$", bank) or
-                                                                          re.match(r"^\$[0-9A-Fa-f]{4}$", bank)):
+                                                                          re.match(r"^\$([0-9A-Fa-f]{2}){1,2}$", bank)):
                     self.problem("error", path, n, "want: ptrarg <routine> X|Y|A|$cell bank=A.lo|A.hi|DB|BB|$addr")
                     continue
                 self.ptrargs.append((a, reg, bank, path, n))
@@ -625,10 +626,12 @@ class DB:
                 # minus1: a return address, the byte before the code (pushed for an RTS or RTL)
                 pos, kv = _kv(t[2:])
                 bank = kv.get("bank", "")
-                if a is None or pos not in ([], ["minus1"]) or not re.match(r"^[0-9A-Fa-f]{2}$", bank):
-                    self.problem("error", path, n, "want: ptrimm <site> bank=BB [minus1]")
+                # bank=@<address>: the bank is the immediate of the instruction there
+                at = self._addr(bank[1:], path, n) if bank.startswith("@") else None
+                if a is None or pos not in ([], ["minus1"]) or at is None and not re.match(r"^[0-9A-Fa-f]{2}$", bank):
+                    self.problem("error", path, n, "want: ptrimm <site> bank=BB|@<address> [minus1]")
                     continue
-                self.ptrimms.append((a, int(bank, 16), bool(pos), path, n))
+                self.ptrimms.append((a, int(bank, 16) if at is None else ("at", at), bool(pos), path, n))
             elif cmd == "wramptr" and len(t) >= 3:
                 # wramptr <RAM addr> ptr16|ptr24|ptrlo bank=BB [stride=N count=K]: a WRAM cell that holds a ROM
                 # address in bank BB (ptrlo: only its low byte is left, the high byte was overwritten) (for the
@@ -690,7 +693,8 @@ class DB:
             elif cmd == "codetable" and len(t) >= 2:
                 # codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]: every word is the address of code in the bank
                 # (default: the table's own), or with minus1 the address before it, as RTS takes it.
-                # site: the RTS, RTL or JMP that goes to the entries
+                # site: the RTS, RTL or JMP that goes to the entries. ptr24: three bytes each, with the bank. stride: from
+                # one entry to the next, where other bytes lie between them. entry: a place inside a routine, not one of its own
                 plus = len(t) > 2 and t[2].startswith("+")
                 rg = self._range(t[1], path, n, t[2] if plus else None)
                 pos, kv = _kv(t[3 if plus else 2:])
@@ -698,13 +702,21 @@ class DB:
                 bank = kv.get("bank")
                 if rg is None:
                     continue
-                if (rg[1] - rg[0]) % 2 or len(mx) != 2 or [w for w in pos if parse_mx(w) is None and w != "minus1"] or \
-                        set(kv) - {"bank", "site"} or (bank and not re.match(r"^[0-9A-Fa-f]{2}$", bank)):
-                    self.problem("error", path, n, "want: codetable <range> m8|m16 x8|x16 [bank=BB] [minus1] [site=<jump>]")
+                size = 3 if "ptr24" in pos else 2
+                try:
+                    step = parse_num(kv["stride"]) if "stride" in kv else size
+                except ValueError:
+                    step = 0
+                if step < size or (rg[1] - rg[0]) % step not in (0, size) or len(mx) != 2 or \
+                        [w for w in pos if parse_mx(w) is None and w not in ("minus1", "ptr24", "entry")] or \
+                        set(kv) - {"bank", "site", "stride"} or (bank and (size == 3 or not re.match(r"^[0-9A-Fa-f]{2}$", bank))):
+                    self.problem("error", path, n, "want: codetable <range> m8|m16 x8|x16 [bank=BB|ptr24] [stride=N] [minus1] [entry] [site=<jump>]; "
+                                 "the range is a whole number of entries")
                     continue
                 site = self._addr(kv["site"], path, n) if "site" in kv else None
-                self.codetables.append((rg[0], rg[1], int(bank, 16) if bank else rg[0] >> 16, mx["m"], mx["x"],
-                                        int("minus1" in pos), site, path, n))
+                for s, e in [rg] if step == size else [(s, s + size) for s in range(rg[0], rg[1], step)]:
+                    self.codetables.append((s, e, int(bank, 16) if bank else rg[0] >> 16, mx["m"], mx["x"], int("minus1" in pos), site, path, n,
+                                            size, "entry" not in pos))
             elif cmd == "ijump" and len(t) >= 3:
                 # ijump <site> slot=<operand> | <target> ...: targets of the JMP (abs) at <site>
                 a = self._addr(t[1], path, n)
@@ -769,6 +781,8 @@ class DB:
                 tb.module = mod
                 tb.call = "call" in pos
                 tb.minus1 = int("minus1" in pos)
+                tb.size = 3 if "ptr24" in pos else 2
+                tb.func = "entry" not in pos        # its targets are routines
                 try:
                     tb.site = parse_addr(kv["site"]) if "site" in kv else None
                     tb.bank = int(kv["bank"], 16) if "bank" in kv else (tb.start >> 16)

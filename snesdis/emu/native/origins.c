@@ -43,12 +43,15 @@ enum { M_IMP, M_ACC, M_IMM, M_D, M_DX, M_DY, M_DI, M_DXI, M_DIY, M_DIL, M_DILY, 
 
 /* what is known about a byte: k = where it comes from */
 enum { K_NO, K_RAW, K_KNOWN, K_CODE };      /* nothing; ROM byte the database calls a number; ... an address; made by the CPU (return address) */
-typedef struct { u32 org, by; u8 k, arith, bank; } Cell;   /* org: file offset; by: the instruction that read it; bank: see CONFIG */
+typedef struct { u32 org, by, sub; u16 subv; u8 k, arith, bank, subk; } Cell;
+    /* org: file offset; by: the instruction that read it; bank: see CONFIG; sub: the place of a word of $100 or more that was
+       subtracted from it, with its value and k (subk 0: none): the rest may be a distance and no address any more */
 
 typedef struct { u32 pc; u8 b[4]; int n; u8 p, db; u16 s, d, a, x, y; int has_ea; u32 ea; } Row;
 
 /* use of an address; the order is that of audit.USES */
-enum { U_POINTER, U_INDEX, U_OPERAND, U_JUMP, U_RETURN, U_DMA, U_HDMA, U_HDMA_IND, U_MOVE, U_COMPARE, U_BANK, U_SAME, U_WRONG, U_APART };
+enum { U_POINTER, U_INDEX, U_OPERAND, U_JUMP, U_RETURN, U_DMA, U_HDMA, U_HDMA_IND, U_MOVE, U_COMPARE, U_BANK, U_SAME, U_WRONG, U_APART,
+       U_LESS, U_SHOWN };
 typedef struct { u32 use, pc, org, hi, bank, by, arith, tmin, tmax, vmin, first; u64 count; int used; } Find;
 
 static u32 size, shift, page[2048];
@@ -61,6 +64,7 @@ static u64 rows, loads, mismatch, nframes;
 static struct { u32 size, *to; u8 *rom; } builds[8]; static u32 nbuilds;
 static Find *finds; static u32 nfind; enum { HASH = 1 << 21 };
 static const Cell none;
+static int strong(Cell c) { return c.k == K_KNOWN || c.k == K_CODE; }
 
 static u32 rom_off(u32 a) { u32 p = page[(a >> 13) & 0x7FF]; return p == NONE ? NONE : p + (a & 0x1FFF); }
 static u32 ram_off(u32 a) {
@@ -130,6 +134,12 @@ static void found(int use, u32 pc, Cell lo, Cell hi, Cell bank, u32 target, u32 
     f->tmin = f->tmax = target; f->vmin = value; f->count = 1; f->first = (u32)nframes;
 }
 
+/* A byte goes to the video memory or a register of the PPU. An address of the ROM has no business there: the database takes
+   a number for an address, and a moved ROM shows something else. (A distance between two addresses is a number.) */
+static void shown(u32 pc, Cell c, u32 reg, u32 from) {            /* from: where DMA took it, NONE for a store */
+    if (c.k == K_KNOWN && !c.subk) found(U_SHOWN, pc, c, none, none, reg, from);
+}
+
 /* An address of the ROM was made of these parts (at most three). Right when one part is an address the
    database knows; otherwise the largest part with an origin is the one to name. */
 typedef struct { int use; Cell lo, hi; u32 value; } Part;
@@ -161,10 +171,29 @@ static void same_byte(u32 pc, Part *p, int n, int main_, u32 o, u32 target) {
         }
     }
 }
+/* `sbc #base / tax / lda table,x`: a distance is added to an address the database knows. Both ends of the distance have
+   to be addresses; name the one that is a number. */
+static int distance(u32 pc, const Part *p, int n) {
+    int i, j, any = 0;
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) {
+        Cell c = p[j].lo, s = none, h; u32 t;
+        if (i == j || p[i].lo.k != K_KNOWN || p[i].lo.bank < 2 || !c.subk || c.k == K_CODE) continue;
+        if (!strong(c) && c.subk == K_RAW && c.subv != (u16)p[i].value) continue;      /* two numbers: only when one is that address */
+        t = (u32)(p[i].lo.bank - 2) << shift;
+        s.org = c.sub; s.k = c.subk; s.by = pc; h = s; h.org++;
+        if (c.subk == K_RAW) any = 1, found(U_LESS, pc, s, h, none, 0x1000000 | t | (c.subv & ((1u << shift) - 1)), c.subv);
+        if (c.k == K_RAW && p[j].hi.k == K_RAW) {
+            u16 v = rom[c.org] | rom[p[j].hi.org] << 8;
+            if (v >= c.subv) any = 1, found(U_LESS, pc, c, p[j].hi, none, 0x1000000 | t | (v & ((1u << shift) - 1)), v);
+        }
+    }
+    return any;
+}
 static void address(u32 pc, Part *p, int n, Cell bank, u32 target) {
     int i, best = -1, wrong = -1;
     u32 o = rom_off(target);
     if (o == NONE || o >= size) return;
+    if (distance(pc, p, n)) return;
     if (bank.k == K_RAW) found(U_BANK, pc, bank, none, bank, target, target >> 16);
     for (i = 0; i < n; i++) {
         if (p[i].lo.k == K_KNOWN && p[i].lo.bank >= 2 && p[i].lo.bank - 2u != o >> shift &&
@@ -214,9 +243,29 @@ static void dma(const Row *r, u8 mask, int hdma) {
                     p.use = U_HDMA_IND; p.lo = get(src + i + 1, r->pc); p.hi = get(src + i + 2, r->pc); p.value = q;
                     address(r->pc, &p, 1, c[7], (u32)v[7] << 16 | q);
                 }
+            if (v[1] < 0x40 && !(v[0] & 0x80)) {                     /* what the table sends, line by line */
+                static const u8 unit[8] = {1, 2, 2, 4, 4, 4, 2, 4};
+                u32 q = src & 0xFFFF, k, b = src & 0xFF0000, len;
+                for (i = 0; i < 240 && (k = peek(b | q)) != 0; i += k & 0x7F ? k & 0x7F : 128) {
+                    u32 from = b | ((q + 1) & 0xFFFF);
+                    len = (k > 0x80 ? k & 0x7F : 1) * unit[v[0] & 7];
+                    if (v[0] & 0x40) from = (u32)v[7] << 16 | peek(from) | peek(b | ((q + 2) & 0xFFFF)) << 8;
+                    for (k = 0; k < len; k++) {
+                        u32 a = (from & 0xFF0000) | ((from + k) & 0xFFFF);
+                        shown(r->pc, get(a, r->pc), 0x2100 | v[1], a);
+                    }
+                    k = peek(b | q);
+                    q = (q + (v[0] & 0x40 ? 3 : 1 + len)) & 0xFFFF;
+                }
+            }
             continue;
         }
         if (!n) n = 0x10000;
+        if (!(v[0] & 0x80) && v[1] < 0x40)
+            for (i = 0; i < n; i++) {
+                u32 a = (src & 0xFF0000) | ((src + i * step) & 0xFFFF);
+                shown(r->pc, get(a, r->pc), 0x2100 | v[1], a);
+            }
         if (v[1] == 0x80 && !(v[0] & 0x80))
             for (i = 0; i < n; i++) {
                 u32 a = (src & 0xFF0000) | ((src + i * step) & 0xFFFF);
@@ -234,23 +283,27 @@ static void store(const Row *r, u32 ea, const Cell *c, u16 v, int w) {
     for (i = 0; i < w; i++) put(ea + i, c ? c[i] : none, v >> 8 * i);
     if (!(ea & 0x400000))
         for (i = 0; i < w; i++) {
+            if (((ea + i) & 0xFFC0) == 0x2100 && c) shown(r->pc, c[i], 0x2100 | ((ea + i) & 0x3F), NONE);
             if (((ea + i) & 0xFFFF) == 0x420B) dma(r, v >> 8 * i, 0);
             if (((ea + i) & 0xFFFF) == 0x420C) dma(r, v >> 8 * i, 1);
         }
 }
 
-static int strong(Cell c) { return c.k == K_KNOWN || c.k == K_CODE; }
-
 /* the origin of A op M */
 static void combine(int op, Cell *a, const Cell *m, u16 av, u16 mv, int w, int imm) {
     int i;
     if (op == O_ADC || op == O_SBC) {
+        Cell less = none;
+        if (op == O_SBC && w == 2 && mv >= 0x100 && m[0].k && m[0].k != K_CODE && m[1].k == m[0].k && m[1].org == m[0].org + 1) {
+            less.sub = m[0].org; less.subv = mv; less.subk = m[0].k;
+        }
         int pick;                                                    /* 0: A, 1: M, 2: neither */
         if (strong(a[0])) pick = op == O_SBC && strong(m[0]) ? 2 : 0;     /* address - address = distance */
-        else if (strong(m[0])) pick = op == O_SBC ? 2 : 1;
+        else if (strong(m[0])) pick = op == O_SBC ? a[0].k && less.subk ? 0 : 2 : 1;
         else if (a[0].k && m[0].k) pick = mv > av && op == O_ADC;
         else pick = a[0].k ? 0 : m[0].k && op == O_ADC ? 1 : 2;
         for (i = 0; i < w; i++) { a[i] = pick == 0 ? a[i] : pick == 1 ? m[i] : none; a[i].arith = 1; }
+        if (pick == 0 && less.subk) for (i = 0; i < w; i++) { a[i].sub = less.sub; a[i].subv = less.subv; a[i].subk = less.subk; }
         return;
     }
     for (i = 0; i < w; i++) {

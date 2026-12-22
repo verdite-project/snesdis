@@ -262,7 +262,7 @@ class RegContexts:
                 slot_targets[p.immptr_slot[site]].add(tgt)
             j = site + p.insn[site].ln
             while j in p.insn and OPS[p.insn[j].op][0] in ("STA", "STX", "STY") and \
-                    OPS[p.insn[j].op][1] in ("a", "ax", "ay"):
+                    OPS[p.insn[j].op][1] in ("a", "ax", "ay", "al", "alx"):
                 slot_targets[p.insn[j].val].add(tgt)
                 j += p.insn[j].ln
         self.ijump_sites = {}
@@ -295,7 +295,7 @@ class RegContexts:
             if o is not None and o < p.n and p.kind[o] == 1:
                 roots.add(o)
                 (strong if tier <= 1 else self.heuristic).add(o)
-        for t in p.table_targets:                  # handler immediates, pointer tables typed to=code
+        for t in p.table_targets | p.table_places:      # handler immediates, pointer tables typed to=code
             if p.kind[t] == 1:
                 roots.add(t)
         roots -= jt

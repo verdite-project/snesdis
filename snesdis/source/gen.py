@@ -1533,7 +1533,7 @@ class Generator:
                 self._emit_raw(reg, o, ms, out, state)
             self._item_start(ms, out)
             if what == "table":
-                self._emit_table(ms, me, obj.entries, 2, out, state, jump=True, minus1=obj.minus1)
+                self._emit_table(ms, me, obj.entries, obj.size, out, state, jump=True, minus1=obj.minus1)
             elif what == "asset":
                 self._emit_asset(ms, me, obj, out, state)
             else:
@@ -1571,9 +1571,9 @@ class Generator:
                     if size == 2 and (V - minus1) & 0xFFFF == v:
                         text = "    .addr .loword(%s%s)" % (E, "-1" if minus1 else "")
                     elif size == 3:
-                        f = long_form(E, V, v)
+                        f = long_form(E, V, v + minus1)
                         if f is not None:
-                            text = "    .faraddr %s" % f
+                            text = "    .faraddr %s%s" % ("(%s)" % f if minus1 and " " in f else f, "-1" if minus1 else "")
             if text is not None:
                 self.sym_data.add(o)
             elif jump and size == 2 and v == 0:

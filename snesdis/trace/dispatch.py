@@ -227,9 +227,9 @@ class Finder:
 
     def cell_known(self, cell):
         """How the database settles an address kept in this RAM cell, or None."""
-        for (c, _m, _x, _less) in self.db.hooks:
+        for (c, *rest) in self.db.hooks:
             if c & 0xFFFF == cell & 0xFFFF:
-                n = len(tracemod.hook_scan(self.t, self.img, SimpleNamespace(hooks=[(c, _m, _x, _less)])))
+                n = len(tracemod.hook_scan(self.t, self.img, SimpleNamespace(hooks=[(c, *rest)])))
                 return "hook $%04X, %d constant(s)" % (cell, n)
         if cell in self.ijump_slots:
             return "ijump slot=$%04X" % cell
@@ -268,7 +268,8 @@ class Finder:
                 lines.append("immslot %s-%s $%04X %s      # guess: %s; narrow the range to the code that means this field" % (
                     fa(bank | (0 if M.whole_bank(bank >> 16) else 0x8000)), end, cell, w, what))
             else:
-                lines.append("hook $%04X %s      # guess: %s" % (cell, w, what))
+                near = " ptr16" if self.img[site] in (0x6C, 0x60) else ""      # `jmp (cell)`, RTS: no bank is read from the cell
+                lines.append("hook $%04X %s%s      # guess: %s" % (cell, w, near, what))
         for src, o in list(tables.values())[:6]:
             lines += self.table_line(site, src, self.run_addr(site) >> 16, less, m, x)
         for c in sorted(cells)[:4] if depth < 2 else ():

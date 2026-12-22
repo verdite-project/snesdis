@@ -103,9 +103,9 @@ def run_trace(img, database, verbose=False, immslots=True):
     later = sorted((s for s in database.seeds if s[3] > 1),
                    key=lambda s: (1, s[8], 0) if s[8] else (0, s[3], s[0]))
     tables = [(s, e, bank, m, x, less, site, [
-        None if w in (0, 0xFFFF) else bank << 16 | (w + less) & 0xFFFF for w in (
-            img[o] | img[o + 1] << 8 for o in range(to_off(s), to_off(s) + (e - s), 2))])
-        for (s, e, bank, m, x, less, site, _f, _l) in database.codetables if to_off(s) is not None]
+        None if w & 0xFFFF in (0, 0xFFFF) else (w & 0xFF0000 if size == 3 else bank << 16) | (w + less) & 0xFFFF for w in (
+            int.from_bytes(img[o:o + size], "little") for o in range(to_off(s), to_off(s) + (e - s), size))], size, func)
+        for (s, e, bank, m, x, less, site, _f, _l, size, func) in database.codetables if to_off(s) is not None]
     prev_summary = None
     bases = set()
     go_on = set()
@@ -121,12 +121,12 @@ def run_trace(img, database, verbose=False, immslots=True):
         t.go_on = go_on
         for (a, m, x, tier, func, *_rest) in tier1:
             t.seed(a, m, x, as_func=func)
-        for (s, e, _bank, m, x, _less, _site, targets) in tables:
+        for (s, e, _bank, m, x, _less, _site, targets, _size, func) in tables:
             t.table_bases.add(to_off(s))
             t.tabledata.update(range(to_off(s), to_off(s) + (e - s)))
             for a in targets:
                 if a is not None:
-                    t.seed(a, m, x)
+                    t.seed(a, m, x, as_func=func)
         t.run()
         t.codetables = tables
         prev_summary = {k: set(v) for k, v in t.summary.items() if v}
@@ -187,7 +187,7 @@ def immslot_scan(t, img, database):
             while t.kind[j] == 1 and img[j] in STORE_OPS:
                 ln = c816.OPLEN[img[j]][0]
                 operand = int.from_bytes(img[j + 1:j + ln], "little")
-                if operand == slot and STORE_OPS[img[j]] == "a":
+                if operand == slot and STORE_OPS[img[j]] in ("a", "l"):
                     hit = True
                 j += ln
             if hit:
@@ -271,12 +271,13 @@ def hook_scan(t, img, database):
     if not database.hooks:
         return out
     want, minus1 = {}, {}
-    for (cell, m, x, less) in database.hooks:
+    for (cell, m, x, less, far) in database.hooks:
         c = cell & 0xFFFF if (cell >> 16) & 0x7F < 0x40 or cell < 0x7E2000 else cell
         minus1[cell] = less
         want[c] = (cell, 0, m, x)
-        want[c + 2] = (cell, 2, m, x)
-        want[c + 1] = (cell, 1, m, x)          # a 16-bit store of the middle and the bank byte
+        if far:
+            want.setdefault(c + 2, (cell, 2, m, x))
+            want.setdefault(c + 1, (cell, 1, m, x))    # a 16-bit store of the middle and the bank byte
 
     def flush(cells):
         for cell, c in cells.items():
@@ -451,16 +452,16 @@ def render(t, img, database):
             fa(cs), fa(cs + 2 * len(ents)), fa(canon(site)), tab >> 16, 8 if sm else 16, 8 if sx else 16,
             " call" if is_call else "")))
     rets = set(e[0] for e in t.diag["push_ret_trick"])
-    for (s, e, bank, m, x, less, site, _targets) in getattr(t, "codetables", ()):
+    for (s, e, bank, m, x, less, site, _targets, size, func) in getattr(t, "codetables", ()):
         cs = canon(to_off(s))
         reg = database.region_at(cs)
         if reg is None:
             warns.append("code table at %s is outside every range of db/modules.txt" % fa(cs))
             continue
         call = site is not None and to_off(site) in set(map(to_off, rets))
-        lines.setdefault(reg.module, []).append((cs, "jumptable %s-%s%s bank=%02X m%d x%d%s%s" % (
-            fa(cs), fa(cs + (e - s)), "" if site is None else " site=" + fa(canon(to_off(site))), bank,
-            8 if m else 16, 8 if x else 16, " minus1" if less else "", " call" if call else "")))
+        lines.setdefault(reg.module, []).append((cs, "jumptable %s-%s%s%s m%d x%d%s%s%s" % (
+            fa(cs), fa(cs + (e - s)), "" if site is None else " site=" + fa(canon(to_off(site))), " ptr24" if size == 3 else " bank=%02X" % bank,
+            8 if m else 16, 8 if x else 16, " minus1" if less else "", " call" if call else "", "" if func else " entry")))
     for (site, target, slot) in getattr(t, "immptrs", ()):
         cs = canon(site)
         reg = database.region_at(cs)

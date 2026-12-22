@@ -20,6 +20,11 @@ data when the data moved ("pointer carry"). Only INC or DEC of the cell right ab
 counts; the cells are printed, so that you can see that they are a pointer into moved data. These steps take
 time: when nothing but them and what follows from them is left, the difference is timing. `--strict` passes over
 nothing. How to tell a fault from timing: docs/relocation.md.
+
+A wrong value need not change the path: it can go to the screen. When both ROMs run the same instructions up to frame
+N, the bytes they send to the PPU in the frames of the log are compared: by a store, by DMA and by HDMA. The first
+transfer that is not the same is printed with the instruction that put the byte into work RAM. A number that the
+database takes for an address looks like this (`audit.py` calls it "sent to the PPU").
 """
 import argparse
 import bisect
@@ -32,7 +37,7 @@ import sys
 from snesdis.cli import command
 from snesdis.emu.env import M, ROOT, claim
 
-FORMAT = "[PC,6h] [ByteCode,11h] [Disassembly][Align,48] A:[A,4h] X:[X,4h] Y:[Y,4h] S:[SP,4h] D:[D,4h] DB:[DB,2h] P:[P,8]"
+FORMAT = "[PC,6h] [ByteCode,11h] [Disassembly][Align,48] A:[A,4h] X:[X,4h] Y:[Y,4h] S:[SP,4h] D:[D,4h] DB:[DB,2h] P:[P,8] [P,2h] [EffectiveAddress]"
 
 
 def record(rom, inputs, start, frames, out):
@@ -50,6 +55,8 @@ def record(rom, inputs, start, frames, out):
         m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
     if start:
         m.run(on_frame, start)
+    with open(out + ".wram", "wb") as f:
+        f.write(m.wram())
     m.trace_options(FORMAT)
     m.trace_start(out)
     m.run(on_frame, frames)
@@ -225,6 +232,149 @@ def behind(s, i, back_at, lines):
     return None
 
 
+class Memory:
+    """Work RAM and the DMA registers beside a log: what was sent to the PPU, and which line of the log stored it.
+    sent: [(index of the line, register $21xx, [(byte, address it was read from, line that stored it there or None)])]"""
+    UNIT = (1, 2, 2, 4, 4, 4, 2, 4)                     # bytes of a line of HDMA
+
+    def __init__(self, rom, wram):
+        self.rom, self.wram = rom, bytearray(wram)
+        self.by, self.io, self.port, self.sent = {}, bytearray(0x80), 0, []
+
+    def ram(self, a):
+        if a >> 17 == 0x3F:
+            return a & 0x1FFFF
+        return a & 0x1FFF if not a & 0x400000 and a & 0xFFFF < 0x2000 else None
+
+    def peek(self, a):
+        o = self.ram(a)
+        if o is not None:
+            return self.wram[o]
+        o = M.rom_off(a)
+        return self.rom[o] if o is not None and o < len(self.rom) else 0
+
+    def read(self, a):
+        return self.peek(a), a, self.by.get(self.ram(a))
+
+    def put(self, i, a, v):
+        o = self.ram(a)
+        if o is not None:
+            self.wram[o] = v
+            self.by[o] = i
+        elif not a & 0x400000:
+            r = a & 0xFFFF
+            if r & 0xFF80 == 0x4300:
+                self.io[r & 0x7F] = v
+            elif r == 0x2180:
+                self.put(i, 0x7E0000 | self.port, v)
+                self.port = self.port + 1 & 0x1FFFF
+            elif 0x2181 <= r <= 0x2183:
+                k = 8 * (r - 0x2181)
+                self.port = (self.port & ~(0xFF << k) | v << k) & 0x1FFFF
+
+    def store(self, i, a, v, n):
+        ppu = not a & 0x400000 and a & 0xFFC0 == 0x2100
+        if ppu:
+            self.sent.append((i, a & 0xFFFF, [(v >> 8 * k & 0xFF, None, i) for k in range(n)]))
+        for k in range(n):
+            self.put(i, a + k & 0xFFFFFF, v >> 8 * k & 0xFF)
+        if not a & 0x400000:
+            for k in range(n):
+                if (a + k) & 0xFFFF in (0x420B, 0x420C):
+                    self.dma(i, v >> 8 * k & 0xFF, (a + k) & 1 == 0)
+
+    def dma(self, i, mask, hdma):
+        for r in range(0, 0x80, 16):
+            if not mask >> (r >> 4) & 1:
+                continue
+            c, to, lo, hi, bank, n0, n1, ind = self.io[r:r + 8]
+            src, bank, n = lo | hi << 8, bank << 16, n0 | n1 << 8 or 0x10000
+            if hdma:
+                if to < 0x40 and not c & 0x80:
+                    self.sent.append((i, 0x2100 | to, list(self.table(bank, src, c, ind << 16))))
+                continue
+            step = 0 if c & 8 else -1 if c & 16 else 1
+            if c & 0x80:                                # video memory into RAM: not followed
+                continue
+            if to < 0x40:
+                self.sent.append((i, 0x2100 | to, [self.read(bank | src + k * step & 0xFFFF) for k in range(n)]))
+            elif to == 0x80:
+                for k in range(n):
+                    self.put(i, 0x2180, self.peek(bank | src + k * step & 0xFFFF))
+            src = src + n * step & 0xFFFF
+            self.io[r + 2], self.io[r + 3], self.io[r + 5], self.io[r + 6] = src & 0xFF, src >> 8, 0, 0
+
+    def table(self, bank, q, c, ind):
+        line = 0
+        while line < 240:
+            k = self.peek(bank | q)
+            if not k:
+                return
+            n = (k & 0x7F if k > 0x80 else 1) * self.UNIT[c & 7]
+            at, q = q + 1, q + 1 + (2 if c & 0x40 else n)
+            if c & 0x40:
+                at = self.peek(bank | at & 0xFFFF) | self.peek(bank | at + 1 & 0xFFFF) << 8
+            for b in range(n):
+                yield self.read((ind if c & 0x40 else bank) | at + b & 0xFFFF)
+            q &= 0xFFFF
+            line += k & 0x7F or 128
+
+    def step(self, i, line):
+        from snesdis.c816 import OPS
+        pc = int(line[:6], 16)
+        mn, mode = OPS[self.peek(pc)]
+        if mn not in STORING:
+            return
+        k = line.rindex(" A:")
+        reg = {n: int(line[line.index(n + ":", k) + len(n) + 1:].split()[0], 16) for n in ("A", "X", "Y", "S", "D", "DB")}
+        end = line[line.index(" P:", k):].split()
+        p = int(end[1], 16)
+        ea = re.search(r"\[\$([0-9A-F]+)\]", " ".join(end[2:]))
+        n = 2 - (p >> (4 if mn[-1] in "XY" else 5) & 1)
+        if mn in ("PHA", "PHX", "PHY", "PEA", "PEI", "PHD"):
+            v = reg[mn[-1]] if mn in ("PHA", "PHX", "PHY", "PHD") else self.word(pc, 1)
+            if mn == "PEI":
+                v = self.word(0, reg["D"] + (v & 0xFF))
+            n = n if mn in ("PHA", "PHX", "PHY") else 2
+            self.store(i, reg["S"] + 1 - n & 0xFFFF, v, n)
+        elif mn in ("MVN", "MVP"):
+            self.put(i, self.peek(pc + 1) << 16 | reg["Y"], self.peek(self.peek(pc + 2) << 16 | reg["X"]))
+        elif mode == "acc":
+            return
+        else:
+            if ea is None and mode not in ("al", "alx"):
+                return
+            a = int(ea.group(1), 16) if ea else self.word(pc, 1) + (self.peek(pc + 3) << 16) + (reg["X"] if mode == "alx" else 0)
+            if mn in ("STA", "STX", "STY", "STZ"):
+                v = 0 if mn == "STZ" else reg[mn[-1]]
+            else:
+                full = (1 << 8 * n) - 1
+                m, c = self.peek(a) | (self.peek(a + 1) << 8 if n == 2 else 0), p & 1
+                v = {"INC": m + 1, "DEC": m - 1, "ASL": m << 1, "LSR": m >> 1, "ROL": m << 1 | c, "ROR": m >> 1 | c << 8 * n - 1,
+                     "TSB": m | reg["A"], "TRB": m & ~reg["A"]}[mn] & full
+            self.store(i, a & 0xFFFFFF, v, n)
+
+    def word(self, a, more):
+        return self.peek(a & 0xFF0000 | a + more & 0xFFFF) | self.peek(a & 0xFF0000 | a + more + 1 & 0xFFFF) << 8
+
+
+STORING = frozenset("STA STX STY STZ INC DEC ASL LSR ROL ROR TSB TRB PHA PHX PHY PHD PEA PEI MVN MVP".split())
+
+
+def other_picture(sent_a, sent_b, pa, pb):
+    """The first transfer to the PPU that is not the same -> (transfer of A, of B, index of the byte) or None. pa, pb: the
+    place of every line. The transfers are paired in their order, as long as they come from the same instruction."""
+    for a, b in zip(sent_a, sent_b):
+        if pa[a[0]] != pb[b[0]] or a[1] != b[1]:
+            return None
+        for k, (x, y) in enumerate(zip(a[2], b[2])):
+            if x[0] != y[0]:
+                return a, b, k
+        if len(a[2]) != len(b[2]):
+            return a, b, min(len(a[2]), len(b[2]))
+    return None
+
+
 class Lines:
     """Random access to the lines of a log."""
 
@@ -245,8 +395,39 @@ def say(passed):
         print("  pointer carry (%s): %d time(s), passed over" % (what, n))
 
 
+def picture(a, logs, la, lb, pa, pb):
+    """Print the first difference in what the two logs send to the PPU -> is there one?"""
+    sent = []
+    for rom, log, lines, p in ((a.a, logs[0], la, pa), (a.b, logs[1], lb, pb)):
+        with open(rom, "rb") as f, open(log + ".wram", "rb") as g:
+            mem = Memory(f.read(), g.read())
+        for i in range(len(p)):
+            mem.step(i, lines(i))
+        sent.append(mem.sent)
+    r = other_picture(sent[0], sent[1], pa, pb)
+    if r is None:
+        return False
+    x, y, k = r
+    print("the same instructions, but not the same bytes to the PPU: byte %d of a transfer to $%04X" % (k, x[1]))
+    for name, (i, _reg, got), lines, n in (("A", x, la, len(pa)), ("B", y, lb, len(pb))):
+        print("--- %s" % name)
+        if k >= len(got):
+            print("the transfer is only %d byte(s) long\n> %s" % (k, lines(i)))
+            continue
+        v, src, by = got[k]
+        print("$%02X%s, sent by\n> %s" % (v, "" if src is None else " from %02X:%04X" % (src >> 16, src & 0xFFFF), lines(i)))
+        if src is not None and by is None:
+            print("it is there since before these frames, or in the ROM: more --frames show the store")
+        elif by is not None and by != i:
+            print("stored there by")
+            for q in range(max(0, by - a.context // 2), min(n, by + 2)):
+                print("%s %s" % (">" if q == by else " ", lines(q)))
+    return True
+
+
 def window(a, start, frames, d, entries):
     """Log `frames` frames after frame `start` on both ROMs -> (verdict, details). Verdicts: "same";
+    "shown", the same instructions and another picture;
     "out", the two are apart before the first instruction logged; "here", the difference is inside."""
     logs = [os.path.join(d, n + ".txt") for n in "ab"]
     ps = [subprocess.Popen(command("emu diverge", "record", os.path.abspath(rom), os.path.abspath(a.inputs), str(start), str(frames), log))
@@ -267,7 +448,7 @@ def window(a, start, frames, d, entries):
         stopped = [n for n, lines, p in (("A", la, pa), ("B", lb, pb)) if " STP" in lines(len(p) - 1)]
         if stopped:
             raise SystemExit("the processor of %s stopped (STP) with the same instructions behind it in both" % " and ".join(stopped))
-        return "same", None
+        return ("shown" if picture(a, logs, la, lb, pa, pb) else "same"), None
     return "out" if r[0] < 2 and r[1] < 2 and start else "here", (r, la, lb, len(pa), len(pb))
 
 
@@ -295,7 +476,10 @@ def main(argv=None):
         verdict, details = window(a, start, a.frames, d, entries)
         if verdict == "here":
             break
-        if verdict == "same":
+        if verdict == "shown" and bad is None:
+            print("whole logs: %s" % d)
+            return 1
+        if verdict in ("same", "shown"):
             good = start
             if bad is None:
                 print("no difference up to frame %d: take a later frame" % (start + a.frames))

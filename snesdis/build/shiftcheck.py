@@ -191,7 +191,8 @@ def _operand_fields(prog, ins, out, problems, pinned):
         if not labs:
             c = cpu_target(prog, ins)
             t = to_off(c[0]) if c is not None else None
-            if consts and t is not None and t < prog.n and c[1] in ("jump16", "jump24"):
+            # (a store into the ROM does nothing, so its address may be a number that means no place)
+            if consts and t is not None and t < prog.n and (c[1] in ("jump16", "jump24") or OPS[ins.op][0][:2] == "ST"):
                 pinned.append((off, "%s = %s: pinned to its address by a constant of the database" % (
                     text, fa(c[0]))))
             elif t is not None and t < M.size and mode not in ("ax", "ay"):
@@ -310,8 +311,8 @@ def symbolic_fields(prog, g):
             for i in range(d.args["_off"], d.args["_end"], d.args["_size"]):
                 banks[i] = ("ptr16" if d.args["_size"] == 2 else "ptr24", d.args["_size"], b)
     for o, tb in prog.table_at.items():
-        for i in range(o, o + (tb.end - tb.start), 2):
-            banks[i] = ("jumptable-1" if tb.minus1 else "jumptable", 2, tb.bank)
+        for i in range(o, o + (tb.end - tb.start), tb.size):
+            banks[i] = ("jumptable-1" if tb.minus1 else "jumptable", tb.size, tb.bank)
     for off in sorted(g.sym_data):
         if off in banks:
             kind, n, bank = banks[off]
@@ -329,7 +330,7 @@ def symbolic_fields(prog, g):
         v = int.from_bytes(prog.img[off:off + n], "little")
         bias = 0
         if kind == "jumptable-1":
-            v, bias = (v + 1) & 0xFFFF, -1
+            v, bias = v & 0xFF0000 | (v + 1) & 0xFFFF, -1
         a = v if n == 3 else (bank << 16) | v
         t = to_off(a)
         if t is None and n == 3 and gameprofile.current().bank_without_base:

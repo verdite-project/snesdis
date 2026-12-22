@@ -90,10 +90,10 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
 | `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8=<value>] [end]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below). `brk` for `BRK #n`; `any` for every number without a line of its own |
 | `anybank <range>` | this code runs in more than one bank that shows it; no warning about it |
-| `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
+| `hook $0125 [ptr16] m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `ptr16`: the cell is only a word (`jmp ($0125)`), and what is stored behind it is something else. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
-| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`) are code addresses; `minus1` as above |
-| `codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`. It makes the seeds and the pointer fields at once |
+| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`, `sta $7F1000,x`) are code addresses; `minus1` as above |
+| `codetable <range> m16 x16 [bank=BB\|ptr24] [stride=N] [minus1] [entry] [site=<jump>]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`. It makes the seeds and the pointer fields at once. `ptr24`: entries of three bytes with the bank; `stride=N`: an entry every N bytes and other data between them (the range ends with an entry or with the bytes behind it); `entry`: the targets are places inside a routine and do not become routines |
 | `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM. `dispatch.py` then counts the jump as settled |
 | `preserve <routine>` | returns with the caller's widths |
 | `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
@@ -201,7 +201,7 @@ or a trace proves.
 `operands.txt`: `<address of the instruction> <expression>` gives the operand's value a meaning: `STATE_ACTIVE`, `.loword(Table)`, `^Table`,
 `Actor::hp`, `sub_C25775-1`, `JOY_START | JOY_SELECT`. No `#`, `a:` or `,x`. It is used only if it gives exactly the bytes in the ROM;
 otherwise lint and the build report it. The same holds for the lines of `operands.auto.txt`: one that does not fit, or a `ptrimm` line without effect, is an error when the address stays a
-number, because such a ROM is right in its place and wrong when it moves. A code label of kind `local` that a line in another routine names becomes a global one (`loc_C12345`), with a warning: give it kind `entry` and a name.
+number, because such a ROM is right in its place and wrong when it moves. A code label of kind `local` that a line in another routine names becomes a global one (`loc_C12345`), with a warning: give it kind `entry` and a name. A plain number pins the operand: `C1:8000 $FF8000` for a store into the ROM that has no effect, `C1:8010 $E080` for a constant that looks like an address.
 
 `frames.txt`: `<routine or range>[,...] <offset> <size> <name>` names locals of code with `D=frame`. `show.py --frame <routine>` prints the frame.
 
@@ -235,13 +235,13 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 
 | Line | Use |
 |---|---|
-| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller |
-| `ptrimm <address> bank=BB [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less) |
+| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller. A cell of the direct page can be written `$66`; the constant may also be the base in `adc #base / sta $66` |
+| `ptrimm <address> bank=BB\|@<address> [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less). `bank=@C2:8010`: the bank is the constant of the instruction at C2:8010 (`adc #low / sta $66 ... lda #bank / sta $68`), and both halves become expressions of the same label |
 | `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. No effect on bytes that `data.txt` types as numbers or text (`lint` warns): split that range around the pointer |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
-| `unit <range>` | reached by computed offsets: moves only as one piece |
+| `unit <range>` | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
 | `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
 

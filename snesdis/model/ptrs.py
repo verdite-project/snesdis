@@ -181,7 +181,8 @@ class Finder:
             self.why[reason.split()[0]] += 1
 
     def ptrimms(self):
-        """`ptrimm <site> bank=BB` lines (db/seeds.txt): the immediate is an address in bank BB."""
+        """`ptrimm <site> bank=BB` lines (db/seeds.txt): the immediate is an address in bank BB. bank=@<site>: the
+        bank is the immediate there, which then follows the same label."""
         p = self.p
         for (a, bank, less, f, line) in p.db.ptrimms:
             o = to_off(a)
@@ -189,6 +190,13 @@ class Finder:
             if ins is None or ins.ln != 3:
                 p.problem("error", "ptrimm %s: not a 16-bit immediate" % fa(a), f, line)
                 continue
+            half = None
+            if isinstance(bank, tuple):
+                half = p.insn.get(to_off(bank[1]))
+                if half is None or OPS[half.op][1] not in ("im", "ix") or half.val > 0xFF:
+                    p.problem("error", "ptrimm %s: no immediate with a bank at %s" % (fa(a), fa(bank[1])), f, line)
+                    continue
+                bank = half.val
             t = _is_rom_addr(p, (bank << 16) | (ins.val + less) & 0xFFFF)
             if t is None and bank in (0x7E, 0x7F):
                 # an address inside a program that runs in RAM (the boot overlay): it moves with
@@ -201,6 +209,9 @@ class Finder:
                 p.problem("error", "ptrimm %s: $%02X%04X is not a ROM address with a label" % (fa(a), bank, ins.val), f, line)
                 continue
             self.add(o, ".loword(%s%s)" % (E, "-1" if less else ""), "ptrimm, %s:%d" % (os.path.basename(f), line))
+            bf = _bank_byte_form(E, target_expr(p, t)[1], bank) if half is not None else None
+            if bf is not None:
+                self.add(half.off, bf, "ptrimm bank, %s:%d" % (os.path.basename(f), line))
 
     def jmlstubs(self):
         """A JML instruction built in RAM: `lda #$5C / sta cell`, `lda #lo16 / sta cell+1`,
@@ -326,6 +337,8 @@ class Finder:
                 continue
             reg, bank = decl[ins.tgt]
             cellarg = int(reg[1:], 16) if reg.startswith("$") else None
+            cell = lambda i, at, want: self._cell(i, at) == want or want < 0x100 and OPS[i.op][1] == "d" and i.val == want and \
+                self.rc.d.get(at, ("unknown",))[0] != "const"      # where D is not known the line is taken by its word
             ldop = {"X": 0xA2, "Y": 0xA0, "A": 0xA9}.get(reg)
             # the call itself, and (one level) the branches into it: `ldx #a / cmp / beq L` ... `L: jsl`
             starts = [off] + [site for (site, kind) in p.refs.get(off, ()) if kind in ("branch", "jump")]
@@ -349,9 +362,10 @@ class Finder:
                                 continue
                             if mn in CHANGES["A"] and mn != "XBA":
                                 break
-                        if src is None and ST_REG.get(pi.op) and self._cell(pi, q) == cellarg:
+                        if src is None and ST_REG.get(pi.op) and cell(pi, q, cellarg):
                             ld = p.prev_insn(q)
-                            if ld is None or LD_IMM.get(ld.op) != ST_REG[pi.op] or ld.ln != 3:
+                            # (`adc #base / sta cell`: the immediate is the base)
+                            if ld is None or (LD_IMM.get(ld.op) != ST_REG[pi.op] and (ld.op != 0x69 or ST_REG[pi.op] != "A")) or ld.ln != 3:
                                 break
                             src = ld
                             if not bank.startswith("A."):
@@ -395,10 +409,9 @@ class Finder:
                         if q is None:
                             break
                         pi = p.insn[q]
-                        if pi.op in (0x8D, 0x8E, 0x8C) and pi.val == cellw:
+                        if pi.op in ST_REG and (cell(pi, q, cellw) or OPS[pi.op][1] == "a" and pi.val == cellw):
                             ld = p.prev_insn(q)
-                            want = {0x8D: 0xA9, 0x8E: 0xA2, 0x8C: 0xA0}[pi.op]
-                            if ld is not None and ld.op == want:
+                            if ld is not None and LD_IMM.get(ld.op) == ST_REG[pi.op] and (ld.ln == 2 or ld.val < 0x100):
                                 b = ld.val & 0xFF
                                 bsite = ld
                             break
@@ -420,7 +433,7 @@ class Finder:
                 if E is None:
                     continue
                 self.add(src.off, ".loword(%s)" % E, "ptrarg %s of the call at %s" % (reg, fa(canon(off))))
-                if bank.startswith("$") and bsite.ln == 2:
+                if bank.startswith("$"):
                     bf = _bank_byte_form(E, V, b)
                     if bf is not None:
                         self.add(bsite.off, bf, "ptrarg bank (DMA source bank register) of the call at %s" % fa(canon(off)))
@@ -542,8 +555,8 @@ class Finder:
             ins = p.insn[off]
             mode = OPS[ins.op][1]
             if mode in IND_SHORT or mode in IND_LONG or ins.op in (0x6C, 0x7C, 0xDC, 0xFC):
-                if ins.op in (0x7C, 0xFC):
-                    continue                          # (abs,x): a table in the program bank
+                if ins.op in (0x7C, 0xFC, 0xD4):
+                    continue                          # (abs,x): a table in the program bank; pei only pushes the cell
                 c = self._cell(ins, off)
                 if c is None:
                     continue
@@ -583,11 +596,13 @@ class Finder:
                 if len(banks) == 1:
                     gextra[c] = {("s", tuple(banks))}
         allr = set(p.routine_of(o) for o in p.insn_offs)
+        elsewhere = set()                    # (routine, cell) used as a pointer only by other routines
         for r_ in allr:
             cu = uses[r_]
             for c, ks in gextra.items():
                 if c not in cu:
                     cu[c] = ks
+                    elsewhere.add((r_, c))
         self.ptr_table_loads(uses)
         self.ptr24_table_loads()
         for off in p.insn_offs:
@@ -653,6 +668,8 @@ class Finder:
                 q += ni.ln
             if cell is None or cell not in u:
                 continue
+            if (r, cell) in elsewhere and not self._leaves(q, r, cell):
+                continue                          # the cell is overwritten before another routine could use it as a pointer
             kinds = u[cell]
             if ("l",) in kinds:
                 bank, bsite, bval = self._near_bank_store(off, cell + 2)
@@ -687,6 +704,32 @@ class Finder:
                 if E is None:
                     continue
                 self.add(off, ".loword(%s)" % E, "ptr16 stored to $%04X, used as (%s) at a known data bank" % (cell, "$%04X" % cell))
+
+    def _leaves(self, q, r, cell):
+        """Can the value that the instruction at q stores in `cell` be there when code outside the routine r runs?
+        False when every path overwrites the cell first: `stx $00`, a transfer that reads $00, `stx $00`."""
+        p = self.p
+        work, seen = [q + p.insn[q].ln], set()
+        while work:
+            o = work.pop()
+            if o in seen:
+                continue
+            seen.add(o)
+            ins = p.insn.get(o)
+            if ins is None or len(seen) > 400 or p.routine_of(o) != r:
+                return True
+            mn, mode = OPS[ins.op]
+            if mn in ("STA", "STX", "STY", "STZ") and mode in ("d", "a", "al") and self._cell(ins, o) == cell and \
+                    not (ins.x if mn in ("STX", "STY") else ins.m):
+                continue
+            if mode == "r":
+                work.append(ins.tgt)
+                if mn == "BRA":
+                    continue
+            elif mn in STOP and mn not in ("REP", "SEP", "PLP"):
+                return True
+            work.append(o + ins.ln)
+        return False
 
     def xcells(self):
         """RAM cells whose value is later loaded into X/Y (`ldx cell`, `lda cell / tax`) and used as the

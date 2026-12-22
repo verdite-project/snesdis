@@ -288,7 +288,7 @@ class ModAsset:
             if b is None and newv != oldv:
                 # a codec that changed a pointer into another codec's changed range got the new
                 # address from that codec (the tables codec asks the anim codec for its labels)
-                b = plan.changed_new_layout(tn)
+                b = plan.changed_new_layout(self, tn, t)
             if b is not None:
                 bo, blen = b
                 nrel = tn - bo
@@ -429,9 +429,10 @@ class ModPlan:
         """The codec range of `a`'s manifest that a pointer of `a` names -> (start, length), or None. off: what the pointer
         holds, an address in the codec's new layout, where every range has its old start and changed ranges their new
         length; so behind the old end of a range that grew it can also be in the next one. Then the range the pointer went
-        to before (image offset old) decides; without that it is an error."""
+        to before (image offset old) decides; without that it is an error. A place in the codec's own ranges goes before one
+        in the new part of another codec's range, unless the pointer went there before."""
         found = self.same_codec(a, off, new_layout=True)
-        over = [(c.o, len(c.new)) for c in self.changed.values() if c.man.file == a.man.file and c.e <= off <= c.o + len(c.new) and c.delta > 0]
+        over = [(c.o, len(c.new)) for c in self.changed.values() if c.e <= off <= c.o + len(c.new) and c.delta > 0]
         if not over or not edited:
             return found
         for o, n in over:
@@ -439,8 +440,9 @@ class ModPlan:
                 if found and found[0] != o:
                     self.unsure.setdefault(a, []).append((off, o, found[0]))
                 return o, n
-        if found and found[0] not in [o for o, _n in over] and not found[0] <= old < found[0] + found[1]:
-            self.undecided.append((a, off, over[-1][0], found[0]))
+        over = [o for o, _n in over if self.changed_at(o).man.file == a.man.file]
+        if found and over and found[0] not in over and not found[0] <= old < found[0] + found[1]:
+            self.undecided.append((a, off, over[-1], found[0]))
         return found
 
     def same_codec(self, a, off, new_layout=False):
@@ -463,12 +465,25 @@ class ModPlan:
             return (o, ln)
         return None
 
-    def changed_new_layout(self, off):
-        """The changed range that holds `off` in its new layout -> (start, new length), or None."""
-        for (o, e), a in self.changed.items():
-            if o <= off <= o + len(a.new):
-                return (o, len(a.new))
-        return None
+    def changed_new_layout(self, a, off, old):
+        """The changed range of another codec that an edited pointer of `a` names -> (start, new length), or None. off: what
+        the pointer holds. Behind the old end of a range that grew, the same number is also the original address of
+        what follows, so the place the pointer went to before (image offset old) decides, as in new_range."""
+        def thing(o):
+            for (s, e, _man) in self.p.assets:
+                if s <= o < e:
+                    return s
+            return self.p.anchor(o)[0]
+        lst = [c for c in self.changed.values() if c.o <= off <= c.o + len(c.new)]
+        over = [c for c in lst if c.e <= off and c.delta > 0]
+        for c in over:
+            if c.o <= old < c.e or old == c.e and off == c.o + len(c.new):
+                return c.o, len(c.new)
+        rest = [c for c in lst if c not in over]
+        if over and thing(old) != thing(off):
+            self.undecided.append((a, off, over[-1].o, thing(off)))
+        inside = [c for c in rest if off < c.e] or rest
+        return (inside[0].o, len(inside[0].new)) if inside else None
 
     def changed_at(self, off):
         for (o, e), a in self.changed.items():
@@ -597,7 +612,8 @@ class ModPlan:
             bad = False
             for (us, ue, uf, ul) in p.db.units:
                 uo = to_off(us)
-                if uo is not None and uo < a.e and a.o < uo + (ue - us):
+                # (the last thing in a unit may change its size: nothing in the unit comes behind it)
+                if uo is not None and uo < a.e and a.o < uo + (ue - us) and a.e != uo + (ue - us):
                     self.errors.append("%s: size change of %+d bytes inside the unit %s-%s (%s:%d), which is "
                                        "addressed by computed offsets and moves only as one piece" % (
                                            a.where(), a.delta, fa(us), fa(ue), os.path.relpath(uf, ROOT), ul))

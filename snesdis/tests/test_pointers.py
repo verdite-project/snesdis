@@ -100,6 +100,193 @@ inner:  sta a:$0012
         self.assertIn("error: ptrimm %s: the operand stays a number" % at(self.n["other"]), out)
 
 
+@unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
+class Constants(Case):
+    """16-bit constants: which are addresses, and what a line can say about them."""
+
+    def test_a_cell_that_only_other_routines_use_as_a_pointer(self):
+        """$30 is a pointer in `reads`; in the others it is a scratch cell, except in `keeps`."""
+        ops = self.game("""
+extra:  jsr pushed
+        jsr plain
+        jsr both
+        jmp keeps
+reads:  ldy #$0000
+        lda ($30),y
+        rts
+pushed: pei ($30)
+        ldx #.loword(wordsA)
+        stx z:$30
+        lda z:$30
+        sta a:$0014
+        plx
+        stx z:$30
+        rts
+plain:  ldx #.loword(wordsA)
+        stx z:$30
+        lda z:$30
+        beq over
+        sta a:$0014
+over:   stz z:$30
+        rts
+both:   ldx #.loword(wordsA)
+        stx z:$30
+        lda a:$0014
+        beq out
+        stz z:$30
+out:    rts
+keeps:  ldx #.loword(wordsA)
+        stx z:$30
+        jmp reads
+""")
+        got = [n for n, off in (("pushed", 2), ("plain", 0), ("both", 0), ("keeps", 0)) if at(self.n[n] + off) in ops]
+        self.assertEqual(got, ["both", "keeps"])
+        self.moved()
+
+    def test_ptrarg_with_direct_page_cells(self):
+        ops = self.game("""
+extra:  lda a:$0040                                 ; nothing knows where the direct page is
+        tcd
+low:    lda #.loword(blob+4)
+        sta z:$66
+high:   lda #^blob
+        sta z:$68
+        jsr shows
+        txa
+        clc
+low2:   adc #.loword(blob+4)
+        sta z:$66
+        sep #$20
+.a8
+high2:  lda #^blob
+        sta z:$68
+        rep #$20
+.a16
+        jsr shows
+        lda #$0000
+        tcd
+        rts
+shows:  lda [$66]
+        rts
+""", seeds=["ptrarg {shows} $66 bank=$68"])
+        for low, high in (("low", "high"), ("low2", "high2")):
+            self.assertRegex(ops[at(self.n[low])], r"^\.loword\(data_82\w+(\+4)?\)$")
+            self.assertRegex(ops[at(self.n[high])], r"^\^")
+        self.moved()
+
+    def test_address_in_two_halves(self):
+        code = """
+extra:  clc
+low:    adc #.loword(blob)
+        sta a:$0066
+        ldy #$0010
+high:   lda #^blob
+        sta a:$0068
+        rts
+"""
+        ops = self.game(code, seeds=["ptrimm {low} bank=@{high}"])
+        self.assertRegex(ops[at(self.n["low"])], r"^\.loword\(data_82\w+\)$")
+        self.assertRegex(ops[at(self.n["high"])], r"^\^data_82\w+$")
+        self.moved()
+        self.g.write("db/seeds.txt", "\n".join(SEEDS + ["ptrimm %s bank=@%s" % (at(self.n["low"]), at(self.n["low"]))]) + "\n")
+        self.reloc()
+        self.assertIn("no immediate with a bank at", self.said)
+
+    def test_a_store_into_the_rom_may_keep_its_address(self):
+        self.game("extra:  lda #$0000\nstores: sta f:wordsB+2\n        rts\n")
+        self.g.write("db/modules/main/operands.txt", "%s $%06X\n" % (at(self.n["stores"]), self.n["wordsB"] + 2))
+        self.moved()
+        self.assertRegex(self.g.read("build/s0/src/main/bank80.s"), r"sta f:\$%06X" % (self.n["wordsB"] + 2))
+        self.assertIn("1 operand(s) pinned by a constant", self.g.read("build/s0/shift-report.txt"))
+
+    def test_a_load_from_the_rom_may_not(self):
+        self.game("extra:  lda #$0000\nstores: lda f:wordsB+2\n        rts\n")
+        self.g.write("db/modules/main/operands.txt", "%s $%06X\n" % (at(self.n["stores"]), self.n["wordsB"] + 2))
+        code, out = self.g.run("build", "--build-dir", "build/s0", "--shift", "rotate")
+        self.assertEqual(code, 1, out)
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
+class CodeAddresses(Case):
+    STATE = "state:  lda a:$0010\n        inc a\n        sta a:$0010\n        rts\n"
+
+    def map(self):
+        return self.g.read("db/modules/main/code.txt")
+
+    def test_immslot_with_a_long_operand(self):
+        self.game("extra:  lda #.loword(state)\n        sta f:$7F1000,x\n        rts\n" + self.STATE,
+                  seeds=["immslot 80:8000-81:0000 $7F1000 m16 x16"])
+        self.assertIn("immptr %s %s" % (at(self.n["extra"]), at(self.n["state"])), self.map())
+        self.moved()
+
+    def test_hook_whose_next_cell_is_something_else(self):
+        code = "extra:  lda #.loword(state)\n        sta a:$0130\n        lda #$0082\n        sta a:$0132\n        jmp ($0130)\n" + self.STATE
+        self.game(code, seeds=["hook $0130 ptr16 m16 x16"])
+        self.assertIn("immptr %s %s" % (at(self.n["extra"]), at(self.n["state"])), self.map())
+        self.moved()
+
+    def test_a_hook_in_the_cell_behind_another(self):
+        """Each hook's own cell counts, not its place behind the other one."""
+        code = "extra:  lda #.loword(state)\n        sta a:$0130\n        lda #.loword(state2)\n        sta a:$0132\n        rts\n" + \
+            self.STATE + self.STATE.replace("state:", "state2:")
+        for seeds in (["hook $0130 m16 x16", "hook $0132 m16 x16"], ["hook $0132 m16 x16", "hook $0130 m16 x16"]):
+            with self.subTest(seeds):
+                self.game(code, seeds=seeds)
+                for name in ("state", "state2"):
+                    self.assertIn(" %s" % at(self.n[name]), self.map())
+                self.g.close()
+
+    def test_code_tables_of_other_forms(self):
+        code = """
+extra:  lda a:$0010
+        asl a
+        asl a
+        tax
+        sep #$20
+.a8
+        lda f:far24+2,x
+        pha
+        rep #$20
+.a16
+        lda f:far24,x
+        pha
+go:     rtl
+far24:  .faraddr st1-1                              ; an entry of a table and a byte that is something else
+        .byte 5
+        .faraddr st2-1
+        .byte 6
+tabs:   .addr .loword(inside)
+        .byte 7
+        .addr $0000
+        .byte 8
+        .addr .loword(inside2)
+        .byte 9
+st1:    lda a:$0010
+inside: inc a
+inside2: sta a:$0012
+        rtl
+st2:    dec a
+        rtl
+"""
+        self.game(code, seeds=["codetable {far24}-{tabs} m16 x16 ptr24 minus1 stride=4 site={go}", "codetable {tabs}-{st1} m16 x16 stride=3 entry"])
+        text = self.map()
+        self.assertIn("jumptable %s-%s site=%s ptr24 m16 x16 minus1" % (at(self.n["far24"] + 4), at(self.n["far24"] + 7), at(self.n["go"])), text)
+        self.moved()
+        src = self.g.read("build/s0/src/main/bank80.s")
+        self.assertRegex(src, r"\.faraddr sub_%06X-1" % self.n["st1"])
+        self.assertRegex(src, r"\.faraddr sub_%06X-1" % self.n["st2"])
+        self.assertRegex(src, r"\.addr \.loword\(loc_%06X\)" % self.n["inside"])
+        self.assertNotIn("sub_%06X" % self.n["inside2"], src)
+
+    def test_bad_code_tables(self):
+        self.game("extra:  rts\n")
+        for words in ("m16 x16 stride=1", "m16 x16 ptr24", "m16 x16 ptr24 stride=4 bank=80", "m16", "m16 x16 stride=x"):
+            with self.subTest(words):
+                self.g.write("db/seeds.txt", "\n".join(SEEDS + ["codetable 82:8000-82:8004 " + words]) + "\n")
+                _code, out = self.g.run("lint")
+                self.assertIn("error: want: codetable <range>", out)
+
+
 # entries of 4 bytes: the address, its bank, a kind; the second one is empty, the third is reached through the bank that shows the upper half
 BANKS = r"""
 .p816

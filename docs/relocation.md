@@ -73,6 +73,7 @@ python tools/emu/audit.py --inputs inputs/first.inp --moved build/rot --moved bu
 | addresses the database has in another bank | a pointer table that runs on into something else, or a wrong `bank=`, `DB=` | correct that line; a `ptrfield` line of your own wins |
 | addresses with no origin | computed: number * size in a block, usually | nothing, as long as the block is one piece (`unit`) |
 | reads that reach another byte in the moved build (with `--moved`) | the address is known, but the table was cut: something moved in between, or its end was taken for free space | `unit` from the base to the end of the table |
+| addresses in the database that are sent to the PPU | the other way round: a number was taken for an address, or a pointer table is too long | pin it in `operands.txt` (`C5:8010 $E080`), or end the table earlier |
 | numbers compared with an address | often the end of a table | `ptrimm` |
 
 **Which command when?** `dispatch.py` reads the code only: use it first, for jumps whose targets are unknown, played or not. `audit.py` watches the original run and lists every undeclared
@@ -89,7 +90,7 @@ python tools/emu/compare.py --a baserom.sfc --b build/rot/NAME.sfc --inputs inpu
 python tools/emu/diverge.py --a baserom.sfc --b build/rot/NAME.sfc --inputs inputs/first.inp --frame N
 ```
 
-`compare.py` names the first differing frame of each channel; `diverge.py` the first instruction at which the moved ROM took another path. The fault is
+`compare.py` names the first differing frame of each channel; `diverge.py` the first instruction at which the moved ROM took another path; when the path is the same, the first byte that differs of what is sent to the PPU, and the instruction that stored it. The fault is
 a little before it. Look in A, X and Y for a value that is the *same* address in both ROMs, and go back to where it was loaded:
 
 | What you find | What was missing |

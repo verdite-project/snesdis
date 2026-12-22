@@ -550,11 +550,12 @@ class Program:
                 self.jumps.append((off, t, False))
         # jump tables found by the tracer; tables that share a tail are merged into one run
         self.table_targets = set()
+        self.table_places = set()                    # targets that are no routines (`codetable ... entry`)
         self.table_starts = set()
         merged = []
         for tb in sorted(self.db.tables, key=lambda t: (to_off(t.start) or 0, -t.end)):
             o = to_off(tb.start)
-            if o is None or (tb.end - tb.start) % 2:
+            if o is None or (tb.end - tb.start) % tb.size:
                 self.problem("error", "bad jump table %s" % fa(tb.start))
                 continue
             e = o + (tb.end - tb.start)
@@ -563,7 +564,7 @@ class Program:
                 continue
             if merged and o < merged[-1][1]:
                 m = merged[-1]
-                if (o - m[0]) % 2 or tb.bank != m[2].bank or tb.minus1 != m[2].minus1:
+                if (o - m[0]) % tb.size or (tb.size, tb.bank, tb.minus1) != (m[2].size, m[2].bank, m[2].minus1):
                     self.problem("error", "jump table %s overlaps the one at %s out of step" % (fa(tb.start), fa(m[2].start)))
                     continue
                 m[1] = max(m[1], e)
@@ -574,17 +575,18 @@ class Program:
             self.table_starts.add(o)
         for (o, e, tb, call) in merged:
             ents = []
-            for i in range(o, e, 2):
+            for i in range(o, e, tb.size):
                 w = img[i] | (img[i + 1] << 8)
+                bank = tb.bank if tb.size == 2 else img[i + 2]
                 # a zero word is an empty entry, not a pointer to the routine at bank offset 0; so is $FFFF
-                t = to_off((tb.bank << 16) | (w + tb.minus1) & 0xFFFF) if w not in (0, 0xFFFF) else None
+                t = to_off((bank << 16) | (w + tb.minus1) & 0xFFFF) if w not in (0, 0xFFFF) else None
                 if t is not None and (t >= n or self.region_of(t) is None):
                     t = None
                 ents.append(t)
                 if t is not None:
                     self._add_ref(t, i, "table")
                     if self.kind[t] == 1:
-                        self.table_targets.add(t)
+                        (self.table_targets if tb.func else self.table_places).add(t)
                         if call:
                             self.calls.add(t)
             tb.entries = ents
