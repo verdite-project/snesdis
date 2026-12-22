@@ -84,11 +84,13 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
 | `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` inside is an empty entry |
-| `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores |
+| `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
-| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`) are code addresses |
+| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`) are code addresses; `minus1` as above |
+| `codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`. It makes the seeds and the pointer fields at once |
 | `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM |
 | `preserve <routine>` | returns with the caller's widths |
+| `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
 | `skipcall <address>` | do not follow this call target |
 | `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it |
 | `nobranch <address>` | do not follow the taken side |
@@ -202,13 +204,17 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 
 | Line | Use |
 |---|---|
-| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|$addr` | the routine takes a ROM address there |
-| `ptrimm <address> bank=BB` | this 16-bit constant or operand is an address in that bank |
+| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller |
+| `ptrimm <address> bank=BB [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less) |
+| `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` | reached by computed offsets: moves only as one piece |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
-| `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py` |
+| `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
+
+A block of data that crosses a bank edge is written as two lines, one for each bank: a source file ends with its bank (on LoROM every 32 KB).
+No line keeps the two halves together, so do not move a bank whose last block goes on in the next one.
 
 ## Asset manifests
 
