@@ -822,8 +822,8 @@ def shift_report(prog, g, built, build_dir, quiet):
     return 0 if ok else 1
 
 
-NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing: no bank has room for the padding. "
-                 "Use --shift rotate, which needs no room")
+NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding needs free space in the bank (--shift rotate needs none), "
+                 "and a `unit` or `fixed` line keeps its bytes together")
 
 
 def main(argv=None):

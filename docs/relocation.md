@@ -86,6 +86,16 @@ Then look for the same kind of thing everywhere else. After each fix: trace, rel
 
 Write each one down with its evidence. "Probably timing" is not evidence.
 
+**Fault or timing?** A moved ROM can take another number of clocks for the same work, and a game that counts what it does while it waits then plays differently. Two
+causes that are no fault of the build: a 16-bit read at the last byte of a bank takes its second byte from the next bank, at another memory speed; and code that
+steps a pointer with `inc lo / bne / inc hi` runs the last instruction where the low byte wraps, which depends on the address. To tell, do not argue, measure:
+
+1. `--shift rotate,areas=BANK_8D` moves one bank only. Play one build for each bank; the banks that differ are the ones to look at.
+2. Switch fast ROM off in both ROMs (the value written to `$420D`; patch copies, not the build). A difference that is gone came from memory speed.
+3. Split the file in `db/modules.txt` (in a copy of the game) where the cut moves everything by a multiple of 256. Low bytes stay, so the second cause is gone too.
+
+What is left after these is a fault until something else explains it.
+
 ## 4. Explain the work RAM
 
 ```
