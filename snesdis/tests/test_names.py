@@ -34,3 +34,12 @@ class Names(unittest.TestCase):
                             used.setdefault(i.argval, c.co_firstlineno)
                 missing += ["%s:%d %s" % (os.path.relpath(path, PACKAGE), n, name) for name, n in used.items() if name not in known]
         self.assertEqual(missing, [])
+
+
+class CodeMap(unittest.TestCase):
+    def test_a_comment_is_no_change(self):
+        from snesdis.trace.run import map_lines
+        self.assertEqual(map_lines("# old words\ncode 1\n"), map_lines("# new\n# words\n\ncode 1\n"))
+        self.assertNotEqual(map_lines("# a\ncode 1\n"), map_lines("# a\ncode 2\n"))
+        self.assertNotEqual(map_lines(None), map_lines(""))
+

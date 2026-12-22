@@ -51,6 +51,13 @@ def load_image(database, rom_path=None):
     return bytes(img)
 
 
+def map_lines(text):
+    """The lines of a code map that say something: no comments, no blank lines. None for no file."""
+    if text is None:
+        return None
+    return [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+
+
 def image_size():
     n = M.size
     for (s, e, vo) in c816.OVERLAYS:
@@ -566,7 +573,8 @@ def main(argv=None):
                 old = f.read()
         except OSError:
             old = None
-        if old != text:
+        # with --check a comment does not count: a newer kit may word the header differently
+        if (map_lines(old) != map_lines(text)) if check else old != text:
             changed.append(mod)
         if check or (only and mod != only):
             continue
