@@ -333,7 +333,7 @@ class DB:
         try:
             return parse_addr(tok)
         except ValueError:
-            self.problem("error", file, line, "bad address %r" % tok)
+            self.problem("error", file, line, "bad address %r (want BB:AAAA; RAM is 7E:AAAA)" % tok)
             return None
 
     def _range(self, tok, file, line, nxt=None):

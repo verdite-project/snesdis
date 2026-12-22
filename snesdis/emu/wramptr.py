@@ -440,7 +440,7 @@ def classify(args):
         for o in idx.tolist():
             ok = False
             for cell, size, banks, k in cover.get(o, ()):
-                key = (cell, size)
+                key = (cell, size, banks)       # RAM that two kinds of records share has two declarations
                 if key not in seen:
                     seen[key] = check(cell, size, banks)
                     if seen[key]:
@@ -519,6 +519,9 @@ def derive(args):
     database = dbmod.DB()
     img = tracemod.load_image(database)
     prog = analysis.Program(img, database)
+    for q in database.problems:
+        if q.sev == "error":                    # such a line declares nothing: say so here too
+            print("%s:%d: error: %s" % (q.file, q.line, q.msg), file=sys.stderr)
 
     ident = re.compile(r"[A-Za-z_@][A-Za-z0-9_@]*")
 
@@ -844,10 +847,10 @@ def derive(args):
             continue
         here = fa(prog.value(off))
         if s[0] in ("imm", "field"):
-            ev = "%s store at %s of the %s loaded at %02X:%04X" % (
+            ev = "%s store at %s of the %s loaded at %s" % (
                 s[0], here, "immediate" if s[0] == "imm" else "pointer field" + (
                     " (every runtime read)" if s[2] in romread and romread_bank(s[2]) is not None else ""),
-                prog.run_bank(s[2]), s[2] & 0xFFFF)
+                fa(prog.value(s[2])))
             for bk in (s[1] if isinstance(s[1], frozenset) else (s[1],)):
                 decls.setdefault(key, {}).setdefault(bk, ev)
         elif s[0] == "raw":

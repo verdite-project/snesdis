@@ -452,11 +452,11 @@ def build(args):
         built = f.read()
     if shift:
         rc_ = shift_report(prog, g, built, build_dir, quiet)
-        if g.out is not M:                        # after the check: the header of the larger ROM
-            rom = bytearray(built)
+        rom = bytearray(built)                    # after the check: a moved ROM has a sum of its own
+        if g.out is not M:
             modbuild.fix_size(rom, g.out)
-            modbuild.fix_checksum(rom, g.out)
-            write_if_changed(out_rom, bytes(rom))
+        modbuild.fix_checksum(rom, g.out)
+        write_if_changed(out_rom, bytes(rom))
         return rc_
     if mod is not None:
         return mod_finish(prog, g, mod, built, build_dir, notes, quiet)

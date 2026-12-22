@@ -270,8 +270,9 @@ class Finder:
 
     # ---------------------------------------------------------------- pushed return addresses
     def retaddr(self):
-        """`pea imm` / `lda #imm : pha` (or X, Y) with imm+1 the start of a labelled instruction in the bank the
-        code runs in, or `pea imm : jml [hook]` with imm+1 the instruction after the jump: a return address pushed for a later RTS/RTL (the value is label-1)."""
+        """`pea imm` / `lda #imm : pha` with imm+1 the start of a labelled instruction in the bank the
+        code runs in, or `pea imm : jml [hook]` with imm+1 the instruction after the jump: a return address pushed for a later RTS/RTL (the value is label-1).
+        The same through X or Y only when the RTS follows and imm+1 is the instruction after it."""
         p = self.p
         for off in p.insn_offs:
             ins = p.insn[off]
@@ -297,8 +298,8 @@ class Finder:
                     q += last.ln
                 called = last is not None and last.op in (0x60, 0x6B) and last.off + last.ln == t
                 jump = last if called else jump
-            if t not in p.labels and not called:
-                continue
+            if not called and (t not in p.labels or ins.op in (0xA2, 0xA0)):
+                continue                            # `ldx #$0002 : phx` saves a count far more often
             E, V = target_expr(p, t)
             if E is None:
                 continue
