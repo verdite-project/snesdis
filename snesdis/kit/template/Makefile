@@ -30,10 +30,9 @@ check:
 	$(PYTHON) -m unittest discover -s tools/snesdis/tests -t tools
 	$(PYTHON) tools/build.py --build-dir $(BUILD)
 
-# the same game with every file at another address, and with bytes inserted
+# the same game with every file at another address ($(BUILD)-rot), and with bytes inserted ($(BUILD)-pad), side by side
 moved:
-	$(PYTHON) tools/build.py --build-dir $(BUILD)-rot --shift rotate
-	$(PYTHON) tools/build.py --build-dir $(BUILD)-pad --shift pad=16,data=16
+	$(PYTHON) tools/build.py --build-dir $(BUILD) --moved
 
 # the jobs of [emulator] sample in game.toml, on the original and on both moved ROMs
 sample:

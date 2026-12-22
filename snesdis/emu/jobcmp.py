@@ -2,9 +2,9 @@
 
     python tools/emu/jobcmp.py run LIST OUT --states DIR [--b NAME=ROM ...]     (or: run --sample OUT ...)
                               [--a ROM] [--workers N] [--fresh-base] [--no-store] [--adopt FILE,...]
-                              [--redo] [--ids ID,ID...|@FILE] [--keep-frames] [--no-warm]
+                              [--redo] [--ids ID,ID...|@FILE] [--keep-frames] [--no-warm] [--wram]
     python tools/emu/jobcmp.py summary OUT [--list LIST | --sample] [--b NAME] [--expect FILE|auto]
-                              [--ids ID,ID...|@FILE] [--partial]
+                              [--ids ID,ID...|@FILE] [--partial] [--wram]
     python tools/emu/jobcmp.py lint LIST [--a ROM]
     python tools/emu/jobcmp.py diff OUT OUT2
     python tools/emu/jobcmp.py sample LIST... --states DIR --out FILE [--jobs N]
@@ -21,6 +21,9 @@ compares per frame:
     spc     the sound CPU's RAM and DSP registers at the frame end
     map     the number of the place the game shows (EmuGame.room; 0 without a plug-in)
     ppu     VRAM, CGRAM and OAM at the frame end
+    wram_safe  work RAM without the ranges of [emulator] wram_exclude, at the frame end. Only when the profile has that
+            list. It is recorded and shown, and judged only with --wram: a job can use cells for pointers that no
+            run before it used, and then a sound ROM differs there (add them to the list)
     spcio   every value the sound CPU reads from its ports, in blocks of 1,024 reads (lua/spcio.lua)
 
 A save state cannot be carried from one ROM to another (it holds return addresses and stored
@@ -57,7 +60,7 @@ Everything goes to OUT:
                                 for each channel [frames that differ, first such frame] (spcio:
                                 [0, blocks] when identical, else [1, frame hint, block index])
     base/, <name>/              for a job that differs on some ROM (all jobs with --keep-frames):
-                                ID.npy (frames x 11: video, apu, apu count, spc, map, ppu, CPU
+                                ID.npy (frames x 11, or 12 with wram_safe at the end: video, apu, apu count, spc, map, ppu, CPU
                                 cycles, SPC cycles, K:PC, SPC RAM, DSP registers) and ID.spcio.txt
     cdl_base_<i>.bin            the emulator's code/data log of ROM A over the jobs, OR-ed
                                 (one line per ROM B; they are put together when read)
@@ -92,7 +95,7 @@ folder). It exits 1 and names the jobs when any is missing, has only an error re
 records, was not asked for, was run from another definition than the list's, or failed (above).
 With --expect FILE it also compares every result with an expected-results file (joblists/*.tsv:
 `id frames video apu spc map ppu spcio`, tab-separated; each channel `=` or COUNT@FIRST frame,
-spcio `=` or BLOCK@FRAME; frames `A/B` when the two runs ended at different frames; a line
+spcio `=` or BLOCK@FRAME; behind it a column wram_safe when it was written with --wram, which is then compared; frames `A/B` when the two runs ended at different frames; a line
 `# rom SHA-1` names the ROM B the rows belong to), whose ids must be exactly the wanted ones, and
 exits 1 if any job does not give its row. `--expect auto` takes LIST_<name>.tsv beside the list (for a
 sample: its rows in the files beside the lists it is taken from). With more than one ROM B in OUT,
@@ -128,13 +131,14 @@ from snesdis.cli import command
 from snesdis.emu.env import P, ROM, ROOT
 
 CHANNELS = (("video", (0,)), ("apu", (1, 2)), ("spc", (3,)), ("map", (4,)), ("ppu", (5,)))
+WRAM = (("wram_safe", (11,)),)          # there only with [emulator] wram_exclude, judged only with --wram
 
 
 # Files that decide what a job does or what is recorded about it (manifest.json), with the plug-in and
 # its `sources`. This file is listed by the names of its own parts that make a result.
 HARNESS = ("mesen.py", "jobs.py", "game.py", "explore.py", "inputs.py", "wramptr.py", "lua/framehash.lua", "lua/spcio.lua")
 STALE = 4                   # exit status of a worker that found other harness files than the manifest's
-OWN_PARTS = ("CHANNELS", "_SpcState", "_h", "Runner", "spcio_cmp", "compare")
+OWN_PARTS = ("CHANNELS", "WRAM", "safe_ranges", "_SpcState", "_h", "Runner", "spcio_cmp", "compare")
 
 
 class _SpcState(C.Structure):
@@ -160,6 +164,7 @@ class Runner:
         self.states = states
         self.spc = _SpcState()
         self.rom_bytes = {}
+        self.safe = safe_ranges()           # the parts of work RAM that are compared, or None
 
     def state_for(self, name, path):
         p = os.path.join(self.states, name, os.path.basename(path))
@@ -205,7 +210,8 @@ class Runner:
             both.update(dsp)
             rows.append((int.from_bytes(both.digest(), "little"), jobs.GAME.room(w),
                          _h(m_.view(mesen.MEM_VRAM), m_.view(mesen.MEM_CGRAM), m_.view(mesen.MEM_OAM)),
-                         c.CycleCount, self.spc.Cycle, c.K << 16 | c.PC, int.from_bytes(ram.digest(), "little"), _h(dsp)))
+                         c.CycleCount, self.spc.Cycle, c.K << 16 | c.PC, int.from_bytes(ram.digest(), "little"), _h(dsp)) +
+                        ((_h(*[w[a:b] for a, b in self.safe]),) if self.safe else ()))
         powered = bool(sram or not job.get("state"))
         if powered:                         # loaded above with the Lua scripts in place
             m.load = lambda *a, **k: None
@@ -233,10 +239,18 @@ class Runner:
         off = 1 if powered else 0
         if len(lua) != len(rows) + off and not (res.get("crash") and len(lua) == len(rows) + off + 1):
             raise RuntimeError("frame hash log has %d lines for %d frames" % (len(lua), len(rows) + off))
-        arr = np.zeros((len(rows), 11), dtype=np.uint64)
+        arr = np.zeros((len(rows), 12 if self.safe else 11), dtype=np.uint64)
         for i, r in enumerate(rows, 1):
             arr[i - 1] = lua.get(i + off, (0, 0, 0)) + tuple(r)
         return res, arr, spcio, cdl
+
+
+def safe_ranges():
+    """The ranges of work RAM that wram_safe compares, or None without [emulator] wram_exclude."""
+    from snesdis.emu import run
+    if not run.DEFAULT_WRAM_EXCLUDE:
+        return None
+    return run.include_ranges(run.parse_ranges(run.DEFAULT_WRAM_EXCLUDE))
 
 
 def spcio_cmp(ta, tb):
@@ -257,7 +271,7 @@ def compare(a, b, sio_a, sio_b):
     import numpy as np
     n = min(len(a), len(b))
     out = {"frames": n, "len_a": len(a), "len_b": len(b)}
-    for name, cols in CHANNELS:
+    for name, cols in CHANNELS + (WRAM if a.shape[1] > 11 and b.shape[1] > 11 else ()):
         d = np.zeros(n, dtype=bool)
         for c in cols:
             d |= a[:n, c] != b[:n, c]
@@ -267,8 +281,8 @@ def compare(a, b, sio_a, sio_b):
     return out
 
 
-def differs(c):
-    return any(c[k][0] for k, _ in CHANNELS) or c["spcio"][0] or c["len_a"] != c["len_b"]
+def differs(c, wram=False):
+    return bool(wram and c.get("wram_safe", [0])[0]) or any(c[k][0] for k, _ in CHANNELS) or c["spcio"][0] or c["len_a"] != c["len_b"]
 
 
 # ---- results of the original ROM, kept for the next comparison ---------------------------------
@@ -361,6 +375,9 @@ def harness_shas():
         out[fn] = code_sha(src) if fn.endswith(".py") else hashlib.sha1(src.encode()).hexdigest()
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         out["jobcmp.py"] = code_sha(f.read(), OWN_PARTS)
+    if P.wram_exclude:
+        with open(P.at(*P.wram_exclude.split("/")), encoding="utf-8") as f:
+            out[P.wram_exclude] = hashlib.sha1("\n".join(l.split("#")[0].strip() for l in f).encode()).hexdigest()
     return out
 
 
@@ -624,9 +641,11 @@ def cell(v, spcio=False):
     return "%d@%d" % (v[2], v[1]) if spcio else "%d@%d" % (v[0], v[1])
 
 
-def result_row(c):
+def result_row(c, wram=False):
+    """wram: with the column wram_safe, `-` when it was not recorded."""
     frames = str(c["frames"]) if c["len_a"] == c["len_b"] else "%d/%d" % (c["len_a"], c["len_b"])
-    return [frames] + [cell(c[k]) for k, _ in CHANNELS] + [cell(c["spcio"], True)]
+    return [frames] + [cell(c[k]) for k, _ in CHANNELS] + [cell(c["spcio"], True)] + \
+        ([cell(c["wram_safe"]) if "wram_safe" in c else "-"] if wram else [])
 
 
 def load_expect(path):
@@ -643,6 +662,14 @@ def load_expect(path):
                     raise SystemExit("%s: two rows for %s" % (path, t[0]))
                 out[t[0]] = t[1:]
     return out, rom
+
+
+def short_path(p):
+    """For a message: from the game's folder, when it is there (it can be on another drive)."""
+    try:
+        return os.path.relpath(p, ROOT).replace("\\", "/") if os.path.isabs(p) else p
+    except ValueError:
+        return p
 
 
 def parse_b(specs):
@@ -851,10 +878,10 @@ def worker(a):
         if b[0].get("unmet"):
             print("%s %s FAILED: %s" % (j["id"], name, "; ".join(b[0]["unmet"])), flush=True)
         c = compare(base[1], b[1], base[2], b[2])
-        if differs(c) or a.keep_frames:
+        if differs(c, a.wram) or a.keep_frames:
             keep_frames(out, name, j["id"], b)
             keep_frames(out, "base", j["id"], base)
-        print("%s %s %s" % (j["id"], name, line(c)), flush=True)
+        print("%s %s %s" % (j["id"], name, line(c, a.wram)), flush=True)
         return {"id": j["id"], "a": base[0], **how, "part": [name], name: dict(c, b=b[0]), "wall": round(time.time() - t0, 1)}
     try:
         while units and not os.path.exists(os.path.join(out, "STOP")):
@@ -911,15 +938,18 @@ def keep_frames(out, name, jid, result):
             os.remove(tmp + ext)
 
 
-def line(c):
-    if not differs(c):
-        return "identical (%d frames, spcio %d blocks)" % (c["frames"], c["spcio"][1])
-    parts = ["%s %d from %d" % (k, c[k][0], c[k][1]) for k, _ in CHANNELS if c[k][0]]
+def line(c, wram=False):
+    n, first = c.get("wram_safe", (0, 0))
+    more = "; wram_safe %d from %d, not judged" % (n, first) if n and not wram else ""
+    if not differs(c, wram):
+        return "identical (%d frames, spcio %d blocks)%s" % (c["frames"], c["spcio"][1], more)
+    parts = ["wram_safe %d from %d" % (n, first)] if n and wram else []
+    parts += ["%s %d from %d" % (k, c[k][0], c[k][1]) for k, _ in CHANNELS if c[k][0]]
     if c["spcio"][0]:
         parts.append("spcio from block %d (frame %d)" % (c["spcio"][2], c["spcio"][1]))
     if c["len_a"] != c["len_b"]:
         parts.append("length %d / %d" % (c["len_a"], c["len_b"]))
-    return "differ: " + ", ".join(parts)
+    return "differ: " + ", ".join(parts) + more
 
 
 def default_workers():
@@ -973,7 +1003,7 @@ def run(a):
     for s in a.b:
         base += ["--b", s]
     for flag, on in (("--keep-frames", a.keep_frames), ("--no-warm", a.no_warm), ("--fresh-base", a.fresh_base), ("--no-store", a.no_store),
-                     ("--wait-states", a.wait_states)):
+                     ("--wait-states", a.wait_states), ("--wram", a.wram)):
         base += [flag] if on else []
     if a.ids:
         base += ["--ids", a.ids]
@@ -1099,7 +1129,7 @@ def summary(a):
                 wrong("%s was recorded on another ROM than the file before it" % fn)
             expect.update({k: v for k, v in rows.items() if not sample or k in known})
             erom = rom_
-        a.expect = ", ".join(os.path.relpath(f, ROOT).replace("\\", "/") if os.path.isabs(f) else f for f in files)
+        a.expect = ", ".join(short_path(f) for f in files)
         if erom and man and names[0] in man["roms"] and man["roms"][names[0]]["rom"] != erom:
             (print if a.other_rom else wrong)("%s was recorded on ROM %s, the results are from %s" % (a.expect, erom, man["roms"][names[0]]["rom"]))
         wrong("no row in %s" % a.expect, [i for i in order if i not in expect])
@@ -1112,7 +1142,7 @@ def summary(a):
     wrong("more than one record", [i for i in order if i in recs and len(recs[i][0]) > 1])
     if not a.ids:
         wrong("a record, but not in the list", sorted(set(recs) - known))
-    tot, chk, failed, norom, nb = {n: [0, 0, 0] for n in names}, [0, 0], [], [], 0
+    tot, chk, failed, norom, nowram, nb = {n: [0, 0, 0] for n in names}, [0, 0], [], [], [], 0
     for jid in order:
         good, errs = recs.get(jid, ([], []))
         if not good:
@@ -1136,18 +1166,23 @@ def summary(a):
                     continue
                 t = tot[name]
                 bad_here = un.get("base") or un.get(name)
-                t[2 if bad_here else 1 if differs(c) else 0] += 1
-                got = result_row(c)
+                t[2 if bad_here else 1 if differs(c, a.wram) else 0] += 1
+                if a.wram and "wram_safe" not in c:
+                    nowram.append(jid)
+                got = result_row(c, a.wram or bool(expect) and len(expect.get(jid, ())) > len(CHANNELS) + 2)
                 if rows.setdefault(name, got) != got:
                     wrong("records that contradict each other on ROM %s" % name, [jid])
                 note = ""
                 if expect is not None and jid in expect:
+                    if len(expect[jid]) < len(got):     # a file without wram_safe: with --wram there must be no difference
+                        expect[jid] = expect[jid] + ["="] * (len(got) - len(expect[jid]))
                     ok = got == expect[jid] and not bad_here
                     chk[0 if ok else 1] += 1
                     note = ("  [as expected]" if ok else "  [FAILED, see above]" if bad_here else
                             "  [EXPECTED %s, GOT %s]" % (" ".join(expect[jid]), " ".join(got)))
-                print("%-28s %-6s %s%s" % (jid, name, line(c), note))
+                print("%-28s %-6s %s%s" % (jid, name, line(c, a.wram), note))
     wrong("no result for a wanted ROM", dict.fromkeys(norom))
+    wrong("--wram, and wram_safe was not recorded ([emulator] wram_exclude)", dict.fromkeys(nowram))
     wrong("did not do what the job says (FAILED above)", dict.fromkeys(failed))
     for name, (same, diff, f) in tot.items():
         print("%s: %d identical, %d differ%s" % (name, same, diff, ", %d failed" % f if f else ""))
@@ -1164,8 +1199,8 @@ def summary(a):
         if len(names) != 1:
             raise SystemExit("summary --write-expect: give --b NAME")
         with open(a.write_expect, "w", encoding="utf-8", newline="\n") as f:
-            f.write("# rom %s\n# id\t%s\n" % (man["roms"][names[0]]["rom"], "\t".join(["frames"] + [k for k, _ in CHANNELS] + ["spcio"])))
-            f.writelines("\t".join([i] + list(result_row(recs[i][0][0][names[0]]))) + "\n" for i in order)
+            f.write("# rom %s\n# id\t%s\n" % (man["roms"][names[0]]["rom"], "\t".join(["frames"] + [k for k, _ in CHANNELS] + ["spcio"] + (["wram_safe"] if a.wram else []))))
+            f.writelines("\t".join([i] + list(result_row(recs[i][0][0][names[0]], a.wram))) + "\n" for i in order)
         print("%s: %d row(s) written" % (a.write_expect, len(order)))
     for w, ids in bad:
         print("PROBLEM: %s%s" % (w, ": %d job(s): %s" % (len(ids), ", ".join(ids)) if ids else ""))
@@ -1268,7 +1303,7 @@ def job_features(j, rows):
     out += ["field " + k for k in j if k not in fixed] + (["field pokes"] if j.get("pokes") else [])
     for name, row in sorted(rows.items()):
         if row:
-            ch = [k for k, v in zip([c for c, _ in CHANNELS] + ["spcio"], row[1:]) if v != "="] + (["length"] if "/" in row[0] else [])
+            ch = [k for k, v in zip([c for c, _ in CHANNELS] + ["spcio", "wram_safe"], row[1:]) if v != "="] + (["length"] if "/" in row[0] else [])
             out.append("%s: %s" % (name, "differs in " + "+".join(ch) if ch else "identical"))
     return out
 
@@ -1357,6 +1392,7 @@ def main(argv=None):
         p.add_argument("--b", action="append", default=[], help="NAME=ROM, repeatable; none: ROM A alone")
         p.add_argument("--ids", help="only these job ids (comma-separated, or @FILE: one per line)")
         p.add_argument("--keep-frames", action="store_true", help="keep the per-frame arrays of every job")
+        p.add_argument("--wram", action="store_true", help="judge the channel wram_safe too")
         p.add_argument("--no-warm", action="store_true", help="no warm-up run")
         p.add_argument("--fresh-base", action="store_true", help="play the original too, although its results are stored, and "
                        "fail when they are not the stored ones")
@@ -1385,6 +1421,7 @@ def main(argv=None):
                    "row that is not all `=` first). Nothing is written when anything is wrong")
     p.add_argument("--other-rom", action="store_true", help="allow --expect rows recorded on another build of the moved ROM: "
                    "a changed row then needs a look, not always a fix")
+    p.add_argument("--wram", action="store_true", help="judge the channel wram_safe too; with --write-expect: write its column")
     p.add_argument("--ids", help="check only these jobs (comma-separated, or @FILE); the output says PARTIAL")
     p.add_argument("--partial", action="store_true", help="check only the jobs with a record; the output says PARTIAL")
     p = sub.add_parser("lint")

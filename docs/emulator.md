@@ -62,7 +62,7 @@ Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc
 
 The region comes from the header of the cartridge: a European game runs with 312 lines and 50 frames a second. All counts are in frames, so an input script is
 good for one version of a game only.
-`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both ([relocation.md](relocation.md#3-compare)).
+`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both, or else the first byte that is not the same on its way to the PPU ([relocation.md](relocation.md#3-compare)).
 
 Each comparison writes to a folder of its own. When a second one starts while the first is running, it takes the next free name (`compare-2`) and says so; `--name` chooses one. The
 same holds for `diverge.py`.
@@ -145,12 +145,18 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
   a long job is played on all moved ROMs at once.
 - **A worker that dies** (the emulator's core can crash) is started again, up to `--respawns` times, and its job goes back to the others. A job without a result makes
   `run` and `summary` fail; the same command runs the rest.
+- **Work RAM** is the channel `wram_safe`: everything but the ranges of `[emulator] wram_exclude`. Without that list it is not recorded. A difference is shown ("not judged") and
+  does not fail a job unless `--wram` is given to `run`, `summary` or `movedcheck.py`: jobs reach pointer cells that no script reached before, and those belong in the list first.
+  `summary --wram --write-expect FILE` writes the column too, and a file that has it is compared with it every time.
+- **Many jobs differ?** `python tools/emu/firstdiff.py OUT --states DIR --b rot=ROM` plays each of them again on both ROMs around the first differing frame and groups them by
+  the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
 - `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
 
 ## Start states
 
 A save state belongs to the ROM it was made on. `mkstate.py --rom ROM --states DIR` makes each ROM its own by the same steps:
-the input scripts named in the profile (`[emulator] boot`), whose `save NAME` lines are the states, and the recipes of the plug-in.
+the input scripts named in the profile (`[emulator] boot`), whose `save NAME` lines are the states, and the recipes of the plug-in. A script that ends before one of its `save` lines, or a step that fails, is an error that names the states that are missing; the others are made, and
+`DIR/made.json` lists both. A state file that is missing, empty or cut short is an error for the job that starts from it.
 
 ## The sample
 

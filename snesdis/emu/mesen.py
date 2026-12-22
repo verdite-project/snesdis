@@ -291,6 +291,7 @@ class Mesen:
         self._scripts = []
         self._loaded = False
         self._trace_on = False
+        self._state_loaded = False                   # the core has said so (_notify)
         atexit.register(self._at_exit)
 
     def set_port2(self, port2):
@@ -420,7 +421,7 @@ class Mesen:
         if debugger:
             self._wait_for(self._stopped.is_set, "stop at the first instruction of the loaded ROM")
         if state:
-            d.LoadStateFile(os.path.abspath(state).encode("utf-8"))
+            self.load_state(state)
 
     def run(self, on_frame, max_frames, poll=0.005, timeout=None):
         """Run until on_frame returns True or max_frames more frames have completed.
@@ -456,11 +457,21 @@ class Mesen:
     def save_state(self, path):
         """Savestate now. Only between run() calls (the emulator is paused at an instruction boundary)."""
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        if os.path.exists(path):
+            os.remove(path)
         self.dll.SaveStateFile(os.path.abspath(path).encode("utf-8"))
+        if not os.path.isfile(path) or not os.path.getsize(path):
+            raise RuntimeError("the savestate was not written: %s" % path)
 
     def load_state(self, path):
-        """Load a savestate. Only before the first run() or between run() calls."""
+        """Load a savestate. Only before the first run() or between run() calls. The core says nothing when the file is
+        missing or no whole state: the machine then stays as it was. Its notification tells."""
+        if not os.path.isfile(path):
+            raise RuntimeError("no savestate %s" % path)
+        self._state_loaded = False
         self.dll.LoadStateFile(os.path.abspath(path).encode("utf-8"))
+        if not self._state_loaded:
+            raise RuntimeError("not a savestate, or not a whole one: %s" % path)
 
     def reset_cdl(self):
         self.dll.ResetCdl(MEM_PRGROM)
@@ -482,6 +493,8 @@ class Mesen:
         if ntype == N_CODE_BREAK:
             self._hold()
             return
+        if ntype == N_STATE_LOADED:
+            self._state_loaded = True
         if ntype != N_PPU_FRAME_DONE or self._finished or self._on_frame is None:
             return
         try:

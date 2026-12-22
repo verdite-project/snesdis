@@ -38,6 +38,9 @@
                       A fill run that ends an object is taken only when db/unread_fill.txt marks
                       it unread (tools/dis/unreadfill.py); cdl=FILE decides from that Mesen
                       code/data log of the original instead, cdl=none takes no such run.
+    --moved [NAME=SPEC ...]
+                      several shifted ROMs side by side, by default rot=rotate and pad=pad=16,data=16, in
+                      <build-dir>-NAME; the last line speaks for all of them
     --mod             modified build (docs/database.md): take the asset tree as it is, accept codec
                       ranges that differ from the ROM in content and size (what follows moves, the
                       references follow the link), fix the header checksum, print a report of what
@@ -71,6 +74,7 @@ import shutil
 import subprocess
 import sys
 import time
+from snesdis.cli import command
 from concurrent.futures import ThreadPoolExecutor
 
 
@@ -937,6 +941,30 @@ NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding n
                  "and a `unit` or `fixed` line keeps its bytes together")
 
 
+def moved(args):
+    """The builds of --moved, each a process of its own; their output one after the other, and a line for all."""
+    kinds = dict(x.split("=", 1) for x in args.moved) or {"rot": "rotate", "pad": "pad=16,data=16"}
+    more = ["--jobs", str(max(1, args.jobs // len(kinds)))]
+    for flag, on in (("--strict-assets", args.strict_assets), ("--no-assets", args.no_assets), ("--clean", args.clean), ("--map", args.map), ("-q", args.q)):
+        more += [flag] if on else []
+    more += ["--assets", args.assets] if args.assets else []
+    more += ["--expand", str(args.expand)] if args.expand else []
+    for m in args.move:
+        more += ["--move", m]
+
+    def one(name):
+        return subprocess.run(command("build", "--build-dir", "%s-%s" % (args.build_dir, name), "--shift", kinds[name], *more),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    with ThreadPoolExecutor(len(kinds)) as pool:
+        done = dict(zip(kinds, pool.map(one, kinds)))
+    for name, r in done.items():
+        print("== %s (%s)\n%s" % (name, kinds[name], r.stdout.rstrip()))
+    bad = [n for n, r in done.items() if r.returncode]
+    good = [n for n in kinds if n not in bad]
+    print("MOVED BUILDS %s" % ("OK: " + ", ".join(good) if not bad else "FAILED: " + ", ".join(bad) + (" (OK: %s)" % ", ".join(good) if good else "")))
+    return 1 if bad else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build-dir", default=os.path.join(ROOT, "build", "default"))
@@ -949,11 +977,18 @@ def main(argv=None):
     ap.add_argument("--map", action="store_true")
     ap.add_argument("-q", action="store_true")
     ap.add_argument("--shift", metavar="SPEC")
+    ap.add_argument("--moved", metavar="NAME=SPEC", nargs="*")
     ap.add_argument("--mod", action="store_true")
     ap.add_argument("--assets", metavar="DIR")
     ap.add_argument("--expand", metavar="SIZE", type=lambda v: int(v, 0))
     ap.add_argument("--move", metavar="FILE=BANK", action="append", default=[])
     args = ap.parse_args(argv)
+    if args.moved is not None:
+        if args.shift or args.mod or args.write_src:
+            ap.error("--moved does not go with --shift, --mod or --write-src")
+        if any("=" not in x for x in args.moved):
+            ap.error("--moved wants NAME=SPEC (rot=rotate)")
+        return moved(args)
     drop_outputs(args)
     args.moves, args.out = {}, None
     for spec in args.move:

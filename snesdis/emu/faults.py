@@ -484,7 +484,7 @@ def play_one(pl, fault, folder, job, base, row, full):
         ls = [t for t in ls if len(t) == 4][w.at + off:]
         w.feed_video = [(int(t[1], 16), int(t[2], 16), int(t[3])) for t in ls]
         import numpy as np
-        rows = np.zeros((len(ls), 11), dtype=np.uint64)
+        rows = np.zeros((len(ls), w.base.shape[1]), dtype=np.uint64)
         n = min(len(ls), len(w.base) - w.at)
         rows[:n] = w.base[w.at:w.at + n]            # the other channels are compared at the end of the run
         for i, v in enumerate(w.feed_video):
@@ -499,9 +499,9 @@ def play_one(pl, fault, folder, job, base, row, full):
     w = Watch(base[1], row, pl.home)            # the whole run, every channel: at which frame it shows first
     if w.feed(arr):
         return w.caught, w.at
-    got = jobcmp.result_row(jobcmp.compare(base[1], arr, base[2], spcio))
+    got = jobcmp.result_row(jobcmp.compare(base[1], arr, base[2], spcio), len(row) > len(jobcmp.CHANNELS) + 2)
     if got != row:
-        names = ["frames"] + [k for k, _ in jobcmp.CHANNELS] + ["spcio"]
+        names = ["frames"] + [k for k, _ in jobcmp.CHANNELS] + ["spcio", "wram_safe"]
         k = [i for i, (x, y) in enumerate(zip(got, row)) if x != y]
         return "row: " + ", ".join("%s %s for %s" % (names[i], got[i], row[i]) for i in k), len(arr)
     if res.get("unmet"):

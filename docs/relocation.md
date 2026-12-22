@@ -16,6 +16,7 @@ A source is relocatable when code and data can move and every address follows. T
 ```
 python tools/build.py --build-dir build/rot --shift rotate              # the first file of each bank goes to its end
 python tools/build.py --build-dir build/pad --shift pad=16,data=16      # 16 bytes before routines and data, where there is room
+python tools/build.py --build-dir build/x --moved                      # both at once, in build/x-rot and build/x-pad; one last line for both
 python tools/build.py --build-dir build/one --shift rotate,areas=BANK_C1     # one bank: to narrow a fault down
 python tools/build.py --build-dir build/at  --shift pad=16,at=C6:4000        # one place
 python tools/build.py --build-dir build/r256 --shift rotate=256              # everything moves by a multiple of 256: see "Fault or timing?"

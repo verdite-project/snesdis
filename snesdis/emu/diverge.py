@@ -55,13 +55,18 @@ def record(rom, inputs, start, frames, out):
         m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
     if start:
         m.run(on_frame, start)
+    log_from_here(m, out)
+    m.run(on_frame, frames)
+    m.trace_stop()
+    m.close()
+
+
+def log_from_here(m, out):
+    """Start the log of a stopped emulator (or at a frame end), with the work RAM beside it (Memory)."""
     with open(out + ".wram", "wb") as f:
         f.write(m.wram())
     m.trace_options(FORMAT)
     m.trace_start(out)
-    m.run(on_frame, frames)
-    m.trace_stop()
-    m.close()
 
 
 class Back:
@@ -395,16 +400,21 @@ def say(passed):
         print("  pointer carry (%s): %d time(s), passed over" % (what, n))
 
 
-def picture(a, logs, la, lb, pa, pb):
-    """Print the first difference in what the two logs send to the PPU -> is there one?"""
+def picture(roms, logs, la, lb, pa, pb):
+    """The first difference in what the two logs send to the PPU, as other_picture gives it."""
     sent = []
-    for rom, log, lines, p in ((a.a, logs[0], la, pa), (a.b, logs[1], lb, pb)):
+    for rom, log, lines, p in zip(roms, logs, (la, lb), (pa, pb)):
         with open(rom, "rb") as f, open(log + ".wram", "rb") as g:
             mem = Memory(f.read(), g.read())
         for i in range(len(p)):
             mem.step(i, lines(i))
         sent.append(mem.sent)
-    r = other_picture(sent[0], sent[1], pa, pb)
+    return other_picture(sent[0], sent[1], pa, pb)
+
+
+def say_picture(a, logs, la, lb, pa, pb):
+    """Print that difference -> is there one?"""
+    r = picture((a.a, a.b), logs, la, lb, pa, pb)
     if r is None:
         return False
     x, y, k = r
@@ -448,7 +458,7 @@ def window(a, start, frames, d, entries):
         stopped = [n for n, lines, p in (("A", la, pa), ("B", lb, pb)) if " STP" in lines(len(p) - 1)]
         if stopped:
             raise SystemExit("the processor of %s stopped (STP) with the same instructions behind it in both" % " and ".join(stopped))
-        return ("shown" if picture(a, logs, la, lb, pa, pb) else "same"), None
+        return ("shown" if say_picture(a, logs, la, lb, pa, pb) else "same"), None
     return "out" if r[0] < 2 and r[1] < 2 and start else "here", (r, la, lb, len(pa), len(pb))
 
 

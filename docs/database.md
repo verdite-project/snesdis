@@ -292,6 +292,7 @@ python tools/build.py --build-dir build/x
 | `--strict-assets`, `--no-assets` | all codec ranges from their files; none |
 | `--mod [--assets DIR]` | a changed game |
 | `--shift SPEC` | moved code and data ([relocation.md](relocation.md)) |
+| `--moved [NAME=SPEC ...]` | several such ROMs side by side in `<build-dir>-NAME`, by default `rot=rotate` and `pad=pad=16,data=16`; the last line, `MOVED BUILDS OK` or `FAILED`, and the exit status speak for all of them (`make moved`) |
 | `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. **Not a proof:** bank numbers that are computed or stand in data are not found |
 
 A build first removes the ROM, the shift map and the reports of the one before. A moved or modified ROM is called `<name>.unchecked.sfc` until its build has passed, and keeps that name

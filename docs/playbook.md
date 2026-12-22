@@ -367,6 +367,7 @@ that no moved ROM has run is listed by name.
 - *Start states cannot be carried over.* A save state holds return addresses and pointers of the ROM it was made on.
   Make it on each ROM by the same steps (`mkstate.py`).
 - *A crash can look identical*, when both ROMs crash, or the screen is black in both. The `require` list catches it.
+- *Many differing jobs are few faults.* `firstdiff.py` groups them by the instruction at which they leave the original's path.
 - *An expected difference can hide a new one.* The expected table therefore holds the exact frames and channels, not "differs".
 - *For each fault keep the smallest case that shows it*, as a job, and the line that puts it back. It costs seconds in every later run.
 - *A fault nobody reads is caught by nobody.* `faults.py fields` counts the address fields a list reads. The others rest on the static check alone.
