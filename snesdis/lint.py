@@ -24,6 +24,7 @@ from snesdis import profile as gameprofile
 
 from snesdis import c816
 from snesdis.c816 import fa, canon, to_off
+from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.db import Problem, ROOT
 from snesdis.trace import run as tracemod
@@ -190,6 +191,29 @@ def dead_ptrfields(database, prog, out):
                 break
 
 
+def half_banks(prog, g, out):
+    """Data in the upper half of a bank that is reached through a mirror which shows only that half ($00-$3F, $80-$BF),
+    in a file that a moved or modified build may put into the lower half: one warning for each file and mirror."""
+    from snesdis.build import shiftcheck
+    room = {r.off: a for a in g.areas for r in a[5]}
+    found = {}
+    for f in shiftcheck.symbolic_fields(prog, g)[0]:
+        t = f.target
+        if t is None or t >= M.size or prog.kind[t] or M.whole_bank(f.addr >> 16) or to_off(f.addr) != t:
+            continue
+        reg = prog.region_of(t)
+        if room[reg.off][1] & 0xFFFF < 0x8000 and not getattr(reg, "fixed", False):
+            found.setdefault((reg.off, f.addr >> 16), []).append((t, f.site))
+    for (off, bank), sites in sorted(found.items()):
+        reg = prog.region_of(off)
+        t, site = min(sites)
+        half = reg.start & 0xFF0000 | 0x8000
+        cut = "cut the file at %s and give the upper part run=%02X" % (fa(half), bank) if reg.start < half else "give it run=%02X" % bank
+        out.append(Problem("warning", os.path.join(prog.db.dir, "modules.txt"), reg.line, "%s has no run=, and %d address(es) reach its data "
+                           "through bank $%02X, which shows only the upper half (first: %s, from %s): a moved build may put it into the lower half; %s" % (
+                               reg.path, len(sites), bank, fa(canon(t)), fa(canon(site)), cut)))
+
+
 def code_overlaps(database, out):
     prev = None
     for c in database.code:
@@ -221,6 +245,7 @@ def main(argv=None):
     code_overlaps(database, extra)
     align_checks(database, prog, g, extra)
     dead_ptrfields(database, prog, extra)
+    half_banks(prog, g, extra)
     codec_labels_fresh(database, extra)
     from snesdis import unrefcheck
     unref_notes = unrefcheck.check(prog, extra, Problem)

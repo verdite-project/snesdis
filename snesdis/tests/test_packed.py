@@ -256,5 +256,61 @@ class CodecPointers(Case):
         self.ok("unknown form 'ptr24 lim=80'", "reloc", code=1)
 
 
+MIRROR = SOURCE[:SOURCE.index("main:   rep")] + r"""main:   rep #$30
+.a16
+.i16
+        ldx #$0000
+        lda f:$820000 + .loword(high),x
+@loop:  bra @loop
+nmi:    rti
+.segment "B1"
+        .faraddr $820000 + .loword(high2)
+        .addr .loword(high3)
+        .faraddr whole
+.segment "B2"
+low:    .res $8100, $44
+high:   .byte "HIGH"
+        .res $100, $55
+high2:  .byte "SECOND"
+        .res $100, $66
+high3:  .byte "THIRD"
+.segment "B3"
+        .res $9000, $77
+whole:  .byte "WHOLE"
+""" + toyrom.HIROM_HEAD
+
+
+class Mirror(Case):
+    """Data in the upper half of a bank, read through bank $82, which shows nothing else of it."""
+    BANK2 = "C2:0000-C3:0000 data data/bank2.s"
+
+    def lint(self, *files):
+        seeds = ["seed 00:8000 m8 x8 t1 entry", "ptrfield C1:8000 ptr24", "ptrfield C1:8003 ptr16 bank=82", "ptrfield C1:8005 ptr24"]
+        self.game = g = toyrom.Game(seeds, source=MIRROR, hirom=True)
+        self.addCleanup(g.close)
+        g.write("db/modules.txt", toyrom.HIROM_MODULES.replace(self.BANK2, "\n".join(files)))
+        self.ok("", "trace")
+        self.ok("", "reloc")
+        return [line for line in self.ok(r"lint: 0 error\(s\)", "lint").splitlines() if "has no run=" in line]
+
+    def test_warning(self):
+        found = self.lint("C2:0000-C2:7000 data data/bank2.s", "C2:7000-C3:0000 data data/bank2_2.s")
+        self.assertEqual(len(found), 1, found)                              # and none for C3, reached through $C3
+        self.assertRegex(found[0], r"modules\.txt:\d+: warning: data/bank2_2\.s has no run=, and 3 address\(es\) .* bank \$82, .*"
+                                   r"first: C2:8100, from C0:80.*cut the file at C2:8000 and give the upper part run=82")
+        # what the warning is about: every check of the moved ROM is content, and bank $82 does not show the data
+        self.ok("SHIFTED BUILD OK", "build", "--build-dir", "build/r", "--shift", "rotate,areas=BANK_C2")
+        self.assertLess(int.from_bytes(self.rom("r")[0x18000:0x18003], "little"), 0x828000)
+
+    def test_a_file_of_the_upper_half(self):
+        found = self.lint("C2:0000-C2:8000 data data/bank2.s", "C2:8000-C3:0000 data data/bank2_2.s")
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].endswith("; give it run=82"), found)
+
+    def test_no_warning(self):
+        self.assertEqual(self.lint("C2:0000-C2:8000 data data/bank2.s", "C2:8000-C3:0000 data data/bank2_2.s run=82"), [])
+        self.assertEqual(self.lint("C2:0000-C2:8000 data data/bank2.s", "C2:8000-C3:0000 data data/bank2_2.s fixed"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
