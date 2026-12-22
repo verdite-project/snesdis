@@ -18,6 +18,7 @@ python tools/build.py --build-dir build/rot --shift rotate              # the fi
 python tools/build.py --build-dir build/pad --shift pad=16,data=16      # 16 bytes before routines and data, where there is room
 python tools/build.py --build-dir build/one --shift rotate,areas=BANK_C1     # one bank: to narrow a fault down
 python tools/build.py --build-dir build/at  --shift pad=16,at=C6:4000        # one place
+python tools/build.py --build-dir build/r256 --shift rotate=256              # everything moves by a multiple of 256: see "Fault or timing?"
 python tools/dis/shiftcheck.py coverage build/rot build/pad             # address fields no build changed
 ```
 
@@ -26,9 +27,25 @@ python tools/dis/shiftcheck.py coverage build/rot build/pad             # addres
 filler, every changed byte lies in an address field, and every address field, changed or not, holds the new place of what the original value
 meant. With `WARNING: nothing moved` it says nothing at all: a full ROM has no room for padding, and only `rotate` tests it. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
 
-**Room for padding** is the free end of a bank (16 or more equal `$00`/`$FF` bytes behind the last data; a table that ends in zeros looks the same: `unit` keeps it, and `audit.py --moved` finds it), then runs of 32 or more equal `$00`/`$FF` bytes. A run at the end of an object may be the tail of a
-table, so it is used only when the emulator never read it: `unreadfill.py --write --cdl FILE` records this in `db/unread_fill.txt`,
-from the code/data log of the original's runs. Without the file no such run is used. A game may fill its banks with a pattern instead: name it with a `filler` line.
+**Room for padding** is the free end of a bank (16 or more equal `$00`/`$FF` bytes), then runs of 32 or more inside it. Such bytes can also be the end of a table, and nothing in the
+ROM tells the two apart. So each run is judged, and the first line that fits decides:
+
+| The run | is |
+|---|---|
+| is named by a `filler` line in `db/seeds.txt` | room |
+| is part of a `unit` | data |
+| was watched in the emulator (`db/unread_fill.txt`, or `cdl=FILE` in the `--shift` line) | room if the original never read it, data if it did |
+| starts at a label: something points at it | data |
+| comes right behind code, or behind data whose end is known (typed, or a codec's) | room |
+| is `$FF` behind untyped data | room, **with a `WARNING` that names it**: empty ROM is `$FF`, but nothing proves it here |
+| is `$00` behind untyped data | data: a table that ends in zeros looks the same |
+
+A build that lacks room names the runs it did not take. Every such line ends with the two lines to choose from, `filler` or `unit`: look who reads the bytes, and write one of them.
+A run in front of a label or of typed data is used only when the emulator never read it. `unreadfill.py --write --cdl FILE` writes `db/unread_fill.txt`
+from the code/data log of the original's runs. "Never read" speaks for these runs only; the more of the game they play, the more it is worth. A game may fill its banks with a pattern instead: name it with a `filler` line.
+
+**Data over a bank edge.** The first half has to stay at the end of its bank and the second at the start of the next. A `unit` line over the whole block says so: the moved build then leaves the banks' edge
+alone, and any build that parts the halves is an error. Without the line the build only warns, `data that may be one block across a bank edge was parted`, when untyped data without a name goes on in the next bank.
 
 A bank without room does not move, and a bank that is one file does not rotate. The build says `not shifted for want of room` for the first,
 and fails with `NOTHING MOVED` when no byte moved at all, but **read how many bytes moved, and in which banks**, before you call a comparison a proof.
@@ -97,9 +114,26 @@ Write each one down with its evidence. "Probably timing" is not evidence.
 causes that are no fault of the build: a 16-bit read at the last byte of a bank takes its second byte from the next bank, at another memory speed; and code that
 steps a pointer with `inc lo / bne / inc hi` runs the last instruction where the low byte wraps, which depends on the address. To tell, do not argue, measure:
 
-1. `--shift rotate,areas=BANK_8D` moves one bank only. Play one build for each bank; the banks that differ are the ones to look at.
-2. Switch fast ROM off in both ROMs (the value written to `$420D`; patch copies, not the build). A difference that is gone came from memory speed.
-3. Split the file in `db/modules.txt` (in a copy of the game) where the cut moves everything by a multiple of 256. Low bytes stay, so the second cause is gone too.
+1. **Which bank?** `--shift rotate,areas=BANK_8D` moves one bank only. Play one build for each bank; go on with those that differ.
+2. **Which instruction?** Run `diverge.py` on that build, at the first differing frame. It passes over what comes from timing alone, and counts it: an interrupt that comes some
+   instructions earlier or later, a loop that waits without storing anything, and the step of the upper byte of a pointer (`pointer carry`, with the address and the cell). `--strict` passes over nothing.
+   - It stops at an address that is the same in both ROMs, or in data: a fault. Use the table above.
+   - It stops in a loop that reads `$2140-$2143` or `$4212` and counts its rounds: the main processor was early or late there. That is timing, or follows from it.
+   - It passed over carries and stops where a counter or a random number has another value: probably timing; step 3 decides.
+3. **Does it depend on the low bytes?** Build the same bank with `--shift rotate=256,areas=BANK_8D`. Every byte moves by a multiple of 256, so every low byte of an address stays, carries come at the same places,
+   and nearly all page crossings too. Compare again.
+
+   | `rotate` | `rotate=256` | |
+   |---|---|---|
+   | differs | the same | the difference depends on the low bytes: timing, or a test of low address bits (`align`). With the carries that `diverge.py` listed it is explained |
+   | differs | differs | not the carries. A fault, until something else explains it |
+   | the same | differs | a fault in something only this cut moved or parted |
+
+4. **Memory speed.** Switch fast ROM off in both ROMs (the value written to `$420D`; patch copies, not the build). A difference that is gone came from there.
+
+What `rotate=256` cannot tell you: it cuts the bank at other places than `rotate`, so look in `shift-report.txt` whether the bytes you suspect moved in both. An address of which only the *low* byte is
+missing in the database is right by luck in this build, so it replaces neither of the other two. It needs three places to cut that are a multiple of 256 apart, or free space; the build lists the banks
+where it found none (`not moved`). Another multiple can be given (`rotate=16`).
 
 What is left after these is a fault until something else explains it.
 

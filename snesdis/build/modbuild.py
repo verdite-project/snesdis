@@ -34,7 +34,7 @@ from snesdis import profile as gameprofile
 from snesdis.c816 import fa, canon, to_off
 from snesdis.build import overlays
 from snesdis.mapping import M
-from snesdis.source.gen import long_form
+from snesdis.source.gen import FREE, long_form
 
 COMPLEMENT = 0x1C           # checksum complement and checksum in the header ($00:FFDC, $00:FFDE)
 
@@ -506,6 +506,7 @@ class ModPlan:
                 self.errors.append(
                     "area %s has no room: the changed ranges (%s) need %d more byte(s); free: %d at the end of "
                     "the area + %d in padding runs = %d" % (name, items, need, trailing, taken, trailing + taken))
+            self.warns += g.area_notes(area, need > trailing)
 
     # emission ----------------------------------------------------------------------------------
     @staticmethod
@@ -596,7 +597,7 @@ def padding_runs(g, area, first):
         for (fo, fe) in g._fill_runs(r):
             if g._in_unit(fo, fe):
                 continue
-            if fe == stop or p.kind[fe] != 0:
+            if g.padding_run(fo, fe, stop) in FREE:
                 fills.append((0 if fo >= first else 1, -(fe - fo), fo, fe))
     return sorted(fills)
 

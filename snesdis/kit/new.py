@@ -250,6 +250,7 @@ def main(argv=None):
         if r:
             return r
     print("\nnext, in %s:\n  git init\n  python tools/dis/trace.py --set-run     # the code map; read what it warns about\n"
+          "  python tools/dis/dispatch.py            # where the trace stopped, with lines for db/seeds.txt\n"
           "  python tools/dis/reloc.py               # register contexts and pointers\n"
           "  python tools/build.py --build-dir build/x\n  docs/playbook.md of the toolkit has the stages after that" % root)
     return 0

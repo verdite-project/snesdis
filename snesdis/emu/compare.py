@@ -39,6 +39,14 @@ A ROM whose code has moved (padding inserted, routines relocated) legitimately d
 channels for such a ROM; `wram_safe` leaves out the stack area and the known pointer cells.
 For a ROM that should be byte-for-byte equivalent in memory too, use --strict.
 
+Without a list of excluded ranges ([emulator] wram_exclude, or --wram-exclude) nobody can say which bytes
+of a moved ROM's work RAM hold addresses. Then `wram_safe` is not judged: when B is a moved ROM (it has a
+shift-map.tsv beside it) and the channels are the default ones, the work RAM is compared and shown, the last
+line says NOT CHECKED, and the exit status speaks for the other channels. What to do about it:
+docs/emulator.md, "Work RAM of a moved ROM".
+
+Two compare.py at the same time do not disturb each other: the second one writes to compare-2_a and _b.
+
 --learn FILE: both runs additionally record a checksum per 256-byte WRAM page per frame;
 every page that differs on any frame is written to FILE in --wram-exclude syntax. Use it
 on a pair of ROMs known to behave the same (video/apu/spc equal) to find out which pages
@@ -51,7 +59,7 @@ import subprocess
 import sys
 
 from snesdis.cli import command
-from snesdis.emu.env import ROOT
+from snesdis.emu.env import P, ROOT, claim
 
 COLS = {"video": (2,), "apu": (3, 4), "spc": (5,), "wram": (6,), "wram_safe": (7,), "ppu": (8,)}
 OPTIONAL = ("ppu", "spcio")          # recorded only when asked for (run.py --ppu / --spcio)
@@ -186,6 +194,20 @@ def learn_pages(dir_a, dir_b, out):
     return pages, firsts
 
 
+UNLISTED = """  work RAM  not judged: it %s, and in a moved ROM the bytes that hold addresses have to differ. To check it:
+    tools/emu/wramptr.py decl, record, classify     says for every differing byte whether it is an address that moved (the proof)
+    --learn db/wram_exclude.txt                     writes the pages that differ here, to leave out later; then set
+                                                    [emulator] wram_exclude = "db/wram_exclude.txt" in game.toml (a shortcut)
+    docs/emulator.md, "Work RAM of a moved ROM", has both"""
+
+
+def wram_unlisted(args):
+    """True when the work RAM cannot be judged: B is a moved ROM, the default channels, and no list of cells that
+    hold addresses."""
+    moved = os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(args.b)), "shift-map.tsv"))
+    return moved and args.wram_exclude is None and not P.wram_exclude and not args.strict and args.channels == DEFAULT
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--a", required=True)
@@ -220,7 +242,13 @@ def main(argv=None):
         extra += ["--wram-pages"]
     if args.sram:
         extra += ["--sram", args.sram]
-    na, nb = args.name + "_a", args.name + "_b"
+    unlisted = wram_unlisted(args)
+    if unlisted:
+        channels.remove("wram_safe")
+    name = os.path.basename(claim(os.path.join(ROOT, "build", "emu", "runs", args.name)))
+    if name != args.name:
+        print("the name %s is in use by another compare.py; this one writes to %s" % (args.name, name))
+    na, nb = name + "_a", name + "_b"
     da = os.path.join(ROOT, "build", "emu", "runs", na)
     db = os.path.join(ROOT, "build", "emu", "runs", nb)
     try:
@@ -267,13 +295,18 @@ def main(argv=None):
         f2 = compare_frames(os.path.join(da, "frames.tsv"), os.path.join(db, "frames.tsv"), others)[0]
         for c in others:
             print("  (%-9s %s; not part of the verdict)" % (c, "identical" if f2[c] is None else "differs from frame %d" % f2[c]))
+    note = ""
+    if unlisted:
+        note = "; WORK RAM NOT CHECKED"
+        at = compare_frames(os.path.join(da, "frames.tsv"), os.path.join(db, "frames.tsv"), ["wram"])[0]["wram"]
+        print(UNLISTED % ("is the same" if at is None else "differs from frame %d on" % at))
     if args.learn:
         pages, firsts = learn_pages(da, db, args.learn)
         print("WRAM pages that ever differed: %d -> %s" % (len(pages), args.learn))
     if differs:
         f = min(differs.values())
-        print("RESULT: behaviour differs, first at frame %d (%s)" % (f, ", ".join(c for c in list(channels) + ["spcio"] * spcio if first.get(c) == f)))
+        print("RESULT: behaviour differs, first at frame %d (%s)%s" % (f, ", ".join(c for c in list(channels) + ["spcio"] * spcio if first.get(c) == f), note))
         print("  run directories kept: %s , %s" % (da, db))
         return 1
-    print("RESULT: no difference in %s over %d frames" % (",".join(list(channels) + ["spcio"] * spcio), n))
+    print("RESULT: no difference in %s over %d frames%s" % (",".join(list(channels) + ["spcio"] * spcio), n, note))
     return 0

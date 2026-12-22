@@ -11,6 +11,7 @@ python tools/emu/selftest.py       # is the harness telling the truth here? (--q
 - [Runs](#runs)
 - [Input scripts](#input-scripts)
 - [Comparing two ROMs](#comparing-two-roms)
+- [Work RAM of a moved ROM](#work-ram-of-a-moved-rom)
 - [Audit](#audit)
 - [Coverage](#coverage)
 - [Jobs](#jobs)
@@ -59,6 +60,30 @@ Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc
 | `spcio` | every value the sound CPU read from its ports, in order, whatever the frame |
 
 `diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both ([relocation.md](relocation.md#3-compare)).
+
+Each comparison writes to a folder of its own. When a second one starts while the first is running, it takes the next free name (`compare-2`) and says so; `--name` chooses one. The
+same holds for `diverge.py`.
+
+## Work RAM of a moved ROM
+
+A moved ROM keeps moved addresses in work RAM: return addresses, pointers. Those bytes *must* differ, and nobody can know them all on the first day. So as long as the game has no list of them,
+`compare.py` does not judge the work RAM of a moved ROM: the exit status comes from picture and sound, and the last line says `WORK RAM NOT CHECKED`. (B counts as moved when a `shift-map.tsv` is beside it.
+Two ROMs of one layout, `--strict`, and channels you name yourself are always compared in full.) That is enough for the first runs. Then:
+
+1. **The proof:** `wramptr.py decl`, `record` and `classify` ([relocation.md](relocation.md#4-explain-the-work-ram)) take every differing byte and say whether it is an address that moved, and to the right place.
+   What is left over is a fault, or a cell that needs a `wramptr` line.
+2. **The shortcut for every day:** let a comparison write the list, and name it in the profile.
+
+   ```
+   python tools/emu/compare.py --a baserom.sfc --b build/rot/NAME.sfc --inputs S.inp --learn db/wram_exclude.txt
+   ```
+   ```
+   [emulator]
+   wram_exclude = "db/wram_exclude.txt"
+   ```
+
+   From then on `wram_safe` compares everything but these pages, and a new difference is a failure. The list holds whole pages of 256 bytes that differed in this run, for whatever reason: **a fault that
+   was there while it learned is in the list and will not be seen again.** So learn only from a run whose picture and sound are equal, and settle the list once with `classify`.
 
 ## Audit
 

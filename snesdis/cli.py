@@ -17,6 +17,7 @@ COMMANDS = {
     "kit": ("kit.vendor", "kit.py", "the copy of this package in a game: verify, sync"),
     "setup": ("toolchain", "setup.py", "fetch and build the pinned assembler and linker"),
     "trace": ("trace.run", "dis/trace.py", "find the code from the seeds, with register widths"),
+    "dispatch": ("trace.dispatch", "dis/dispatch.py", "jumps with unknown targets, lines for them, and how much code is not traced"),
     "discover": ("trace.discover", "dis/discover.py", "propose seeds for code that nothing known reaches"),
     "reloc": ("model.reloc", "dis/reloc.py", "direct page, data bank and pointer operands for a source that can move"),
     "build": ("build.build", "build.py", "generate the source, assemble, link, compare; --shift, --mod, --move"),

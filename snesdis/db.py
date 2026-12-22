@@ -10,7 +10,7 @@ import os
 import re
 
 from snesdis import profile as gameprofile
-from snesdis.c816 import parse_addr, parse_num, parse_range, fa
+from snesdis.c816 import parse_addr, parse_num, parse_range, fa, to_off
 
 ROOT = gameprofile.current().root
 DBDIR = gameprofile.current().db_dir            # <NAME>_DB in the environment: try changes on a copy
@@ -486,7 +486,9 @@ class DB:
                 # stay in one piece -- the generator never inserts anything inside it
                 rg = self._range(t[1], path, n)
                 if rg is not None:
-                    self.units.append((rg[0], rg[1], path, n))
+                    # across a bank edge: the two ends of the banks lie side by side in the ROM, not in the addresses
+                    a, b = to_off(rg[0]), to_off(rg[1] - 1)
+                    self.units.append((rg[0], rg[0] + b + 1 - a if None not in (a, b) and b >= a else rg[1], path, n))
             elif cmd == "filler" and len(t) >= 2:
                 # filler <range>: unused space nothing reads, also when it is not one run of one byte
                 # (stripes of $00 and $FF with stray bits): a padded shifted build may take room there

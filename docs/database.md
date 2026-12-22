@@ -89,7 +89,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
 | `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`) are code addresses; `minus1` as above |
 | `codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`. It makes the seeds and the pointer fields at once |
-| `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM |
+| `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM. `dispatch.py` then counts the jump as settled |
 | `preserve <routine>` | returns with the caller's widths |
 | `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
 | `skipcall <address>` | do not follow this call target |
@@ -101,6 +101,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 ```
 python tools/dis/trace.py --check      # would the map change? writes nothing
 python tools/dis/trace.py              # write it; stops at CODE LOST (more than [trace] max_drop percent)
+python tools/dis/dispatch.py           # jumps whose targets are not known, with a line to paste for each; untraced bytes that look like code
 python tools/dis/discover.py           # propose code in the gaps
 ```
 
@@ -214,8 +215,10 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
 | `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
 
-A block of data that crosses a bank edge is written as two lines, one for each bank: a source file ends with its bank (on LoROM every 32 KB).
-No line keeps the two halves together, so do not move a bank whose last block goes on in the next one.
+A block of data that crosses a bank edge is written as two lines in `data.txt`, one for each bank: a source file ends with its bank (on LoROM every 32 KB).
+Add one `unit` line over the whole block, `unit 82:FF00-83:8100`: it keeps the halves together, and a build that parts them is an error.
+
+`unit` and `filler` also settle what equal bytes at the end of a bank are: the end of a table, or room ([relocation.md](relocation.md#1-build-moved-roms)).
 
 ## Asset manifests
 
@@ -251,10 +254,11 @@ python tools/build.py --build-dir build/x
 | `--shift SPEC` | moved code and data ([relocation.md](relocation.md)) |
 | `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. **Not a proof:** bank numbers that are computed or stand in data are not found |
 
-Exit status 0 only on `MATCH` (or `MOD BUILD OK`, `SHIFTED BUILD OK`). Files whose source did not change are not assembled again. Give each task its own build directory.
+Exit status 0 only on `MATCH` (or `MOD BUILD OK`, `SHIFTED BUILD OK`) with a database without errors. A line with an error is left out of the build; the last line is then `BUILD NOT OK`, and says whether
+the bytes match all the same. Files whose source did not change are not assembled again. Give each task its own build directory.
 
 `python tools/show.py` prints a routine with callers, callees, addresses, widths and tier (`?`, `??`), `--refs`, all uses of a RAM address, `--list`,
-`--unnamed <module>`, `--modules`. `python tools/lint.py` lists every problem in the database; an entry with an error is skipped by the build, so run it
+`--unnamed <module>`, `--modules`. `python tools/lint.py` lists every problem in the database; warnings are shown nowhere else, so run it
 always.
 
 ## Generated source

@@ -24,6 +24,9 @@ traced from another seed, is not traced; it is listed, and the next discover.py 
 it out. Exit status 1 means the trace did damage (a bad opcode, an overlap, a width
 conflict, a call into I/O, code in two banks, code running into `notcode`) or, with
 --check, that the code map would change.
+
+The last lines say how much of the ROM looks like code and is not traced, and how many jumps go to places the
+database does not know; dispatch.py lists them.
 """
 import os
 import sys
@@ -600,6 +603,9 @@ def main(argv=None):
                 print("not written (other modules; run the full trace.py): %s" % ", ".join(others))
     else:
         print("code map unchanged")
+    from snesdis.trace import dispatch
+    for line in dispatch.summary_lines(t, img, database):
+        print(line)
     print("trace time %.1fs" % (time.time() - t0))
     if t.badlog or any(t.diag[k] for k in DAMAGE_KEYS) or (dropped and not accept):
         return 1

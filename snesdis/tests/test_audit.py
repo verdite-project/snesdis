@@ -171,6 +171,28 @@ class Diverge(unittest.TestCase):
         end = [(3, "RTS"), (4, "NOP")]
         self.assertEqual(self.first(loop * 5 + end, loop * 2 + end)[:2], (4, 4))
 
+    def test_line_of_the_emulator(self):
+        """The log has the address twice, and one to four code bytes in front of the mnemonic."""
+        for head in ("8CCA26  8CCA26 $E6 $07     ", "8EE543  8EE543 $22 $1E $E4 $8E ", "8CCA28  8CCA28 $4A         ", "8CCA26  "):
+            self.assertEqual(diverge._op(head + "INC $07    A:0087"), "INC $07    A:0087")
+
+    CARRY = [(1, "INC $06"), (2, "BNE $8CCA28"), (3, "INC $07"), (4, "STA $0A"), (5, "RTS")]
+
+    def test_pointer_carry(self):
+        skip = [s for s in self.CARRY if s[0] != 3]
+        for a, b in ((self.CARRY, skip), (skip, self.CARRY)):
+            self.assertIsNone(self.first(a, b))
+            self.assertIsNone(self.first(a + b, b + a))
+
+    def test_carry_into_the_bank(self):
+        three = self.CARRY[:3] + [(6, "BNE $8CCA28"), (7, "INC $08")] + self.CARRY[3:]
+        self.assertIsNone(self.first(three, [s for s in self.CARRY if s[0] != 3]))
+
+    def test_another_counter_is_a_difference(self):
+        for other in ((3, "INC $20"), (3, "INC $06"), (3, "DEC $07"), (3, "INC $07,X")):
+            a = self.CARRY[:2] + [other] + self.CARRY[3:]
+            self.assertEqual(self.first(a, a[:2] + a[3:])[:2], (2, 2), other)
+
 
 if __name__ == "__main__":
     unittest.main()
