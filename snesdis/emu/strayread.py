@@ -424,7 +424,7 @@ def unit_for(a, b, r, j_of, bank, end_a, end_b, size, rom_a, rom_b):
         va, vb = rom_a[o] | rom_a[o + 1] << 8, rom_b[p] | rom_b[p + 1] << 8
     d = (end_a & 0xFFFF) - va
     oa, ob = M.rom_off(bank << 16 | va), M.rom_off(end_b & 0xFF0000 | vb)
-    if not 0 < d < 0x400 or oa is None or ob is None or va == vb or b.back(ob) != oa or (end_b & 0xFFFF) != (vb + d & 0xFFFF):
+    if not 0 < d < 0x400 or oa is None or ob is None or b.back(ob) != oa or (end_b & 0xFFFF) != (vb + d & 0xFFFF):
         return None
     return "unit %s-%s" % (fa(canon(oa)), fa(canon(oa + d + size)))
 
@@ -455,9 +455,13 @@ def line_for(a, b, r, j_of, bank, rom_a, rom_b, far=False):
     if r[0] is None or j_of(r[1]) is None:
         return None
     k, j = r[1], j_of(r[1])
+
+    def right(v):                                   # what is there did not move: the address is as it should be
+        o = M.rom_off(bank << 16 | v)
+        return o is None or b.back(o) == o
     if r[0] == "imm":
         v = int(a.operand[k])
-        if v != int(b.operand[j]) or a.at[k] >= RAM or M.rom_off(bank << 16 | v) is None:
+        if v != int(b.operand[j]) or a.at[k] >= RAM or right(v):
             return None
         return "ptrimm %s bank=%02X" % (fa(canon(int(a.at[k]))), bank)
     o = M.rom_off(r[2])
@@ -465,6 +469,8 @@ def line_for(a, b, r, j_of, bank, rom_a, rom_b, far=False):
     at = int(b.ea[j]) if a.ea[k] == r[2] else (int(b.pc[j]) & 0xFF0000 | int(b.operand[j] + b.x[j]) & 0xFFFF)
     p = M.rom_off(at)
     if o is None or p is None or b.back(p) != o or rom_a[o:o + 2] != rom_b[p:p + 2]:
+        return None
+    if right(rom_a[o] | rom_a[o + 1] << 8):
         return None
     if far:
         return "ptrfield %s ptr24" % fa(canon(o)) if rom_a[o + 2] == bank else None
