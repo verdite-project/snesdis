@@ -324,8 +324,9 @@ every range from the built files; an edited, longer file works in the game; and 
 
 ```
 python tools/emu/jobcmp.py lint lists/all.jsonl
+python tools/emu/movedcheck.py build/x --list lists/all.jsonl      # everything: once early, then to record results
 make sample                                              # everyday
-python tools/emu/movedcheck.py build/x --list lists/all.jsonl      # at a milestone
+python tools/emu/movedcheck.py build/x --list lists/milestone.txt  # at a milestone
 ```
 
 **A relocation is proved only for code that a moved ROM has run.** The static check covers what the database knows; an address that is computed, or
@@ -334,6 +335,25 @@ that looks like a number, is found by the ROM that uses it. So the list of jobs 
 `jobcmp.py` plays every job on the original and on each moved ROM and compares picture, sound commands, sound memory, place and video
 memory frame by frame. A difference is either a fault, to be fixed in `db/`, or it is proved harmless (timing, a stray read of the original
 that shows other bytes now) and goes in the table of expected results with its reason in the documents.
+
+**Run broadly once, early.** On a new game, as soon as a moved ROM starts and jobs can be made in bulk (one for each door, each event, each boss), run them all
+once, a few hundred frames each, power-on and loading a saved game included. That run finds the gaps while they are many. The short lists below cannot
+be chosen before it: they are made from its results and from the faults it found.
+
+**Then choose the short lists by the faults they catch** ([emulator.md](emulator.md#faults-put-back)):
+
+1. Write down every relocation fault that got past the static check, as a line that puts it back (`faults.tsv`), when it is fixed.
+2. Add made-up faults of the same kinds, picked at random over the whole ROM with a fixed seed: some to choose by, about as many to measure with.
+3. Build a moved ROM for each and play the jobs that read its bytes.
+4. Take the cheapest jobs that catch every fault of the first two kinds, fill the rest of the time with the jobs that read the most address fields
+   nobody read before, and cut each job where it stops adding.
+5. Report which of the *other* faults the list catches. Those are the only ones that say how good it is.
+
+What this showed in game A: 14 real faults and 57 made-up ones, 28 of these only to measure with. A sample of 40 jobs chosen by
+features and code (159,000 frames for each ROM) caught 9 of the 14, and 12 of the 23 measuring faults that any of 1,039 jobs catches. The sample chosen by faults has 84,000
+frames and catches 14 and 17, the milestone list 14 and 22. A job that read the bytes of a fault showed it in 414 of 463 runs, mostly within 30 frames: what a list *reads* is a good guide to
+what it catches. Two faults, one of them real, lay where no job of the 1,033 went (the detail page of the status screen; the start of the
+sound at power-on): the fault list showed the hole, and new jobs of a few minutes' work closed it. Five faults to measure with and seven to choose by are caught by no job at all; 41 % of the address fields a person or a rule had to find are never read.
 
 **Finished when** both moved ROMs give the expected result in every job; each expected difference has its reason; and the code
 that no moved ROM has run is listed by name.
@@ -346,7 +366,9 @@ that no moved ROM has run is listed by name.
   Make it on each ROM by the same steps (`mkstate.py`).
 - *A crash can look identical*, when both ROMs crash, or the screen is black in both. The `require` list catches it.
 - *An expected difference can hide a new one.* The expected table therefore holds the exact frames and channels, not "differs".
-- *For each fault keep the smallest case that shows it*, as a job. It costs seconds in every later run.
+- *For each fault keep the smallest case that shows it*, as a job, and the line that puts it back. It costs seconds in every later run.
+- *A fault nobody reads is caught by nobody.* `faults.py fields` counts the address fields a list reads. The others rest on the static check alone.
+- *A wrong bank byte cannot show in a layout that moves nothing to another bank.* Say so, or make a layout that does.
 - *Original bugs* appear here: reads past the end of a table, which now find another neighbour. Keep the bytes, document the bug.
 
 ## Stage 9: say what is not proved
@@ -370,21 +392,24 @@ Tests that take hours are not run. The budget, and the default of this method:
 |---|---|---|---|
 | after each edit of `db/` | seconds | `python tools/build.py --build-dir build/x`, `python tools/lint.py` | about 10 s |
 | before each commit | a minute | `make check` | under a minute |
-| every day, after a change that can touch an address | 3 minutes | `make sample` | 4 minutes: 40 jobs, two moved ROMs, 14 processes |
-| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh clone, a copy without `.git` | 13 minutes: 200 jobs, two moved ROMs, 14 processes |
+| every day, after a change that can touch an address | 3 minutes | `make sample` | 3 minutes: 114 jobs, 84,000 frames on each of two moved ROMs, 12 processes; 10 s when nothing changed |
+| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh clone, a copy without `.git` | 13 minutes: 286 jobs, 514,000 frames on each of two moved ROMs, 12 processes |
 
 When a check outgrows its budget, make the list smaller, not the wait longer.
 
-- **Use a sample every day.** Most of the time spent on a finished disassembly is emulator time. `jobcmp.py sample` picks
+- **Use a sample every day.** Most of the time spent on a finished disassembly is emulator time. Before any fault is known, `jobcmp.py sample` picks
   the jobs that together hold every kind of action, requirement, start state and known difference, then
-  fills up with those that run the most new code. Its output says it is a sample. It is not the proof.
-- **Keep the milestone run short too.** A list grows by habit, and most of its jobs run code that others run already. The same
-  command with a larger `--jobs` gives a shorter list with nearly the same code: in game A, 200 of 1,033 jobs held every kind of job and
-  difference and ran 174,082 of the 174,697 code bytes, in 28 % of the frames. That is the milestone list. Run the
-  whole one once, to record its results, and again only when the short one shows something new.
+  fills up with those that run the most new code. Later `faults.py choose` picks them by the faults they catch (stage 8). Its output says it is a
+  sample. It is not the proof.
+- **Keep the milestone run short too.** A list grows by habit, and most of its jobs run code that others run already. Choose the milestone list in the same way
+  with more frames, and count new code as well (`--code`). Run the whole list once, to record its results, and again only when the short one shows something new.
+- **Do not play what has passed.** A change of names or documents gives the same moved ROMs. `movedcheck.py` builds them, sees that they passed with the
+  same lists, results and tools, and says so (`--force` plays anyway).
+- **Cut jobs, do not trim them.** Most of what a job shows, it shows at its start. The first part becomes a job of its own with its own recorded result, and
+  the long one stays in the whole list.
 - **Play the original once.** Its results are stored under a key made of everything they depend on, so
   only the moved ROMs are played.
-- **Use the machine.** Jobs are handed out one at a time, the longest first, to as many processes as there are processors less two. Each needs about
+- **Use the machine.** One job on one ROM is handed out at a time, the longest first, to as many processes as there are processors less two. Each needs about
   200 MB. Start full runs when nobody waits for them, and work on in another directory: a
   run stops when the harness changes under it.
 - **Run independent checks at the same time:** build, lint and trace check, and the two moved builds, do not wait for each other.

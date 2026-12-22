@@ -1,7 +1,7 @@
 """movedcheck.py -- do the moved ROMs still behave like the original? One command from the tree to the verdict.
 
     python tools/emu/movedcheck.py DIR [--sample | --list LIST] [--layout NAME=SPEC ...] [--workers N]
-                                   [--fresh-base] [--keep-roms]
+                                   [--force] [--fresh-base] [--keep-roms]
 
 Default: the profile's sample ([emulator] sample) on two moved ROMs, `rot=rotate` and
 `pad=pad=16,data=16`. In DIR:
@@ -16,38 +16,96 @@ Default: the profile's sample ([emulator] sample) on two moved ROMs, `rot=rotate
 and at the end `jobcmp.py summary --expect auto` for every layout, against LIST_<name>.tsv beside the
 list where there is one. Exit status 0: every job did what it says and gave its recorded result (or,
 without a recorded result, was identical in every channel).
+
+The jobs start while the start states of the moved ROMs are still being made: those that begin at power-on
+first, the others as soon as their state is there.
+
+**A change of names or documents does not change the ROM.** The ROMs are always built. When they, and
+everything else the verdict depends on, are what they were at a run that passed, that is said and nothing
+is played (--force plays all the same). What it depends on is `inputs_of` below: every ROM with its shift
+map, the layouts, every file of this package, the plug-in with its sources, the emulator core, the list with
+each job and the files it names, the recorded results, the recipes of the start states. The note of a
+run that passed is build/emu/passed/<hash>.json and holds all of these; all are compared.
 """
 import argparse
 import hashlib
 import json
 import os
+import platform
+import shutil
 import subprocess
 import sys
 import time
 
+from snesdis import cli
 from snesdis.cli import command
 from snesdis.emu.env import P, ROM, ROOT
 
 from snesdis.emu import jobcmp
 
 
+def start(cmd, log):
+    f = open(log, "w", encoding="utf-8")
+    p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT)
+    f.close()
+    return p
+
 
 def together(cmds, what, logs):
     """Run commands at the same time; stop with the log of the first that fails."""
-    ps = []
-    for cmd, log in zip(cmds, logs):
-        f = open(log, "w", encoding="utf-8")
-        ps.append((subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT), f, log))
-    bad = None
-    for p, f, log in ps:
-        p.wait()
-        f.close()
-        if p.returncode and bad is None:
-            bad = log
+    finish([start(c, l) for c, l in zip(cmds, logs)], what, logs)
+
+
+def finish(ps, what, logs):
+    bad = [l for p, l in zip(ps, logs) if p.wait()]
     if bad:
-        with open(bad, encoding="utf-8", errors="replace") as f:
+        with open(bad[0], encoding="utf-8", errors="replace") as f:
             print("".join(f.readlines()[-25:]))
-        raise SystemExit("%s failed: %s" % (what, bad))
+        raise SystemExit("%s failed: %s" % (what, bad[0]))
+
+
+def expected_files(lst, name):
+    """The files with the recorded results of a list, or of the lists a sample is taken from."""
+    return [os.path.splitext(p)[0] + "_%s.tsv" % name for p in
+            (dict.fromkeys(p for p, _ in jobcmp.sample_lines(lst)) if jobcmp.sample_of(lst) else (lst,))]
+
+
+def inputs_of(lists, layouts, roms):
+    """Everything the verdict of a run depends on, as JSON values."""
+    from snesdis.emu import jobs, mesen, mkstate
+    from snesdis.kit import vendor
+    sha = lambda p: jobcmp._sha(p) if p and os.path.exists(p) else None
+    out = {"package": vendor.tree(cli.PACKAGE), "python": platform.python_version(), "original": sha(ROM), "emulator": sha(mesen.DLL_PATH),
+           "profile": sha(P.path), "plug-in": {f: sha(P.at(*f.split("/"))) for f in (P.plugin_files["emulator"],) + tuple(jobs.GAME.sources) if f},
+           "layouts": layouts, "roms": {n: [sha(r), sha(jobs.shift_map_of(r))] for n, r in roms.items()},
+           "states": mkstate.made_from(ROM, None), "lists": {}}
+    for lst in lists:
+        out["lists"][os.path.relpath(lst, ROOT).replace("\\", "/")] = {
+            "file": sha(lst), "jobs": [[j["id"], jobcmp.job_sha(j)] for j in jobcmp.load_list(lst)],
+            "expected": {n: [sha(f) for f in expected_files(lst, n)] for n in layouts}}
+    return json.loads(json.dumps(out))
+
+
+def passed_path(inputs):
+    return os.path.join(ROOT, "build", "emu", "passed", hashlib.sha1(json.dumps(inputs, sort_keys=True).encode()).hexdigest() + ".json")
+
+
+def passed(inputs):
+    """The note of an earlier run that passed with exactly these inputs, or None."""
+    try:
+        with open(passed_path(inputs), encoding="utf-8") as f:
+            x = json.load(f)
+        return x if x["inputs"] == inputs else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def note_passed(inputs, seconds):
+    p = passed_path(inputs)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"when": time.strftime("%Y-%m-%d %H:%M"), "seconds": round(seconds), "inputs": inputs}, f, indent=1)
+    os.replace(p + ".tmp", p)
 
 
 def main(argv=None):
@@ -57,10 +115,11 @@ def main(argv=None):
     ap.add_argument("--list", action="append", default=[], help="a job list instead; repeatable")
     ap.add_argument("--layout", action="append", default=[], metavar="NAME=SPEC", help="moved ROM: a name and a --shift of tools/build.py")
     ap.add_argument("--workers", type=int)
-    ap.add_argument("--fresh-base", action="store_true", help="play the original too, and compare with its stored results")
+    ap.add_argument("--force", action="store_true", help="play although these very ROMs passed before, and results that are there")
+    ap.add_argument("--fresh-base", action="store_true", help="play the original too, and compare with its stored results (implies --force)")
     ap.add_argument("--keep-roms", action="store_true", help="do not build a ROM that is there")
     a = ap.parse_args(argv)
-    lists = a.list
+    lists = [os.path.abspath(l) for l in a.list]
     if not lists:
         if not P.sample:
             raise SystemExit("the profile names no sample ([emulator] sample): give --list")
@@ -70,34 +129,63 @@ def main(argv=None):
     os.makedirs(os.path.join(d, "states"), exist_ok=True)
     t0 = time.time()
     roms = {n: os.path.join(d, n, P.output("sfc")) for n in layouts}
-    for n, spec in layouts.items():             # one after the other: each build uses every processor
-        if not (a.keep_roms and os.path.exists(roms[n])):
-            together([command("build", "--build-dir", os.path.join(d, n), "--shift", spec, "-q")], "building %s" % n,
-                     [os.path.join(d, "build_%s.log" % n)])
-        print("%-4s %s  %s" % (n, jobcmp._sha(roms[n]), spec), flush=True)
+    new = [n for n in layouts if not (a.keep_roms and os.path.exists(roms[n]))]
+    together([command("build", "--build-dir", os.path.join(d, n), "--shift", layouts[n], "-q") for n in new], "building the moved ROMs",
+             [os.path.join(d, "build_%s.log" % n) for n in new])
+    for n in layouts:
+        print("%-4s %s  %s" % (n, jobcmp._sha(roms[n]), layouts[n]), flush=True)
+    inputs = inputs_of(lists, layouts, roms)
+    force = a.force or a.fresh_base
+    before = None if force else passed(inputs)
+    if before:
+        print("PASSED BEFORE, NOTHING PLAYED: these ROMs passed %s on %s (%d s) with the same lists, recorded results, tools and emulator; "
+              "--force plays them again" % (", ".join(os.path.basename(l) for l in lists), before["when"], before["seconds"]))
+        print("OK, %.0f s" % (time.time() - t0))
+        return 0
     t1 = time.time()
+    making, logs = [], []
     if any(j.get("state") and not j.get("sram") for l in lists for j in jobcmp.load_list(l)):
-        every = {"base": ROM, **roms}
-        together([command("emu mkstate", "--rom", r, "--states", os.path.join(d, "states", n)) for n, r in every.items()],
-                 "making the start states", [os.path.join(d, "states_%s.log" % n) for n in every])
-    print("ROMs %.0f s, start states %.0f s" % (t1 - t0, time.time() - t1), flush=True)
+        from snesdis.emu import mkstate
+        states = lambda n, r: command("emu mkstate", "--rom", r, "--states", os.path.join(d, "states", n))
+        log = lambda n: os.path.join(d, "states_%s.log" % n)
+        together([states("base", ROM)], "making the start states of the original", [log("base")])
+        t1 = time.time()
+        for n, r in roms.items():
+            if not mkstate.up_to_date(r, os.path.join(d, "states", n)):
+                mkstate.clear(os.path.join(d, "states", n))
+                logs.append(log(n))
+                making.append(start(states(n, r), log(n)))
+    print("ROMs and start states of the original %.0f s" % (t1 - t0), flush=True)
     rc = 0
     for lst in lists:
         key = hashlib.sha1(json.dumps([lst, jobcmp.harness_shas(), [jobcmp._sha(r) for r in roms.values()],
                                        [jobcmp.job_sha(j) for j in jobcmp.load_list(lst)]]).encode()).hexdigest()[:10]
         out = os.path.join(d, "jobs-" + key)
+        if force:
+            shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out, exist_ok=True)
+        stop = os.path.join(out, "STOP")
+        if os.path.exists(stop):
+            os.remove(stop)
         cmd = command("emu jobcmp", "run", lst, out, "--states", os.path.join(d, "states"))
         for n, r in roms.items():
             cmd += ["--b", "%s=%s" % (n, r)]
-        cmd += (["--workers", str(a.workers)] if a.workers else []) + (["--fresh-base"] if a.fresh_base else [])
-        r = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, text=True)
-        with open(os.path.join(out, "run.txt"), "w", encoding="utf-8") as f:
-            f.write(r.stdout)
-        print("\n".join(l for l in r.stdout.splitlines() if " frames p" in l or l.startswith(("worker", "PROBLEM", "restarted"))), flush=True)
-        rc = rc or r.returncode
+        cmd += (["--workers", str(a.workers)] if a.workers else []) + (["--fresh-base"] if a.fresh_base else []) + (["--wait-states"] if making else [])
+        run = start(cmd, os.path.join(out, "run.txt"))
+        while run.poll() is None:
+            if any(p.poll() for p in making):       # a state that is never made would be waited for without end
+                open(stop, "w").close()
+                break
+            time.sleep(0.2)
+        run.wait()
+        if making:
+            finish(making, "making the start states", logs)
+            making = []
+        with open(os.path.join(out, "run.txt"), encoding="utf-8") as f:
+            print("\n".join(l for l in f.read().splitlines() if " frames p" in l or l.startswith(("worker", "PROBLEM", "restarted"))), flush=True)
+        rc = rc or run.returncode
         for n in layouts:
-            files = [os.path.splitext(p)[0] + "_%s.tsv" % n for p in
-                     (dict.fromkeys(p for p, _ in jobcmp.sample_lines(lst)) if jobcmp.sample_of(lst) else (lst,))]
+            files = expected_files(lst, n)
             known = all(os.path.exists(f) for f in files)
             same = known and all(jobcmp.load_expect(f)[1] == jobcmp._sha(roms[n]) for f in files)
             r = subprocess.run(command("emu jobcmp", "summary", out, "--list", lst, "--b", n) + (["--expect", "auto"] if known else []) +
@@ -114,5 +202,10 @@ def main(argv=None):
             print("\n".join(show + [l for l in lines if l.startswith((n + ": ", "expected results", "PROBLEM", "SAMPLE", "check", "PARTIAL"))]), flush=True)
             rc = rc or r.returncode
         print("results: %s" % out)
+    if rc == 0:
+        if inputs_of(lists, layouts, roms) == inputs:       # nothing was edited while it ran
+            note_passed(inputs, time.time() - t0)
+        else:
+            print("a file changed while this ran: the result is not kept for the next time")
     print("%s, %.0f s" % ("OK" if rc == 0 else "NOT OK", time.time() - t0))
     return rc
