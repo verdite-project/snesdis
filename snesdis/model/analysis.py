@@ -17,6 +17,7 @@ WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 import re
 
 from snesdis import c816
+from snesdis.model import packed
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, OPLEN, TERMINATORS, COND_BRANCH, to_off, canon, fa
 from snesdis.mapping import M
@@ -701,15 +702,16 @@ class Program:
         self.assets.sort(key=lambda t: t[0])
         # pointer fields (data.auto.txt): inside untyped data or codec ranges, not in code/typed data
         profile = gameprofile.current()
-        self.ptr_fields = {}          # off -> (size, target off, run bank of the value)
+        self.ptr_fields = {}          # off -> (size, target off, address the value names)
+        self.packed = {}              # off -> bank a packed pointer among them counts from (packed.py)
         covered = {}                  # byte -> start of the field that holds it
-        for (s0, e0, size, bank, file, line) in self.db.ptrfields:
+        for (s0, e0, size, bank, file, line, lin) in self.db.ptrfields:
             o0 = to_off(s0)
             if o0 is None or o0 >= M.size or (e0 - s0) % size:
                 self.problem("error", "pointer field %s: bad range" % fa(s0), file, line)
                 continue
             reg = self.region_of(o0)
-            odd = 0
+            odd, nowhere = 0, []
             for o in range(o0, o0 + (e0 - s0), size):
                 if reg is None or o + size > reg.offend or any(kind[i] for i in range(o, o + size)) or \
                         any(d.args["_off"] <= o < d.args["_end"] for d in self.datadefs) or o in self.table_at:
@@ -722,15 +724,25 @@ class Program:
                 if size == 2 and v == 0xFFFF and profile.ffff_is_end:
                     continue                        # end marker / "none" ([pointers] ffff_is_end)
                 a24 = v if size == 3 else (((bank if bank is not None else self.run_bank(o)) << 16) | v)
-                t = to_off(a24)
-                if t is None and size == 3 and profile.bank_without_base:
+                if lin is not None:
+                    a24 = packed.address(v, lin)
+                t = None if a24 is None else to_off(a24)
+                if t is None and size == 3 and profile.bank_without_base and lin is None:
                     t = to_off(M.with_base(a24))    # a bank byte without the $C0 bits (the code ORs them in)
                 if t is None or t >= self.n or self.region_of(t) is None:
+                    if lin is not None:
+                        nowhere.append(o)
                     continue
                 self.ptr_fields[o] = (size, t, a24)
+                self.packed.pop(o, None)
+                if lin is not None:
+                    self.packed[o] = lin
                 for i in range(o, o + size):
                     covered[i] = o
                 self._add_ref(t, o, "data")
+            if nowhere:
+                self.problem("warning", "pointer fields %s-%s, lin=%02X: %d of them, the first at %s, name nothing in the ROM and "
+                             "stay numbers" % (fa(s0), fa(e0), lin, len(nowhere), fa(canon(nowhere[0]))), file, line)
             if odd:
                 self.problem("warning", "pointer fields %s-%s: %d of them begin inside a field of another line; left "
                              "out" % (fa(s0), fa(e0), odd), file, line)

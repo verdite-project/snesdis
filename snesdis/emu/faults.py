@@ -59,8 +59,8 @@ STEP = 30                               # frames between two looks at the code/d
 GROUPS = ("known", "choose", "measure")
 # address kinds of shiftcheck.py that a person or a rule has to find (not the operands the decoder labels)
 OPERANDS = {"imm": ("imm16", "imm16-1", "imm-lo", "imm-hi"), "base": ("long", "abs", "abs-label"), "code": ("jumptable",)}
-DATA = ("ptr16", "ptr24", "codec16", "codec24")
-SIZE = {"long": 3, "ptr24": 3, "codec24": 3, "imm-lo": 1, "imm-hi": 1}
+DATA = ("ptr16", "ptr24", "codec16", "codec24", "packed24")
+SIZE = {"long": 3, "ptr24": 3, "codec24": 3, "packed24": 3, "imm-lo": 1, "imm-hi": 1}
 
 
 # ---- the fault file and the faulty ROMs ---------------------------------------------------------

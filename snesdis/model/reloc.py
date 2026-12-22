@@ -16,6 +16,7 @@ entry at a routine start). The propagation crosses modules, so it always rewrite
 See tools/snesdis/model/regs.py for the method.
 """
 import os
+import re
 import sys
 import time
 import collections
@@ -28,6 +29,7 @@ from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.trace import run as tracemod
 from snesdis.model import analysis
+from snesdis.model import packed
 from snesdis.model import regs
 from snesdis.model import ptrs
 
@@ -148,19 +150,30 @@ def render_operands(database, prog, found):
 
 
 def codec_pointer_fields(prog):
-    """Pointer words inside codec ranges that the codec itself writes from labels (its text form
-    rebuilds them), so they must follow the link: [(image offset, n words, bank, why)]."""
-    fields = codecreg.current().pointer_fields(gameprofile.current().read_rom())
+    """Pointers inside codec ranges that the codec itself writes from labels (its text form
+    rebuilds them), so they must follow the link: [(image offset, n fields, size, type as in data.auto.txt, why)]."""
+    rom = gameprofile.current().read_rom()
     runs = []
-    for (a, t, why) in sorted(fields):
+    for (a, t, why, *form) in sorted(codecreg.current().pointer_fields(rom)):
+        form = form[0] if form else "ptr16"
+        m = re.fullmatch(r"ptr16|ptr24(?: lin=([0-9A-Fa-f]{2}))?", form)
+        if m is None:
+            raise SystemExit("codec pointer field %s (%s): unknown form %r (want ptr16, ptr24 or ptr24 lin=BB)" % (fa(a), why, form))
         o = to_off(a)
         if o is None:
             continue
-        bank = t >> 16
-        if runs and runs[-1][0] + 2 * runs[-1][1] == o and runs[-1][2] == bank and runs[-1][3] == why:
+        size = 2 if form == "ptr16" else 3
+        if size == 2:
+            form = "ptr16 bank=%02X" % (t >> 16)
+        else:
+            v = int.from_bytes(rom[o:o + 3], "little")
+            is_ = packed.address(v, int(m[1], 16)) if m[1] else M.with_base(v) if to_off(v) is None and gameprofile.current().bank_without_base else v
+            if is_ is None or to_off(is_) != to_off(t):
+                raise SystemExit("codec pointer field %s (%s): the ROM holds $%06X there, which as %s is not %s" % (fa(a), why, v, form, fa(t)))
+        if runs and runs[-1][0] + size * runs[-1][1] == o and runs[-1][2:] == [size, form, why]:
             runs[-1][1] += 1
         else:
-            runs.append([o, 1, bank, why])
+            runs.append([o, 1, size, form, why])
     return runs
 
 
@@ -194,15 +207,15 @@ def trim_tables(tables, first_target={}):
 def render_tables(database, prog, tables, tables24, extra=()):
     per = collections.defaultdict(list)
     rows = [(to, "%s +$%X ptr16 bank=%02X  # %s\n" % (fa(canon(to)), 2 * n, bank, why)) for to, (n, bank, why) in tables.items()]
-    rows += [(to, "%s +$%X ptr16 bank=%02X  # %s\n" % (fa(canon(to)), 2 * n, bank, why)) for (to, n, bank, why) in extra]
+    rows += [(to, "%s +$%X %s  # %s\n" % (fa(canon(to)), size * n, form, why)) for (to, n, size, form, why) in extra]
     rows += [(to, "%s +$%X ptr24  # %s\n" % (fa(canon(to)), 3 * n, why)) for to, (n, why) in tables24.items()]
     # a data-flow table that lies inside a codec feed run of the same bank says nothing new
-    feed = [(to, to + 2 * n, bank) for (to, n, bank, _w) in extra]
+    feed = [(to, to + 2 * n, int(form[-2:], 16)) for (to, n, size, form, _w) in extra if size == 2]
     rows = [r for r in rows[:len(tables)] if not any(
         a <= r[0] and r[0] + 2 * tables[r[0]][0] <= e and tables[r[0]][1] == b for (a, e, b) in feed)] + rows[len(tables):]
     runs = []                    # consecutive fields of one seed line become one row
     rom = None
-    for (a, size, bank, file, line) in database.ptrfield_seeds:
+    for (a, size, bank, file, line, lin) in database.ptrfield_seeds:
         to = to_off(a)
         if isinstance(bank, tuple):                 # bankat=+N: the entry's own bank byte
             if rom is None:
@@ -217,10 +230,10 @@ def render_tables(database, prog, tables, tables24, extra=()):
                 prog.region_of(runs[-1][0]) is prog.region_of(to):
             runs[-1][5] += size
             continue
-        runs.append([to, size, bank, file, line, size])
-    for (to, size, bank, file, line, n) in runs:
+        runs.append([to, size, bank, file, line, size, lin])
+    for (to, size, bank, file, line, n, lin) in runs:
         rows.append((to, "%s +$%X %s%s  # ptrfield, %s:%d\n" % (
-            fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", " bank=%02X" % bank if bank is not None else "",
+            fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", " bank=%02X" % bank if bank is not None else "" if lin is None else " lin=%02X" % lin,
             os.path.basename(file), line)))
     for to, line in sorted(rows):
         per[prog.region_of(to).module].append(line)

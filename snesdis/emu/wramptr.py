@@ -554,6 +554,8 @@ def derive(args):
     # ROM bytes inside pointer fields / pointer tables -> (field start, size, bank of the target)
     field_at = {}
     for o, (size, t, a24) in prog.ptr_fields.items():
+        if o in prog.packed:                        # its words are no address before the game has unpacked them
+            continue
         for j in range(size):
             field_at[o + j] = (o, size, prog.run_bank(t))
     for to, tab in prog.table_at.items():

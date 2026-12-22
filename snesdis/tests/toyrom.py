@@ -132,6 +132,33 @@ MODULES = """
 """
 
 
+# the same with HiROM: banks C0-C3, code in the upper half of C0 that runs in bank $80
+HIROM_CONFIG = """
+MEMORY {
+  L0: start=$C00000, size=$8000, fill=yes, fillval=$FF;
+  M0: start=$808000, size=$7FC0, fill=yes, fillval=$FF;
+  MH: start=$80FFC0, size=$40, fill=yes, fillval=$FF;
+  L1: start=$C10000, size=$8000, fill=yes, fillval=$FF;
+  M1: start=$C18000, size=$8000, fill=yes, fillval=$FF;
+  M2: start=$C20000, size=$10000, fill=yes, fillval=$FF;
+  M3: start=$C30000, size=$10000, fill=yes, fillval=$FF;
+}
+SEGMENTS { LOW0: load=L0, type=ro, optional=yes; B0: load=M0, type=ro; HEAD: load=MH, type=ro; LOW1: load=L1, type=ro, optional=yes;
+  B1: load=M1, type=ro, optional=yes; B2: load=M2, type=ro, optional=yes; B3: load=M3, type=ro, optional=yes; }
+"""
+HIROM_HEAD = SOURCE[SOURCE.index('.segment "HEAD"'):].replace(".byte $30, $02, $07", ".byte $31, $02, $08")
+HIROM_PROFILE = PROFILE.replace("0x20000", "0x40000").replace("lorom", "hirom").replace("[0x00]", "[0x00, 0x80]").replace("expand = 0x40000", "expand = 0x80000")
+HIROM_MODULES = """
+C0:0000-C0:8000 data data/low0.s
+C0:8000-C0:FFC0 main main/high0.s run=80
+C0:FFC0-C1:0000 main main/header.s run=00 fixed
+C1:0000-C1:8000 data data/low1.s
+C1:8000-C2:0000 data data/high1.s run=81
+C2:0000-C3:0000 data data/bank2.s
+C3:0000-C4:0000 data data/bank3.s
+"""
+
+
 def have_toolchain():
     return toolchain.is_ready()
 
@@ -151,8 +178,9 @@ def assemble(folder, source=SOURCE, config=CONFIG):
             _, addr, name = line.split()
             names[name.lstrip(".")] = int(addr, 16)
     # the linker writes the memory areas in the order of the file: B0, header, B1, ...
-    total = (sum(rom) - sum(rom[0x7FDC:0x7FE0]) + 0x1FE) & 0xFFFF
-    rom[0x7FDC:0x7FE0] = (total ^ 0xFFFF).to_bytes(2, "little") + total.to_bytes(2, "little")
+    at = 0x7FDC if len(rom) == SIZE else 0xFFDC
+    total = (sum(rom) - sum(rom[at:at + 4]) + 0x1FE) & 0xFFFF
+    rom[at:at + 4] = (total ^ 0xFFFF).to_bytes(2, "little") + total.to_bytes(2, "little")
     return bytes(rom), names
 
 
@@ -163,13 +191,13 @@ def at(addr):
 class Game:
     """A temporary game root with the made-up ROM; run(command, *args) -> (exit code, text)."""
 
-    def __init__(self, seeds=(), ram=(), source=SOURCE, profile="", modules="", files={}):
+    def __init__(self, seeds=(), ram=(), source=SOURCE, profile="", modules="", files={}, hirom=False):
         self.dir = tempfile.TemporaryDirectory(prefix="toygame")
         self.root = self.dir.name
-        self.rom, self.names = assemble(self.root, source)
+        self.rom, self.names = assemble(self.root, source, HIROM_CONFIG if hirom else CONFIG)
         self.write("toy-original.sfc", self.rom)
-        self.write("game.toml", PROFILE % hashlib.sha1(self.rom).hexdigest() + profile)
-        self.write("db/modules.txt", MODULES + modules)
+        self.write("game.toml", (HIROM_PROFILE if hirom else PROFILE) % hashlib.sha1(self.rom).hexdigest() + profile)
+        self.write("db/modules.txt", (HIROM_MODULES if hirom else MODULES) + modules)
         self.write("db/seeds.txt", "\n".join(seeds) + "\n")
         for rel, text in files.items():
             self.write(rel, text)

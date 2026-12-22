@@ -53,6 +53,7 @@ from snesdis import expr as exprmod
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, canon, fa, to_off
 from snesdis.mapping import M
+from snesdis.model import packed
 from snesdis.model.analysis import DP_MODES, ABS_MODES, LONG_MODES, AUTO_TOKEN_RE
 
 
@@ -89,6 +90,7 @@ KINDS = collections.OrderedDict((
     ("ptr24", ("24-bit entry of a typed pointer table", "in the field")),
     ("codec16", ("16-bit pointer field in codec or untyped data", "database")),
     ("codec24", ("24-bit pointer field in codec or untyped data", "in the field")),
+    ("packed24", ("24-bit pointer field that counts 32 KB banks", "database")),
     ("number", ("operand left as a number with a ROM target by the CPU's rules", "register context")),
 ))
 BANK_KINDS = frozenset(("imm-bank", "mvn-bank", "bank-base"))
@@ -97,7 +99,7 @@ CONST = "constant"          # RAM, hardware register, record offset, constant: n
 
 class Field:
     """One value in the original image: `n` bytes at image offset `off` that encode
-    part(address of `target` + bias). `addr` is the full address the original value names (with the
+    part(address of `target` + bias), or for a packed pointer (model/packed.py) its value from the bank `part`. `addr` is the full address the original value names (with the
     mirror bank it is written with); `anchor` the label the database names in an operand override."""
     __slots__ = ("site", "off", "n", "kind", "target", "addr", "part", "bias", "anchor")
 
@@ -313,6 +315,11 @@ def symbolic_fields(prog, g):
     for off in sorted(g.sym_data):
         if off in banks:
             kind, n, bank = banks[off]
+        elif off in prog.packed:
+            base = prog.packed[off]
+            a = packed.address(int.from_bytes(prog.img[off:off + 3], "little"), base)
+            fields.append(Field(off, off, 3, "packed24", to_off(a), a, base))
+            continue
         elif off in prog.ptr_fields:
             n, _t, a24 = prog.ptr_fields[off]
             kind, bank = "codec16" if n == 2 else "codec24", a24 >> 16
@@ -414,6 +421,9 @@ def expected(f, lay, res=None):
         return "its target %s is not in the new layout" % fa(addr)
     mask = (1 << (8 * f.n)) - 1
     new = addr + d
+    if f.kind == "packed24":
+        v = packed.value(new, f.part)
+        return "its target moved to %s, which a pointer that counts 32 KB banks from $%02X cannot name" % (fa(new), f.part) if v is None else v
     if f.part == "rel":
         pc = lay.new(f.site)
         if pc is None or (pc >> 16) != (new >> 16):

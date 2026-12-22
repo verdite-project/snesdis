@@ -194,7 +194,7 @@ class DB:
         self.copargs = {}           # address of a COP or BRK -> (parameter bytes, None when it does not come back behind them;
                                     # program bank; [(address, size)] of the code addresses among them): code.txt
         self.immslots = []          # (start, end, operand, m, x, minus1): stores of code addresses
-        self.ptrfield_seeds = []    # (addr, size, bank, file, line) from `ptrfield`
+        self.ptrfield_seeds = []    # (addr, size, bank, file, line, base bank of a packed pointer (model/packed.py) or None) from `ptrfield`
         self.fillers = []           # (start, end, file, line): unused space, whatever its bytes look like
         self.units = []             # (start, end, file, line): ranges that move only as one piece
         self.aligns = []            # (start, end, n, file, line): ranges that move only by multiples of n
@@ -253,7 +253,7 @@ class DB:
         # database-wide symbol files (shared by every module)
         # generated pointer fields (tools/dis/reloc.py): words/longs inside data -- also inside codec
         # ranges -- that the generator writes as label references
-        self.ptrfields = []         # (start, end, size 2|3, bank or None, file, line)
+        self.ptrfields = []         # (start, end, size 2|3, bank or None, file, line, base bank of packed pointers or None)
         if load_code:
             for mod in self.module_names():
                 path = os.path.join(dbdir, "modules", mod, "data.auto.txt")
@@ -265,10 +265,10 @@ class DB:
                         continue
                     pos, kv = _kv(t[2:] if nxt else t[1:])
                     if not pos or pos[0] not in ("ptr16", "ptr24"):
-                        self.problem("error", path, n, "want: <range> ptr16|ptr24 [bank=BB]")
+                        self.problem("error", path, n, "want: <range> ptr16|ptr24 [bank=BB|lin=BB]")
                         continue
-                    bank = int(kv["bank"], 16) if "bank" in kv else None
-                    self.ptrfields.append((rg[0], rg[1], 2 if pos[0] == "ptr16" else 3, bank, path, n))
+                    bank, lin = (int(kv[k], 16) if k in kv else None for k in ("bank", "lin"))
+                    self.ptrfields.append((rg[0], rg[1], 2 if pos[0] == "ptr16" else 3, bank, path, n, lin))
         self.ptrfields = self.copfields + self.ptrfields
         # generated operand expressions (tools/dis/reloc.py): used where no hand-written override is
         self.operands_auto = set()
@@ -490,7 +490,7 @@ class DB:
                 if rg is not None:
                     self.anybank.append(rg)
             elif cmd == "ptrfield" and len(t) >= 3:
-                # ptrfield <addr> ptr16|ptr24 [bank=BB] [stride=N count=K]: pointer words inside data
+                # ptrfield <addr> ptr16|ptr24 [bank=BB|lin=BB] [stride=N count=K]: pointer words inside data
                 # (also inside codec ranges), proved from the code that reads them; tools/dis/reloc.py
                 # copies them into data.auto.txt
                 a = self._addr(t[1], path, n)
@@ -498,7 +498,9 @@ class DB:
                 try:
                     stride = parse_num(kv.get("stride", "0"))
                     count = parse_num(kv.get("count", "1"))
-                    bank = int(kv["bank"], 16) if "bank" in kv else None
+                    bank, lin = (int(kv[k], 16) if k in kv else None for k in ("bank", "lin"))
+                    if lin is not None and (pos != ["ptr24"] or not 0 <= lin <= 0xFF or "bank" in kv or "bankat" in kv):
+                        raise ValueError
                     if "bankat" in kv:
                         # bankat=+N / -N: the bank is the byte at field + N (an entry's own bank byte);
                         # tools/dis/reloc.py reads it from the ROM when it writes data.auto.txt
@@ -508,11 +510,11 @@ class DB:
                 except ValueError:
                     a = None
                 if a is None or pos not in (["ptr16"], ["ptr24"]):
-                    self.problem("error", path, n, "want: ptrfield <addr> ptr16|ptr24 [bank=BB|bankat=+N] [stride=N count=K]")
+                    self.problem("error", path, n, "want: ptrfield <addr> ptr16|ptr24 [bank=BB|bankat=+N] [stride=N count=K], or ptr24 lin=BB [stride=N count=K]")
                     continue
                 size = 2 if pos[0] == "ptr16" else 3
                 for i in range(count):
-                    self.ptrfield_seeds.append((a + i * (stride or size), size, bank, path, n))
+                    self.ptrfield_seeds.append((a + i * (stride or size), size, bank, path, n, lin))
             elif cmd == "unit" and len(t) >= 2:
                 # unit <range>: data addressed as its start + a computed offset (a tile pool): it must
                 # stay in one piece -- the generator never inserts anything inside it
@@ -782,7 +784,7 @@ class DB:
                 # the parameters stay behind their COP or BRK, and the code that is resumed behind them
                 self.units.append((a, a + 2 + size + ("end" not in pos), path, n))
                 self.copargs[a] = (None if "end" in pos else size, bank, [f[:2] for f in fields if f[2].startswith("code")])
-                self.copfields += [(o, o + s_, s_, bank if s_ == 2 else None, path, n) for (o, s_, _k) in fields]
+                self.copfields += [(o, o + s_, s_, bank if s_ == 2 else None, path, n, None) for (o, s_, _k) in fields]
             else:
                 self.problem("error", path, n, "unknown code line %r" % s)
 
@@ -880,6 +882,9 @@ class DB:
                     rest[0] if rest else "", ", ".join(DATA_TYPES)))
                 continue
             pos, kv = _kv(rest[1:])
+            if "lin" in kv:
+                self.problem("error", path, n, "lin= belongs to a `ptrfield` line in seeds.txt; leave the range without a type")
+                continue
             d = DataDef()
             d.start, d.end = rg
             d.type = rest[0]

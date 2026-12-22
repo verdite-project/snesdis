@@ -1,0 +1,260 @@
+"""Pointers that count 32 KB banks (`ptrfield ... ptr24 lin=BB`), pointers a codec writes, and data reached through a mirror
+bank. Made-up HiROM games; no game's ROM is needed."""
+import os
+import re
+import unittest
+
+from snesdis.model import packed
+from snesdis.tests import toyrom
+from snesdis.tests.toyrom import at
+
+SOURCE = r"""
+.p816
+.smart -
+.macro pk bank, target                              ; bank - $80 in units of 32 KB, the address without bit 15
+        .faraddr ((bank - $80) << 15) | (.loword(target) & $7FFF)
+.endmacro
+.segment "B0"                                       ; C0:8000, runs in bank $80
+reset:  sei
+        clc
+        xce
+        jml main
+main:   rep #$30
+.a16
+.i16
+        ldx #$1FFF
+        txs
+        ldx #$0000
+        lda f:pointers,x
+        lda f:$C20000 + .loword(plain),x
+@loop:  bra @loop
+nmi:    rti
+
+.segment "LOW1"                                     ; C1:0000
+pointers:
+        pk $81, upper
+        pk $81, upper2+2
+        pk $C1, lower
+        pk $C2, edge
+        .word $1234, $FEED
+lower:  .byte "LOWER HALF"
+        .res $100, $11
+
+.segment "B1"                                       ; C1:8000, runs in bank $81
+        .res $40, $22
+upper:  .byte "UPPER HALF"
+        .res $40, $33
+upper2: .byte "XYSECOND"
+
+.segment "B2"                                       ; C2:0000
+plain:  .addr .loword(texts), .loword(texts)+4
+        .res $100, $44
+texts:  .byte "ONE", 0, "TWO", 0
+        .res $8000 - 64 - (* - plain), $55
+edge:   .byte "EDGE"
+        .res $100, $66
+beyond: .byte "BEYOND"
+
+.segment "B3"                                       ; C3:0000: a codec's two ranges, in two files
+table:  .addr .loword(first), .loword(first)
+        pk $C3, first
+first:  .byte "FIRST", 0
+        .res $4000 - (* - table), $77
+second: .byte "SECOND", 0
+        .res $100, $88
+""" + toyrom.HIROM_HEAD
+SEEDS = ["seed 00:8000 m8 x8 t1 entry", "ptrfield C1:0000 ptr24 lin=80 count=4"]
+MODULES = toyrom.HIROM_MODULES
+for bank, cut in (("C1:0000-C1:8000 data data/low1.s", "C1:0010"), ("C1:8000-C2:0000 data data/high1.s run=81", "C1:8020"),
+                  ("C2:0000-C3:0000 data data/bank2.s", "C2:0004"), ("C3:0000-C4:0000 data data/bank3.s", "C3:4000")):
+    MODULES = MODULES.replace(bank, bank.replace(bank[8:15], cut) + "\n" + bank.replace(bank[:7], cut).replace(".s", "_2.s"))
+
+# a codec whose files are patches: `<range> <offset> <hexadecimal bytes>`, or `<range> grow <bytes>`
+CODEC = '''
+import os, sys
+rom = open("toy-original.sfc", "rb").read()
+RANGES = {"table": (0x30000, 0x30017), "second": (0x34000, 0x34007), "texts": (%d, %d)}
+data = {k: bytearray(rom[a:b]) for k, (a, b) in RANGES.items()}
+edit = os.path.join(os.environ.get("TOY_ASSETS", ""), "edit.txt")
+for line in open(edit) if os.path.isfile(edit) else ():
+    name, where, what = line.split()
+    if where == "grow":
+        data[name] += bytes([0x99]) * int(what)
+    else:
+        b = bytes.fromhex(what)
+        data[name][int(where):int(where) + len(b)] = b
+os.makedirs(sys.argv[1] + "/assets/patch", exist_ok=True)
+for k, v in data.items():
+    open(sys.argv[1] + "/assets/patch/" + k + ".bin", "wb").write(v)
+'''
+PLUGIN = '''
+from snesdis.codec import registry
+
+
+class Patch(registry.Codecs):
+    def pointer_fields(self, rom):
+        return [(0xC30000, 0xC3000F, "table"), (0xC30002, 0xC3000F, "table"), (0xC30004, %s, "table", "%s")]
+
+
+CODECS = Patch()
+'''
+
+
+def packed_game(seeds=(), modules=None, codec=False, target="0xC30007", form="ptr24 lin=80"):
+    source = SOURCE
+    g = toyrom.Game(SEEDS + list(seeds), source=source, hirom=True, profile='[plugins]\ncodecs = "plugin.py"\n' if codec else "")
+    g.write("db/modules.txt", modules or MODULES)
+    if codec:
+        t = g.names["texts"] - 0xC00000
+        g.write("codec.py", CODEC % (t, t + 8))
+        g.write("plugin.py", PLUGIN.replace("C3000F", "C30007") % (target, form))
+        g.write("db/assets/patch.txt", "!build {python} codec.py {build}\nC3:0000 C3:0017 {build}/assets/patch/table.bin label=Table\n"
+                "C3:4000 C3:4007 {build}/assets/patch/second.bin label=Second\n%s +8 {build}/assets/patch/texts.bin label=Texts\n" % at(g.names["texts"]))
+    return g
+
+
+class Values(unittest.TestCase):
+    def test_both_ways(self):
+        for a24, base, v in ((0x868000, 0x86, 0), (0x86FFFF, 0x86, 0x7FFF), (0x879234, 0x86, 0x9234), (0xBF8001, 0x86, 0x1C8001),
+                             (0xC00000, 0x86, 0x1D0000), (0xFF7FFF, 0x86, 0x3CFFFF), (0x068001, 0x05, 0x8001), (0xC41234, 0xC4, 0x1234)):
+            self.assertEqual(packed.value(a24, base), v, hex(a24))
+            self.assertEqual(packed.address(v, base), a24, hex(v))
+        for v in range(0, 0x1000000, 0x1235):
+            a = packed.address(v, 0x86)
+            self.assertEqual(None if a is None else packed.value(a, 0x86), None if v >> 15 > 0xFF - 0x86 else v)
+
+    def test_no_value(self):
+        for a24 in (0x858000, 0x867FFF, 0xC08000, 0xFFFFFF, 0x1000000):
+            self.assertIsNone(packed.value(a24, 0x86), hex(a24))
+
+    def test_statement(self):
+        self.assertEqual(packed.statement("A", 0x868000, 0x868000, 0x86), "packedptr A, $86")
+        self.assertEqual(packed.statement("A+2", 0xC68002, 0x868002, 0x86), "packedptr A+2 - $400000, $86")
+        self.assertEqual(packed.statement("A", 0x068000, 0x868000, 0x86), "packedptr A + $800000, $86")
+        self.assertIsNone(packed.statement("A", 0x868001, 0x868000, 0x86))
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class Case(unittest.TestCase):
+    def ok(self, want, name, *args, code=0):
+        got, out = self.game.run(name, *args)
+        self.assertEqual(got, code, out)
+        self.assertRegex(out, want or ".")
+        return out
+
+    def prepare(self, **kw):
+        self.game = packed_game(**kw)
+        self.addCleanup(self.game.close)
+        self.game.write("db/modules/data/data.txt", "".join("%s +$4 bytes\n" % at(self.game.names[n] & 0x3FFFFF | 0xC00000) for n in ("upper", "lower", "edge")))
+        self.ok("", "trace")
+        self.ok("changed:", "reloc")
+        return self.game
+
+    def rom(self, name):
+        with open(os.path.join(self.game.root, "build", name, "toy.sfc"), "rb") as f:
+            return f.read()
+
+    def mod(self, edit, want, code=0, *args):
+        self.game.write("edited/edit.txt", edit)
+        return self.ok(want, "build", "--build-dir", "build/mod", "--mod", "--assets", "edited", *args, code=code)
+
+    def named(self, rom, field, base=0x80):
+        """The bytes a packed pointer at a file offset names, as the game would read them."""
+        a = packed.address(int.from_bytes(rom[field:field + 3], "little"), base)
+        self.assertFalse(a >> 16 < 0xC0 and a & 0xFFFF < 0x8000)
+        return rom[a & 0x3FFFFF:]
+
+
+class Fields(Case):
+    def test_move(self):
+        g = self.prepare()
+        self.assertIn("C1:0000 +$C ptr24 lin=80  # ptrfield", g.read("db/modules/data/data.auto.txt"))
+        self.ok("would change: nothing", "reloc", "--check")
+        self.ok(r"lint: 0 error\(s\)", "lint")
+        self.ok("MATCH: ", "build", "--build-dir", "build/x")
+        src = g.read("build/x/src/data/low1.s")
+        self.assertIn("packedptr data_C18040, $80", src)
+        self.assertRegex(src, r"packedptr data_C1\w+(\+2)?, \$80\n")
+        for spec in ("rotate", "pad=16,data=16"):
+            with self.subTest(spec):
+                out = self.ok("SHIFTED BUILD OK", "build", "--build-dir", "build/m", "--shift", spec)
+                self.assertRegex(out, r"packed24 +4 +[1-4] +[1-4] ")
+                rom = self.rom("m")
+                table = rom.index(b"\x34\x12\xED\xFE") - 12
+                self.assertNotEqual(rom[table:table + 12], g.rom[0x10000:0x1000C])
+                for i, text in enumerate((b"UPPER HALF", b"SECOND", b"LOWER HALF", b"EDGE")):
+                    self.assertTrue(self.named(rom, table + 3 * i).startswith(text), (spec, text))
+
+    def test_a_place_the_form_cannot_name(self):
+        """The file of the target may change its half of the bank: the link says so, in words."""
+        self.prepare(modules=toyrom.HIROM_MODULES.replace(" run=81", ""))
+        self.ok("MATCH: ", "build", "--build-dir", "build/x")
+        out = self.ok("BUILD FAILED", "build", "--build-dir", "build/m", "--shift", "rotate,areas=BANK_C1", code=2)
+        self.assertRegex(out, r"low1\.s.*counts 32 KB banks from \$80 and cannot name the place")
+
+    def test_the_check_does_not_rely_on_the_source(self):
+        """The static check computes the value itself, and has its own words for a place without one."""
+        from types import SimpleNamespace
+        from snesdis.build import shiftcheck
+        lay = SimpleNamespace(delta=lambda o: self.delta)
+        f = shiftcheck.Field(0, 0, 3, "packed24", 0x18040, 0x818040, 0x80)
+        self.delta = 0x10
+        self.assertEqual(shiftcheck.expected(f, lay), 0x8050)
+        self.delta = -0x8000
+        self.assertRegex(shiftcheck.expected(f, lay), "81:0040, which a pointer that counts 32 KB banks from \\$80 cannot name")
+
+    def test_bad_lines(self):
+        g = self.prepare()
+        for line in ("ptrfield C1:0000 ptr16 lin=80", "ptrfield C1:0000 ptr24 lin=80 bank=81", "ptrfield C1:0000 ptr24 lin=80 bankat=+1",
+                     "ptrfield C1:0000 ptr24 lin=180", "ptrfield C1:0000 ptr24 lin=x"):
+            g.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")
+            self.assertIn("or ptr24 lin=BB", self.ok("", "lint", code=1), line)
+        g.write("db/seeds.txt", "\n".join(SEEDS) + "\n")
+        g.write("db/modules/data/data.txt", "C1:0000 +$C ptr24 lin=80\n")
+        self.ok("lin= belongs to a `ptrfield` line", "lint", code=1)
+
+    def test_a_value_that_names_nothing(self):
+        self.prepare(seeds=["ptrfield C1:000C ptr24 lin=F0"])
+        self.ok(r"pointer fields C1:000C-C1:000F, lin=F0: 1 of them, the first at C1:000C, name nothing", "lint")
+
+
+class CodecPointers(Case):
+    def test_a_label_only_the_edit_names(self):
+        """The edited table points into another file at a range nothing pointed at before."""
+        g = self.prepare(codec=True)
+        self.ok("MATCH: ", "build", "--build-dir", "build/x")
+        self.assertNotIn("Second", g.read("build/x/src/data/bank3.s"))
+        self.mod("table 2 0040\n", "MOD BUILD OK")
+        self.assertEqual(self.rom("mod")[0x30000:0x30004], b"\x07\x00\x00\x40")
+        self.assertRegex(g.read("build/mod/src/data/bank3.s"), r"\.addr \.loword\(Second\)")
+
+    def test_packed(self):
+        g = self.prepare(codec=True)
+        self.assertIn("C3:0004 +$3 ptr24 lin=80  # table", g.read("db/modules/data/data.auto.txt"))
+        v = packed.value(0xC34000, 0x80)
+        self.mod("table 4 %s\nsecond grow 5\n" % v.to_bytes(3, "little").hex(), "MOD BUILD OK")
+        self.assertTrue(self.named(self.rom("mod"), 0x30004).startswith(b"SECOND\0\x99"))
+        self.assertIn("packedptr Second, $80", g.read("build/mod/src/data/bank3.s"))
+        # a place outside every codec range
+        v = packed.value(g.names["upper"] - 0x400000, 0x80)
+        self.mod("table 4 %s\n" % v.to_bytes(3, "little").hex(), "MOD BUILD OK")
+        self.assertTrue(self.named(self.rom("mod"), 0x30004).startswith(b"UPPER"))
+        self.mod("table 4 0000F0\n", r"error: Table .* the edited pointer at C3:0004, \$F00000, names nothing in the ROM", 1)
+
+    def test_growth_over_the_middle_of_the_bank(self):
+        self.prepare(codec=True)
+        self.mod("texts grow 48\n", "MOD BUILD OK")
+        self.assertTrue(self.named(self.rom("mod"), 0x10009).startswith(b"EDGE"))
+        self.mod("texts grow 64\n", r"low1\.s.*cannot name the place", 2)
+
+    def test_wrong_reports(self):
+        self.game = packed_game(codec=True, target="0xC30008")
+        self.addCleanup(self.game.close)
+        self.ok("", "trace")
+        self.ok(r"C3:0004 \(table\): the ROM holds \$218007 there, which as ptr24 lin=80 is not C3:0008", "reloc", code=1)
+        self.game.write("plugin.py", PLUGIN % ("0xC30007", "ptr24 lim=80"))
+        self.ok("unknown form 'ptr24 lim=80'", "reloc", code=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

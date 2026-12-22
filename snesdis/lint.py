@@ -177,7 +177,7 @@ def dead_ptrfields(database, prog, out):
     """`ptrfield` lines on bytes that data.txt types as plain numbers: the type wins and the field stays a number,
     so the address in it does not follow a move."""
     said = set()
-    for (a, _size, _bank, file, line) in database.ptrfield_seeds:
+    for (a, _size, _bank, file, line, _lin) in database.ptrfield_seeds:
         o = to_off(a)
         if o is None or o in prog.ptr_fields or (file, line) in said:
             continue

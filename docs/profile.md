@@ -77,7 +77,7 @@ compare ROMs, trace them, and play jobs made of RAM writes and inputs
 | `extract_command(codec)` | command line that extracts it into the asset tree |
 | `padding(codec)` | byte that may follow a shorter built file in a modified build, or `None` |
 | `renames()` | renamed text labels, per codec |
-| `pointer_fields(rom)` | 16-bit words in codec ranges that the codec writes from labels |
+| `pointer_fields(rom)` | `(address, target, evidence)` of the 16-bit words in codec ranges that the codec writes from labels; a fourth item for other forms: `"ptr24"`, `"ptr24 lin=86"` ([packed pointers](database.md#addresses-in-code-and-data)) |
 | `label_files(database)`, `text_labels(codec, rom, tree)` | labels the codec provides |
 
 **`overlays`**: a module with `PACKINGS = {"lz": packing}`. The name is the second word of an `overlay`

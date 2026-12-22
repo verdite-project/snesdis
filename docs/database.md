@@ -222,10 +222,17 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `ptrimm <address> bank=BB [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less) |
 | `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. No effect on bytes that `data.txt` types as numbers or text (`lint` warns): split that range around the pointer |
+| `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` | reached by computed offsets: moves only as one piece |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
 | `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
+
+**Packed pointers.** Some games store an address as `(bank - BB) * $8000 + (address & $7FFF)`, so that a value plus a length is again a value. Their reader does `bank = BB + (value >> 15)`
+and sets bit 15 of the address, except from bank `$C0` on. `BB` is mostly the bank of the table or of the file that holds the pointers: read it in the code. In the source they are `packedptr Label, $BB`, a macro.
+This form names the upper half of a bank below `$C0` and the lower half of a bank from `$C0` on, and nothing before bank `BB`. When a moved or modified build puts the target
+somewhere else, the build stops at the link and says which line of the source it is; `run=` for the file of the target keeps it in its half. A codec reports such a field with a fourth item, `"ptr24 lin=86"`
+([profile.md](profile.md)), and gets the value to write from `snesdis.model.packed.value(address, BB)`.
 
 A block of data that crosses a bank edge is written as two lines in `data.txt`, one for each bank: a source file ends with its bank (on LoROM every 32 KB).
 Add one `unit` line over the whole block, `unit 82:FF00-83:8100`: it keeps the halves together, and a build that parts them is an error.

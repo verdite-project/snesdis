@@ -34,7 +34,8 @@ from snesdis import profile as gameprofile
 from snesdis.c816 import fa, canon, to_off
 from snesdis.build import overlays
 from snesdis.mapping import M
-from snesdis.source.gen import FREE, long_form
+from snesdis.model import packed
+from snesdis.source.gen import FREE, far_statement
 
 COMPLEMENT = 0x1C           # checksum complement and checksum in the header ($00:FFDC, $00:FFDE)
 
@@ -228,6 +229,12 @@ class ModAsset:
         fo = self.p.ptr_field_offs
         return fo[bisect.bisect_left(fo, self.o):bisect.bisect_left(fo, self.e)]
 
+    def export(self, o):
+        """A pointer of the edited range names the label at o: another file may be the first to do so."""
+        lab = self.p.labels.get(o)
+        if lab is not None and not lab.cheap and self.p.region_of(o) is not self.p.region_of(self.o):
+            lab.exported = True
+
     def plan_fields(self, plan, errors, warns):
         """Positions of the pointer fields in the new bytes, and what each becomes.
 
@@ -256,15 +263,20 @@ class ModAsset:
             v = int.from_bytes(newv, "little")
             # the address the codec meant, read the way the original value is read
             a24n = v if size == 3 else ((a24 & 0xFF0000) | v)
-            tn = to_off(a24n)
-            if tn is None and size == 3 and P.bank_without_base:
+            if x in p.packed:
+                a24n = packed.address(v, p.packed[x])
+            tn = None if a24n is None else to_off(a24n)
+            if tn is None and size == 3 and P.bank_without_base and x not in p.packed:
                 tn = to_off(M.with_base(a24n))
             if newv == oldv and own is None:
                 self.fields.append((np_, x, "ext", None))
                 continue
             if tn is None or tn >= p.n or p.region_of(tn) is None or (size == 2 and v == 0xFFFF):
                 self.fields.append((np_, x, "raw", newv))
-                if newv != oldv:
+                if newv != oldv and x in p.packed:
+                    errors.append("%s: the edited pointer at %s, $%06X, names nothing in the ROM when 32 KB banks are counted from $%02X" % (
+                        self.where(), snes(x), v, p.packed[x]))
+                elif newv != oldv:
                     self.raw_edited.append(x)
                 continue
             b = plan.same_codec(self, tn, new_layout=True)
@@ -276,6 +288,7 @@ class ModAsset:
                 bo, blen = b
                 nrel = tn - bo
                 if 0 <= nrel <= blen:
+                    self.export(bo)
                     self.fields.append((np_, x, "tgt", (bo, nrel, a24n)))
                     tb = plan.changed_at(bo)
                     if tb is not None and tb.o <= t < tb.e:
@@ -284,6 +297,7 @@ class ModAsset:
                             tb.corr_bad.add(old_t)
                         tb.corr[old_t] = nrel
                     continue
+            self.export(p.anchor(tn)[0])
             self.fields.append((np_, x, "sym", (tn, a24n)))
         self.fields.sort()
         for x in self.raw_edited:
@@ -558,8 +572,7 @@ class ModPlan:
                     if size == 2:
                         text = "    .addr .loword(%s)" % E
                     else:
-                        f = long_form(E, p.value(bo) + nrel, a24n)
-                        text = "    .faraddr %s" % f if f is not None else None
+                        text = far_statement(p, x, E, p.value(bo) + nrel, a24n)
             elif kind == "sym":
                 tn, a24n = val
                 rt = p.ref_text(tn, x)
@@ -568,12 +581,11 @@ class ModPlan:
                     if size == 2 and (V & 0xFFFF) == (a24n & 0xFFFF):
                         text = "    .addr .loword(%s)" % E
                     elif size == 3:
-                        f = long_form(E, V, a24n)
-                        text = "    .faraddr %s" % f if f is not None else None
+                        text = far_statement(p, x, E, V, a24n)
             if text is None:
                 raw = a.new[pos:pos + size]
                 if kind != "raw":
-                    self.warns.append("%s: the pointer at %s (new value $%s) has no label to refer to; "
+                    (self.errors if x in p.packed else self.warns).append("%s: the pointer at %s (new value $%s) has no label to refer to; "
                                       "written as built" % (a.where(), snes(x), raw[::-1].hex().upper()))
                 text = "    .byte " + ", ".join("$%02X" % b for b in raw)
             out.append((x, text))

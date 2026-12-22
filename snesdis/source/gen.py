@@ -12,6 +12,7 @@ import os
 import re
 
 from snesdis import c816
+from snesdis.model import packed
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, to_off, canon, fa
 from snesdis.mapping import M
@@ -56,6 +57,16 @@ def long_form(E, V, P):
     if ((V & 0x3FFFFF) | 0x800000) == P:
         return "$800000 | ($3FFFFF & %s)" % E         # the FastROM view of a bank $C0-$FF
     return None
+
+
+def far_statement(prog, o, E, V, a24):
+    """The line for the 24-bit pointer field at o that names a24, by the label expression E (value V); or None."""
+    base = prog.packed.get(o)
+    if base is not None:
+        s = packed.statement(E, V, a24, base)
+        return s and "    " + s
+    f = long_form(E, V, a24)
+    return f and "    .faraddr " + f
 
 
 # comment of macros.inc: how an operand names another view of a label (long_form)
@@ -1700,9 +1711,7 @@ class Generator:
             if size == 2 and (V & 0xFFFF) == (a24 & 0xFFFF):
                 text = "    .addr .loword(%s)" % E
             elif size == 3:
-                lf = long_form(E, V, a24)
-                if lf is not None:
-                    text = "    .faraddr %s" % lf
+                text = far_statement(self.p, o, E, V, a24)
         if text is None:
             img = self.p.img
             text = "    .byte " + ", ".join("$%02X" % b for b in img[o:o + size])
@@ -1881,6 +1890,7 @@ class Generator:
             "; Shared macros.",
             ";",
             *MIRROR_NOTE[M.mode],
+            *([""] + packed.MACRO if self.p.packed else []),
             ""])
         hw = ["; SNES hardware registers."]
         for a in sorted(hardware.REGS):
