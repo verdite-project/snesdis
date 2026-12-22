@@ -1,5 +1,7 @@
 """A cartridge that fills the address space: its last bank is $FF, and the end of that bank is 100:0000."""
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,6 +95,28 @@ class TwoViews(unittest.TestCase):
         self.assertRegex(text, r"jsl \$[0-9A-F]+ \| \w+")
         self.assertRegex(text, r"lda a:\$0020,x")            # the record, not what is at $C0:0020
         self.assertRegex(text, r"lda a:\$0030,x")
+        self.run_("SHIFTED BUILD OK", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate")
+
+    def test_jump_to_the_lower_half_needs_the_right_bank(self):
+        """The code at C0:8100 runs in $C0 and jumps to the lower half; a file with run=80 would lose that jump."""
+        rom = bytearray(two_views())
+        rom[0x8100:0x8103] = bytes.fromhex("4C 80 22")         # jmp $2280
+        rom[0x2280] = 0x6B
+        rom = with_header(rom, 0x8000)
+        for name in (os.path.join(self.folder, "two.sfc"), os.path.join(self.game, "baserom.sfc")):
+            with open(name, "wb") as f:
+                f.write(rom)
+        path = os.path.join(self.game, "game.toml")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(re.sub(r'sha1 = "\w+"', 'sha1 = "%s"' % hashlib.sha1(rom).hexdigest(), text))
+        self.modules(lambda t: re.sub(r"(C0:8000-\S+ .*?)( +run=\w+)?\n", r"\1  run=80\n", t))
+        self.run_("run in bank(s) C0", "tools/dis/trace.py")
+        self.run_("goes to no ROM in bank $80", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate", code=1)
+        self.modules(lambda t: re.sub(r"C0:8000-(\S+)  (\w+)  (\S+)  run=80\n",
+                                      r"C0:8000-C0:8100  \2  \3  run=00\nC0:8100-\1  \2  system/rest.s\n", t))
+        self.run_("", "tools/dis/trace.py")
         self.run_("SHIFTED BUILD OK", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate")
 
     def test_reset_must_stay_in_the_upper_half(self):

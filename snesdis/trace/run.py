@@ -392,6 +392,7 @@ def render(t, img, database):
     if t.cops:
         head += "# copargs <COP> +<n> ...  n bytes of parameters behind the COP; addresses among them at these offsets\n"
     lines = {}
+    other = {}                  # (file, its run bank, the banks its code runs in) -> [range]
     for (s, e, m, x, tier, _st, reg) in code_ranges(t, img, database):
         cs = canon(s)
         if reg is None:
@@ -404,8 +405,10 @@ def render(t, img, database):
             fa(cs), fa(ce), 8 if m else 16, 8 if x else 16, tier)))
         banks = set(t.ibank.get(o) for o in range(s, e) if t.kind[o] == 1)
         if s < M.size and banks != {reg.run} and s not in t.anybank:
-            warns.append("code %s-%s traced in bank(s) %s but %s has run=%02X" % (
-                fa(cs), fa(ce), ",".join("%02X" % b for b in sorted(banks)), reg.path, reg.run))
+            other.setdefault((reg.path, reg.run, ",".join("%02X" % b for b in sorted(banks))), []).append((cs, ce))
+    for (path, run, banks), rs in sorted(other.items()):
+        warns.append("%s has run=%02X, but %d code range(s) of it run in bank(s) %s: %s%s; cut the file there, and give each part its bank" % (
+            path, run, len(rs), banks, " ".join("%s-%s" % (fa(a), fa(b)) for a, b in rs[:4]), " ..." if len(rs) > 4 else ""))
     for site, (tab, ents, is_call) in sorted(t.tables.items()):
         if not ents:
             continue

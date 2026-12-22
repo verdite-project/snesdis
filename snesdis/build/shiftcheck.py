@@ -282,6 +282,9 @@ def symbolic_fields(prog, g):
             continue
         c = cpu_target(prog, ins)
         t = to_off(c[0]) if c is not None else None
+        if t is None and off < M.size and ins.op in (0x20, 0x4C) and 0x2000 <= ins.val < 0x8000 and not M.whole_bank(c[0] >> 16):
+            problems.append((off, "%s $%04X goes to no ROM in bank $%02X, where db/modules.txt says this file runs (run=)" % (
+                OPS[ins.op][0].lower(), ins.val, c[0] >> 16)))
         if t is None or t >= prog.n or (t >= M.size and off < M.size):
             continue
         mode = OPS[ins.op][1]
