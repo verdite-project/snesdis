@@ -7,7 +7,7 @@ A source is relocatable when code and data can move and every address follows. T
 | Check | Finds | Does not see |
 |---|---|---|
 | 1. `--shift` build (static) | a byte lost or changed outside an address; an address field with a wrong value | an address nobody told it about |
-| 2. the original, watched (`audit.py`) | an address the running game uses and the database calls a number; code outside the map | code that did not run; pieces that must stay together |
+| 2. the original, watched (`audit.py`) | an address the running game uses and the database calls a number; code outside the map | code that did not run; pieces that must stay together, unless `--moved` names a build that parted them |
 | 3. comparison in the emulator | such an address, when the code that uses it runs | code that did not run; a wrong value that shows nowhere |
 | 4. work RAM explained (`wramptr.py`) | a wrong value that shows nowhere yet | RAM of runs not recorded |
 
@@ -24,9 +24,9 @@ python tools/dis/shiftcheck.py coverage build/rot build/pad             # addres
 `shift-report.txt` in the build directory has the areas, what moved, the fields by kind, and the plain numbers that look like addresses
 (`raw`): read it, not only the last line. `SHIFTED BUILD OK` says that every original byte is placed or is
 filler, every changed byte lies in an address field, and every address field, changed or not, holds the new place of what the original value
-meant. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
+meant. With `WARNING: nothing moved` it says nothing at all: a full ROM has no room for padding, and only `rotate` tests it. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
 
-**Room for padding** is the free end of a bank, then runs of 32 or more equal `$00`/`$FF` bytes. A run at the end of an object may be the tail of a
+**Room for padding** is the free end of a bank (16 or more equal `$00`/`$FF` bytes behind the last data; a table that ends in zeros looks the same: `unit` keeps it, and `audit.py --moved` finds it), then runs of 32 or more equal `$00`/`$FF` bytes. A run at the end of an object may be the tail of a
 table, so it is used only when the emulator never read it: `unreadfill.py --write --cdl FILE` records this in `db/unread_fill.txt`,
 from the code/data log of the original's runs. Without the file no such run is used.
 
@@ -48,6 +48,7 @@ python tools/emu/audit.py --inputs inputs/first.inp --moved build/rot --moved bu
 | constants and operands used as addresses | | the printed `ptrimm` line |
 | addresses the database has in another bank | a pointer table that runs on into something else, or a wrong `bank=`, `DB=` | correct that line; a `ptrfield` line of your own wins |
 | addresses with no origin | computed: number * size in a block, usually | nothing, as long as the block is one piece (`unit`) |
+| reads that reach another byte in the moved build (with `--moved`) | the address is known, but the table was cut: something moved in between, or its end was taken for free space | `unit` from the base to the end of the table |
 | numbers compared with an address | often the end of a table | `ptrimm` |
 
 Repeat until it is clean: an address that is typed can bring out others that are compared with it. A finding that needs nothing goes in `db/audit_ok.txt` with its reason.

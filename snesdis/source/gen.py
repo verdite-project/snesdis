@@ -206,7 +206,7 @@ class Generator:
         o = e
         while o > lim and p.kind[o - 1] == 0 and p.img[o - 1] == b and (o - 1) not in p.labels:
             o -= 1
-        return o if e - o >= FREE_MIN else e
+        return o if e - o >= FREE_MIN and not self._in_unit(o, e) else e
 
     def plan_layout(self, shift=None):
         """Decide free space, and for a shifted build (`shift`: {"pad": N, "data": N, "rotate": bool})

@@ -184,6 +184,9 @@ difference has its reason written down.
 **Traps**
 
 - *The audit speaks for one input.* It sees the code that input ran. Run it again with every new input script; it plays the original only, so it needs no moved ROM.
+  Give it the moved builds all the same (`--moved`): only then does it see a table that was cut. In this game 4,000 frames were clean and the same in both ROMs; at
+  frame 4,400 of a longer script the padded ROM read 16 zeros at the end of a table that the build had taken for free space.
+- *A padded build can move nothing.* That game's banks are full; without the false free space its padded build moved 0 bytes. Look at the number in the last line.
 - *"OK" with thousands of raw candidates is not OK.* The report counts plain numbers that look like
   addresses. While that number is large, the verdict only says that the fields it knows are right.
 - *One layout is not enough.* A fault shows only if the thing moved. `python tools/dis/shiftcheck.py coverage DIR...`

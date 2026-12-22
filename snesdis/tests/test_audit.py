@@ -1,5 +1,6 @@
 """`emu audit` on made-up traces: where an address came from, and what the database has to say about it. The trace rows
 are written by hand, so neither an emulator nor a ROM is needed, only a C compiler."""
+import array
 import os
 import subprocess
 import tempfile
@@ -29,11 +30,12 @@ class Origins(unittest.TestCase):
         self.rom[CONST:CONST + 2] = b"\x34\x92"
         self.known = bytearray(HIROM.size)
         self.known[0x8001:0x8004] = b"\1\1\1"             # the operand of the first instruction
+        self.builds = []
 
     def follow(self, *rows):
         with mock.patch.object(audit, "M", HIROM), tempfile.TemporaryDirectory() as d:
             config, out = os.path.join(d, "c"), os.path.join(d, "o")
-            audit.write_config(config, self.rom, self.known)
+            audit.write_config(config, self.rom, self.known, self.builds)
             text = "".join(rows) + row(0x80FF00, (0xEA,))      # the last row only ends the one before it
             subprocess.run([audit.program(), config, out, "-"], input=text.encode(), check=True)
             return audit.read_result(out)
@@ -92,6 +94,39 @@ class Origins(unittest.TestCase):
 
     def test_return_address_is_no_finding(self):
         self.assertEqual(self.finds(row(0x808000, (0x20, 0x00, 0x90)), row(0x809000, (0x60,), s=0x1FEE), row(0x808003, (0xEA,))), [])
+
+    def moved(self, cut):
+        """A build in which C4:2000 up to `cut` moved by $10, the operand of the first instruction with it."""
+        to = array.array("I", range(HIROM.size))
+        to[TABLE:cut] = array.array("I", range(TABLE + 0x10, cut + 0x10))
+        to[cut:cut + 0x10] = array.array("I", [audit.NONE] * 0x10)
+        image = bytearray(self.rom)
+        image[0x8001] = 0x10
+        self.rom[0x8001:0x8004] = b"\x00\x20\xC4"
+        image[0x8002:0x8004] = b"\x20\xC4"
+        self.builds = [(image, to.tobytes())]
+
+    def test_table_cut_from_its_base(self):
+        """lda f:C42000,x with X=$10: right while the byte moves as far as the label, a fault when it was free space or stayed."""
+        read = row(0x808000, (0xBF, 0x00, 0x20, 0xC4), x=0x10, ea=0xC42010)
+        self.moved(TABLE + 0x20)
+        self.assertEqual(self.finds(read), [])
+        for cut in (TABLE + 0x10, TABLE + 0x01):               # left out; not moved
+            self.moved(cut)
+            f, = self.finds(read)
+            self.assertEqual((f.use, f.pc, f.tmin, f.vmin), (audit.APART, 0x8000, 0xC42010, 0x2000))
+
+    def test_moved_index_with_its_table(self):
+        """The address is in the index and the operand is 0: it moves by what the word in the ROM moves by."""
+        self.known[TABLE:TABLE + 2] = bytes([2 + 0xD]) * 2
+        rows = (row(0x808000, (0xAF, 0x00, 0x20, 0xC4)), row(0x808004, (0xAA,), a=0x9234), row(0x808005, (0xBD, 0x02, 0x00), x=0x9234, ea=0x8D9236, db=0x8D))
+        to = array.array("I", range(HIROM.size))
+        to[0xD9200:0xD9300] = array.array("I", range(0xD9210, 0xD9310))
+        image = bytearray(self.rom)
+        self.builds = [(image, to.tobytes())]
+        self.assertEqual([f.use for f in self.finds(*rows)], [audit.APART])      # the word was not moved in that build
+        image[TABLE] = 0x44
+        self.assertEqual(self.finds(*rows), [])
 
     def test_dma_source(self):
         f, = self.finds(row(0x808000, (0xAF, 0x00, 0x20, 0xC4)), row(0x808004, (0x8D, 0x02, 0x43), a=0x9234, ea=0x804302),

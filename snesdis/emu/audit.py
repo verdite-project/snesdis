@@ -14,12 +14,14 @@ stack, block moves and DMA, and lists what the database is missing:
     no origin   addresses of the ROM made by arithmetic from which no address can be traced (for information,
                 unless --moved says that the target moved)
     compared    numbers compared with an address the database knows (the end of a table, for example)
+    cut off     only with --moved: reads whose address the database knows and that reach another byte in that
+                build, because something moved between the base and the byte, or the byte was taken for free space
 
 with the line for db/ that would say so, where one follows. Each finding is an address a moved ROM gets
 wrong when the thing it points at has moved. With --moved, the findings whose target did move in that build
 are listed first: those are the faults to expect there. Exit status 0: nothing missing. It speaks for the
-code this input ran and for nothing else, and it says nothing about a missing `unit` (a table reached
-from its neighbour's address).
+code this input ran and for nothing else. A missing `unit` (a table reached from its neighbour's address) shows
+only with --moved, and only where that build moved the two apart: give it the padded and the rotated one.
 
 `ramptr.tsv` in the output folder lists the work RAM that held addresses, for `wramptr.py decl --seen`.
 `db/audit_ok.txt` holds findings that were looked at and need nothing: `<address> <reason>`, the address
@@ -52,8 +54,8 @@ OPERATIONS = ("", "LDA LDX LDY STA STX STY STZ ADC SBC AND ORA EOR CMP CPX CPY B
 MODES = {"imp": 0, "acc": 1, "im": 2, "ix": 2, "i8": 2, "d": 3, "dx": 4, "dy": 5, "di": 6, "dxi": 7, "diy": 8, "dil": 9, "dily": 10,
          "sr": 11, "sry": 12, "a": 13, "ax": 14, "ay": 15, "al": 16, "alx": 17, "ai": 18, "axi": 19, "ail": 20, "r": 21, "rl": 21, "bm": 22}
 USES = ("pointer in RAM", "index", "operand", "jump through it", "return to it", "DMA source", "HDMA table", "address in an HDMA table",
-        "block move source", "compared", "bank", "equal to an address in a comparison", "wrong bank")
-COMPARE, BANK, SAME, WRONG = 9, 10, 11, 12
+        "block move source", "compared", "bank", "equal to an address in a comparison", "wrong bank", "cut off from its base")
+COMPARE, BANK, SAME, WRONG, APART = 9, 10, 11, 12, 13
 FORMAT = "[ByteCode,11] [P,2h] [SP,4h] [D,4h] [DB,2h] [A,4h] [X,4h] [Y,4h][EffectiveAddress,10][Align,60]"
 
 Find = collections.namedtuple("Find", "use pc org hi bank by arith tmin tmax vmin first count")
@@ -87,9 +89,21 @@ def bank_shift():
     return 15 if M.mode == "lorom" else 16
 
 
-def write_config(path, rom, known):
+def load_build(folder):
+    """-> (the ROM of a moved build, as bytes: u32 new file offset for each byte of the original, NONE = left out)"""
+    import array
+    from snesdis.emu.wramptr import ShiftMap
+    with open(os.path.join(folder, P.output("sfc")), "rb") as f:
+        image = f.read()
+    to = array.array("I", [NONE]) * M.size
+    for a, e, n in ShiftMap(os.path.join(folder, "shift-map.tsv")).pieces:
+        to[a:e] = array.array("I", range(n, n + e - a))
+    return image, to.tobytes()
+
+
+def write_config(path, rom, known, builds=()):
     """rom: the image; known: a byte per ROM byte, 0 = a number, 1 = part of an address the database knows,
-    2 + n = part of the low 16 bits of an address in ROM bank n (file offset >> bank_shift())."""
+    2 + n = part of the low 16 bits of an address in ROM bank n (file offset >> bank_shift()); builds: of load_build()."""
     from snesdis.c816 import OPS
     ops = OPERATIONS[1].split()
     pages = [M.rom_off(i << 13) for i in range(2048)]
@@ -103,6 +117,9 @@ def write_config(path, rom, known):
         f.write(struct.pack("<I%dI" % len(vec), len(vec), *vec))
         f.write(struct.pack("<I", bank_shift()))
         f.write(bytes(rom) + bytes(known))
+        f.write(struct.pack("<I", len(builds)))
+        for image, to in builds:
+            f.write(struct.pack("<I", len(image)) + bytes(image) + to)
 
 
 def read_result(path):
@@ -363,7 +380,8 @@ def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False
 
     finds = [f for f in finds if f.pc not in ok and f.org not in ok and f.by not in ok]
     wrong = [f for f in finds if f.use == WRONG]
-    finds = [f for f in finds if f.use != WRONG]
+    apart = [f for f in finds if f.use == APART]
+    finds = [f for f in finds if f.use not in (WRONG, APART)]
     lost = [f for f in finds if f.use not in (BANK, COMPARE) and (f.org == NONE or not base_of(f, rom))]
     finds = [f for f in finds if f.use in (BANK, COMPARE) or f.org != NONE and base_of(f, rom)]
     data = [f for f in finds if f.org != NONE and f.use not in (BANK, COMPARE) and not is_operand(f)]
@@ -417,6 +435,15 @@ def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False
             at(g["by"]), known.place(g["by"]), g["bank"], ", ".join(at(u) for u in list(g["users"])[:4]))])
     section("addresses the database has in another bank", text,
             "a pointer table that is too long (`python tools/show.py` on it), or a wrong bank= or DB=; the line in db/ has to change")
+    text, sites = [], collections.OrderedDict()
+    for f in sorted(apart, key=lambda f: f.first):
+        sites.setdefault(f.pc, []).append(f)
+    for pc, fs in sites.items():
+        lo, hi, base = min(f.tmin for f in fs), max(f.tmax for f in fs), min(f.vmin for f in fs)
+        text.append(["  MOVED  %s  %s  base $%04X%s, reaches %s%s, first in frame ~%d" % (
+            at(pc), known.place(pc), base, "" if len(fs) == 1 else " and %d more" % (len(fs) - 1), fa(lo), "" if lo == hi else "-" + fa(hi), fs[0].first)])
+    section("reads that reach another byte in the moved build", text, "the base moved and the byte did not, or not as far, or it was left out as free space: "
+            "`unit <from the base to the end of the table>`")
     text, risky = [], 0
     sites = collections.OrderedDict()
     for f in sorted(lost, key=lambda f: f.pc):
@@ -467,7 +494,7 @@ def main(argv=None):
     known = Known()
     program()
     config = os.path.join(a.out, "config.bin")
-    write_config(config, rom, known.bytes)
+    write_config(config, rom, known.bytes, [load_build(d) for d in a.moved])
     outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(a.inputs))]
     todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o) for s, o in zip(a.inputs, outs)]
     for i in range(0, len(todo), max(1, a.workers)):

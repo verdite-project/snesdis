@@ -12,7 +12,10 @@ CONFIG (little endian, written by audit.py): "ORG1", u32 ROM size, u32 page[2048
 8 KB page of the 24-bit address space, FFFFFFFF = not ROM), 256 bytes operation, 256 bytes address
 mode (the enums below), u32 number of interrupt handlers, u32 handler[], u32 bank shift (16 or 15),
 the ROM, one byte per ROM byte: 0 = the database says it is a number, 1 = part of an address, 2 + n =
-part of a 16-bit address in the bank that starts at file offset n << shift.
+part of a 16-bit address in the bank that starts at file offset n << shift. Then u32 number of moved builds
+and for each: u32 size, its ROM, u32 new[ROM size] (file offset of each byte in it, FFFFFFFF = left out).
+With a moved build, every address made of parts the database does know is also worked out for that
+build: it has to reach the same byte there. If not, a table was cut (`apart`).
 
 It is an account, not an emulation: values come from the trace, and only work RAM is kept beside it.
 Loads from work RAM are compared with that copy; "mismatch" in the output counts where they differ. */
@@ -45,7 +48,7 @@ typedef struct { u32 org, by; u8 k, arith, bank; } Cell;   /* org: file offset; 
 typedef struct { u32 pc; u8 b[4]; int n; u8 p, db; u16 s, d, a, x, y; int has_ea; u32 ea; } Row;
 
 /* use of an address; the order is that of audit.USES */
-enum { U_POINTER, U_INDEX, U_OPERAND, U_JUMP, U_RETURN, U_DMA, U_HDMA, U_HDMA_IND, U_MOVE, U_COMPARE, U_BANK, U_SAME, U_WRONG };
+enum { U_POINTER, U_INDEX, U_OPERAND, U_JUMP, U_RETURN, U_DMA, U_HDMA, U_HDMA_IND, U_MOVE, U_COMPARE, U_BANK, U_SAME, U_WRONG, U_APART };
 typedef struct { u32 use, pc, org, hi, bank, by, arith, tmin, tmax, vmin, first; u64 count; int used; } Find;
 
 static u32 size, shift, page[2048];
@@ -55,6 +58,7 @@ static Cell wram[0x20000], ca[2], cx[2], cy[2], cd[2], cdb, io[0x80];
 static u8 val[0x20000], held[0x20000][33], iov[0x80], exec_[1 << 22];
 static u32 wmadd, *from_, prev_pc = NONE;
 static u64 rows, loads, mismatch, nframes;
+static struct { u32 size, *to; u8 *rom; } builds[8]; static u32 nbuilds;
 static Find *finds; static u32 nfind; enum { HASH = 1 << 21 };
 static const Cell none;
 
@@ -129,6 +133,34 @@ static void found(int use, u32 pc, Cell lo, Cell hi, Cell bank, u32 target, u32 
 /* An address of the ROM was made of these parts (at most three). Right when one part is an address the
    database knows; otherwise the largest part with an origin is the one to name. */
 typedef struct { int use; Cell lo, hi; u32 value; } Part;
+
+/* How much larger this part is in a moved build; 0 = could not be told */
+static int moved_by(int b, const Part *p, u16 *by) {
+    const u32 *to = builds[b].to; u32 l = p->lo.org, h = p->hi.org;
+    *by = 0;
+    if (p->lo.k == K_CODE) {
+        if (!(l & 0x80000000u) || p->hi.k != K_CODE) return 0;
+        l = (l & 0x7FFFFFFF) >> 1;
+        if (l >= size || to[l] == NONE) return 0;
+        *by = to[l] - l;
+        return 1;
+    }
+    if (p->lo.k != K_KNOWN) return p->hi.k != K_KNOWN && p->hi.k != K_CODE;    /* a number is the same in both */
+    if (p->hi.k != K_KNOWN || to[l] == NONE || to[h] == NONE) return 0;
+    *by = (builds[b].rom[to[l]] | builds[b].rom[to[h]] << 8) - (rom[l] | rom[h] << 8);
+    return 1;
+}
+static void same_byte(u32 pc, Part *p, int n, int main_, u32 o, u32 target) {
+    u32 b; int i;
+    for (b = 0; b < nbuilds; b++) {
+        u16 sum = 0, by; int ok = 1;
+        for (i = 0; i < n && ok; i++) { ok = moved_by(b, &p[i], &by); sum += by; }
+        if (ok && (builds[b].to[o] == NONE || (u16)(builds[b].to[o] - o) != sum)) {
+            found(U_APART, pc, p[main_].lo, p[main_].hi, none, target, p[main_].value);
+            return;
+        }
+    }
+}
 static void address(u32 pc, Part *p, int n, Cell bank, u32 target) {
     int i, best = -1, wrong = -1;
     u32 o = rom_off(target);
@@ -138,7 +170,7 @@ static void address(u32 pc, Part *p, int n, Cell bank, u32 target) {
         if (p[i].lo.k == K_KNOWN && p[i].lo.bank >= 2 && p[i].lo.bank - 2u != o >> shift &&
             !(bank.k == K_KNOWN && bank.org == p[i].lo.org + 2)) {       /* a long pointer may run into the next bank */
             wrong = i; continue; }
-        if (p[i].lo.k == K_KNOWN || p[i].lo.k == K_CODE) return;
+        if (p[i].lo.k == K_KNOWN || p[i].lo.k == K_CODE) { if (nbuilds) same_byte(pc, p, n, i, o, target); return; }
     }
     if (wrong >= 0) { found(U_WRONG, pc, p[wrong].lo, p[wrong].hi, bank, target, p[wrong].value); return; }
     for (i = 0; i < n; i++)
@@ -410,7 +442,14 @@ int main(int argc, char **argv) {
     need(handlers, 4 * nhandlers, f); need(&shift, 4, f);
     if (shift != 15 && shift != 16) { fprintf(stderr, "origins: bad config\n"); return 2; }
     rom = malloc(size); known = malloc(size); finds = calloc(HASH, sizeof *finds); from_ = calloc(size, 4);
-    need(rom, size, f); need(known, size, f); fclose(f);
+    need(rom, size, f); need(known, size, f); need(&nbuilds, 4, f);
+    if (nbuilds > 8) { fprintf(stderr, "origins: too many moved builds\n"); return 2; }
+    for (i = 0; i < nbuilds; i++) {
+        need(&builds[i].size, 4, f);
+        builds[i].rom = malloc(builds[i].size); builds[i].to = malloc(4 * (size_t)size);
+        need(builds[i].rom, builds[i].size, f); need(builds[i].to, 4 * (size_t)size, f);
+    }
+    fclose(f);
     if (size > sizeof exec_) { fprintf(stderr, "origins: ROM too large\n"); return 2; }
     for (i = 0; i < 256; i++) hexv[i] = i >= '0' && i <= '9' ? (int)i - '0' : i >= 'A' && i <= 'F' ? (int)i - 'A' + 10 : i >= 'a' && i <= 'f' ? (int)i - 'a' + 10 : 0;
 #ifdef _WIN32
