@@ -11,8 +11,8 @@ comment that is not on an instruction, a label inside an instruction, an operand
 that does not evaluate to the bytes in the ROM); entries filed under the wrong module;
 name-style violations (CLAUDE.md, "Naming style").
 
-A database error never breaks the build: the generator ignores the entry and writes the raw
-form. Exit status is 1 when there are errors, 0 otherwise.
+An entry with an error is left out of the build: the generator ignores it and writes the raw
+form, and tools/build.py ends with BUILD NOT OK. Exit status is 1 when there are errors, 0 otherwise.
 """
 import argparse
 import os

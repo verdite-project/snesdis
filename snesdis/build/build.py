@@ -23,7 +23,10 @@
                       comma list of pad=N (N bytes of padding before the first routine of every
                       file with code), data=N (N bytes before every data range that follows other
                       data), rotate (the first file -- or the first piece of a single file -- of
-                      every memory area moves to the end of the area). Padding is taken from the
+                      every memory area moves to the end of the area), rotate=N (two neighbouring pieces
+                      of every area change places so that every byte moves by a multiple of N: with
+                      rotate=256 the low byte of every address stays, which takes the timing of pointer
+                      steps out of a comparison; docs/relocation.md). Padding is taken from the
                       free space at the end of the area, then from fill runs inside it; areas
                       without room are reported and left unpadded. The build then checks every byte
                       and the value of every symbolic field against the original through the layout
@@ -54,7 +57,8 @@ stops every build with a message naming it and the command that migrates it.
 
 Steps: load db/ -> analyse -> generate ca65 source under DIR/src -> cut the data slices from
 baserom.sfc into DIR/rom -> assemble the files that changed -> link DIR/<name>.sfc -> compare
-SHA-1 with baserom.sfc. Exit status 0 only on MATCH.
+SHA-1 with baserom.sfc. Exit status 0 only on MATCH (MOD BUILD OK, SHIFTED BUILD OK) with a database
+without errors: a line with an error is left out of the build, so the result does not speak for it.
 """
 import argparse
 import hashlib
@@ -275,6 +279,23 @@ def describe_offset(prog, off):
 
 
 def build(args):
+    """-> exit status. The last line of a build whose database has errors says so."""
+    seen = {}
+    code = build_rom(args, seen)
+    errors = list(dict.fromkeys(str(p) for p in seen["problems"]() if p.sev == "error")) if "problems" in seen else []
+    if not errors:
+        return code
+    for e in errors[:20]:
+        print(e)
+    if len(errors) > 20:
+        print("... %d more: python tools/lint.py --errors" % (len(errors) - 20))
+    print("BUILD NOT OK: %d database error(s) above; the build left those lines out. %s" % (
+        len(errors), seen.get("bytes", "No ROM was finished")))
+    return code or 1
+
+
+def build_rom(args, seen):
+    """seen: gets "problems", a function -> [Problem], and "bytes", what is known of the ROM's bytes."""
     quiet = args.q
     profile = gameprofile.current()
     t0 = time.time()
@@ -292,6 +313,7 @@ def build(args):
     if hashlib.sha1(img[:M.size]).hexdigest() != profile.sha1:
         raise SystemExit("%s is not the expected ROM (SHA-1 %s)" % (profile.rom_file, profile.sha1))
     prog = analysis.Program(img, database)
+    seen["problems"] = lambda: database.problems + prog.problems
     t1 = time.time()
 
     if not args.no_assets:
@@ -457,9 +479,12 @@ def build(args):
             modbuild.fix_size(rom, g.out)
         modbuild.fix_checksum(rom, g.out)
         write_if_changed(out_rom, bytes(rom))
+        seen["bytes"] = "The check of the moved ROM %s for the rest" % ("passed" if rc_ == 0 else "did not pass")
         return rc_
     if mod is not None:
-        return mod_finish(prog, g, mod, built, build_dir, notes, quiet)
+        rc_ = mod_finish(prog, g, mod, built, build_dir, notes, quiet)
+        seen["bytes"] = "The modified ROM was written" if rc_ == 0 else "No ROM was written"
+        return rc_
     ok = True
     lines = []
     if built != img[:M.size]:
@@ -516,6 +541,7 @@ def build(args):
             print(note)
         if nerr or nwarn:
             print("database: %d error(s), %d warning(s) -- run: python tools/lint.py" % (nerr, nwarn))
+        print("note: a match says that no byte was lost, not that all code was found: python tools/dis/dispatch.py")
         print("time: load+analyse %.1fs, generate %.1fs, assemble %.1fs, link %.1fs, total %.1fs" % (
             t1 - t0, t2 - t1, t3 - t2, t4 - t3, time.time() - t0))
     for l in lines:
@@ -524,6 +550,7 @@ def build(args):
     note = ""
     if prog.assets and not args.no_assets:
         note = " (%d codec range(s) used, %d fell back to the ROM)" % (len(asset_files), rejected)
+    seen["bytes"] = "The bytes %s the original's" % ("match" if ok else "DO NOT match")
     if ok and args.strict_assets and rejected:
         print("MISMATCH: --strict-assets and %d codec range(s) could not be used" % max(rejected, 1))
         return 1
@@ -689,6 +716,11 @@ def mod_finish(prog, g, plan, built, build_dir, notes, quiet):
         errors += ["--move: %s %s" % (describe_offset(prog, o), t) for (o, t) in far[:20]]
         if len(far) > 20:
             errors.append("--move: %d more such references" % (len(far) - 20))
+    edge_bad, edge_open = g.edge_check()
+    errors += edge_bad
+    if edge_open:
+        plan.warns.append("data that may be one block across a bank edge was parted at %s (a `unit` line over the edge keeps it together)" %
+                          " ".join(fa(a) for a in edge_open))
     out_rom = os.path.join(build_dir, output("sfc"))
     if errors or plan.errors:
         plan.errors += errors
@@ -725,6 +757,10 @@ def parse_shift(spec):
             continue
         if part == "rotate":
             out["rotate"] = True
+        elif part.startswith("rotate="):
+            out["rotate"] = int(part[7:], 0)
+            if out["rotate"] < 2:
+                raise SystemExit("--shift: rotate=N moves by multiples of N, 2 or more (256 keeps the low byte of every address)")
         elif part.startswith("at="):
             out["at"] = set(c816.parse_addr(x) for x in part[3:].split("+"))
         elif part == "cdl=none":
@@ -739,7 +775,9 @@ def parse_shift(spec):
             k, v = part.split("=", 1)
             out[k] = int(v, 0)
         elif part:
-            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, areas=A+B, at=ADDR+ADDR, cdl=FILE)" % part)
+            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, areas=A+B, at=ADDR+ADDR, cdl=FILE)" % part)
+    if out.get("rotate", True) is not True and (out.get("pad") or out.get("data")):
+        raise SystemExit("--shift: rotate=N does not go with pad or data, which move by other distances")
     if "cdl_bytes" not in out and not out.pop("cdl_none", False):
         # the fill runs that end an object and the comparison runs never read (tools/dis/unreadfill.py)
         out["unread"] = unreadfill.unread_set()
@@ -770,7 +808,8 @@ def shift_report(prog, g, built, build_dir, quiet):
         if what in ("padded", "no room"):
             lines.append("  %-10s %-11s %d insertion(s), %d byte(s), room %d" % (area, what, n, need, room))
         else:
-            lines.append("  %-10s %-11s %s" % (area, what, ("%d byte(s) moved to the end" % n) if n else ""))
+            lines.append("  %-10s %-11s %s" % (area, what, ("%d byte(s) moved %s" % (
+                n, "to the end" if g.shift.get("rotate") is True else "behind the piece that followed them")) if n else ""))
     lost = getattr(g, "pads_lost", [])
     if lost:
         lines.append("  padding planned at %d offset(s) where no item starts (left out): %s" % (
@@ -779,12 +818,21 @@ def shift_report(prog, g, built, build_dir, quiet):
         lines.append("  generated operand expressions that did not evaluate to the ROM operand: %d (%s)" % (
             len(g.auto_rejected), " ".join(fa(a) for a in g.auto_rejected[:10])))
     pads = getattr(g, "align_pads", {})
+    lines += ["  filler: %s" % n for n in g.end_notes]
+    by = g.shift.get("rotate", True)
+    if by is not True:
+        off_by = sum(1 for (a, _b, cur) in g.pieces if (cur - prog.value(a)) % by)
+        lines.append("rotate=%d: %s" % (by, "every byte moved by a multiple of it" if not off_by else "%d piece(s) moved by another distance" % off_by))
     fixes = ["%d byte(s) of padding before %s" % (k, fa(canon(o))) for o, k in sorted(pads.items())] + [
         "%d fill byte(s) left out at %s" % (k, fa(canon(o))) for o, k in sorted(getattr(g, "align_shrinks", {}).items())]
     lines.append("alignment (align lines in db/seeds.txt): %d rule(s), %d fix(es)%s, %d broken" % (
         len(prog.db.aligns), len(fixes), (": " + ", ".join(fixes)) if fixes else "", len(align_bad)))
     for e in align_bad:
         lines.append("    alignment broken: %s" % e)
+    edge_bad, edge_open = g.edge_check()
+    lines += ["    %s" % e for e in edge_bad]
+    if edge_open:
+        lines.append("bank edges where untyped data goes on and that this layout parted: %s" % " ".join(fa(a) for a in edge_open))
     first_check = len(lines)
     lines += shiftcheck.report_lines(res, lambda o: describe_offset(prog, o))
     lines.append("raw values that look like ROM addresses (missing relocations or coincidences):")
@@ -802,10 +850,16 @@ def shift_report(prog, g, built, build_dir, quiet):
         f.write("# original start (canonical)\toriginal end\tnew run address\n")
         for (a, b, cur) in sorted(g.pieces):
             f.write("%s\t%s\t%06X\n" % (fa(canon(a)), fa(canon(b - 1) + 1), cur))
-    ok = res.ok and not align_bad
+    ok = res.ok and not align_bad and not edge_bad and (by is True or not off_by)
     raw = move_warnings(prog, g)
     for w in raw:
         print("warning:", w)
+    for w in g.end_notes:
+        print("WARNING:" if "ALONE" in w else "note:", w)
+    if edge_open:
+        print("WARNING: data that may be one block across a bank edge was parted at %s%s. If it is one block, a `unit` line over "
+              "the edge keeps it together; if not, a label or type at the edge says so (docs/database.md)" % (
+                  " ".join(fa(a) for a in edge_open[:8]), " and %d more" % (len(edge_open) - 8) if len(edge_open) > 8 else ""))
     for l in lines if not quiet or not ok else lines[first_check:first_check + 1]:
         print(l)
     idle = ok and not res.count["moved"] and any((g.shift or {}).get(k) for k in ("pad", "data", "rotate"))
@@ -815,6 +869,12 @@ def shift_report(prog, g, built, build_dir, quiet):
     tight = [a for (a, what, _n, _need, _room) in g.shift_report if what == "no room"]
     if tight:
         print("not shifted for want of room: %s (a `filler <range>` line in db/seeds.txt names unused space)" % " ".join(tight))
+    if by is not True:
+        code = {a[0] for a in g.areas if any(g._reg_has_code[r.off] and not getattr(r, "fixed", False) for r in a[5])}
+        stuck = [a for (a, what, _n, _need, _room) in g.shift_report if what == "not rotated"]
+        if stuck:
+            print("not moved, for want of free space or of three places to cut a multiple of %d apart: %s%d area(s) without code" % (
+                by, "".join(a + " " for a in stuck if a in code) + ("and " if code & set(stuck) else ""), len(set(stuck) - code)))
     if idle:
         print("NOTHING MOVED: this ROM has the layout of the original, so it proves nothing about relocation")
         print(NOTHING_MOVED)

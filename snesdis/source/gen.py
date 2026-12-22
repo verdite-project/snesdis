@@ -32,6 +32,10 @@ FREE_MIN = 16                # a trailing filler run at least this long is free 
 FILL_MIN = 8                 # a run of one repeated $00/$FF byte at least this long is written as .res
 
 
+FREE = ("filler", "unread", "behind", "guess")      # how a run of filler is judged (Generator._judge): room for padding,
+KEPT = ("read", "label", "zeros")                   # or the end of a table
+
+
 def long_form(E, V, P):
     """Expression for a 24-bit operand P that names label E (value V) through a mirror bank.
     The expression never starts with `(` (ca65 would read an indirect operand), and E is put in
@@ -104,6 +108,8 @@ class Generator:
         self.used_operands = set()
         self.ctx_used = set()                # id() of context lines with view lists that changed an operand
         self.auto_rejected = []              # generated overrides (operands.auto.txt) that did not fit
+        from snesdis.build import unreadfill
+        self.fill_seen = unreadfill.load()   # {(start off, end off): True when the original never read it}
         self._emitted = set()
         self._frame_defs_done = set()        # offsets whose frame-name definitions are written
         self.sym_sites = set()               # instructions whose operand was written as an expression
@@ -185,9 +191,40 @@ class Generator:
                 return True
         return False
 
+    def _judge(self, o, e, start):
+        """Is the run o..e of one $00/$FF byte unused space, or the end of a table (which looks the same)?
+        `start`: where its first byte is, one before `o` when a label stands on it. It is free when it is
+            filler   named by a `filler` line of db/seeds.txt,
+            unread   never read by the original in the emulator (db/unread_fill.txt, or the log cdl=FILE),
+            behind   right behind code, a `unit`, or typed or codec data: what comes before has a known end,
+            guess    $FF behind untyped data. $FF is what empty ROM holds; the build names the run aloud;
+        and it is kept with the data (KEPT) when it is
+            read     read by the original in the emulator,
+            label    pointed at: a label stands on its first byte,
+            zeros    $00 behind untyped data: as likely the end of a table."""
+        p = self.p
+        if any(a <= o and e <= z for (a, z) in self._filler_ranges()):
+            return "filler"
+        cdl, seen = self.shift.get("cdl_bytes"), self.fill_seen.get((o, e))
+        if cdl is not None and e <= len(cdl):
+            seen = not any(cdl[o:e])
+        if seen is not None:
+            return "unread" if seen else "read"
+        if start in p.labels:
+            return "label"
+        i = bisect.bisect_right(self._special_offs, o - 1) - 1
+        if o and (p.kind[o - 1] != 0 or (i >= 0 and self._special[self._special_offs[i]][1] == o) or
+                  any(to_off(us) is not None and to_off(us) + (ue - us) == o for (us, ue, _f, _l) in self.db.units)):
+            return "behind"
+        return "guess" if p.img[o] == 0xFF else "zeros"
+
+    def _filler_ranges(self):
+        return [(to_off(a), to_off(a) + (b - a)) for (a, b, _f, _l) in self.db.fillers if to_off(a) is not None]
+
     def _trailing_free(self, reg):
         """Start of the free space at the end of a region: a run of one $00/$FF byte that is not
-        code, not typed or codec data, not in a `unit` and carries no label. -> offset (reg.offend when none)."""
+        code, not typed or codec data, not in a `unit`, carries no label, and is not judged to be the end of a table
+        (self.end_runs: {(start, end): why}). -> offset (reg.offend when none)."""
         p = self.p
         e = reg.offend
         if reg.offend > p.n or e <= reg.off:
@@ -210,7 +247,97 @@ class Generator:
         o = e
         while o > lim and p.kind[o - 1] == 0 and p.img[o - 1] == b and (o - 1) not in p.labels:
             o -= 1
-        return o if e - o >= FREE_MIN else e
+        if e - o < FREE_MIN:
+            return e
+        for (a, z) in self._filler_ranges():
+            if z == e and a > o and e - a >= FREE_MIN:       # only the end of the run is declared
+                o = a
+        labelled = o > lim and p.kind[o - 1] == 0 and p.img[o - 1] == b and (o - 1) in p.labels
+        why = self.end_runs[(o, e)] = self._judge(o, e, o - 1 if labelled else o)
+        return e if why in KEPT else o
+
+    def padding_run(self, fo, fe, stop):
+        """How a fill run inside an area is judged when it is one that ends its file or is followed by code (only
+        those may be padding without evidence), else None. `stop`: where its file ends."""
+        if fe != stop and self.p.kind[fe] == 0 and not any(a <= fo and fe <= b for (a, b) in self._filler_ranges()):
+            return None
+        for (o, e), why in self.end_runs.items():
+            if fe == e and why in KEPT:
+                return why
+        return self._judge(fo, fe, fo)
+
+    def _edge_units(self):
+        """`unit` lines that cross a bank edge: [(start offset, end offset, file, line)]."""
+        out = []
+        for (us, ue, f, l) in self.db.units:
+            o = to_off(us)
+            if o is not None and o // M.bank_size != (o + ue - us - 1) // M.bank_size and o + ue - us <= M.size:
+                out.append((o, o + ue - us, f, l))
+        return out
+
+    def edge_check(self):
+        """Data that goes on in the next bank must stay in one piece in the ROM: the first half at the end of its
+        bank, the second at the start of the next. -> ([error] for `unit` lines across an edge, [address] of the
+        edges this layout parted where untyped data without a name goes on and no line says whether it is one block)"""
+        p, size = self.p, M.bank_size
+
+        def parted(e):
+            a, b = self.map_offset(e - 1), self.map_offset(e)
+            a, b = (None if v is None else self.out.rom_off(v) for v in (a, b))
+            return None in (a, b) or b != a + 1
+
+        errors, open_, inside = [], [], set()
+        for (o, z, f, l) in self._edge_units():
+            for e in range((o // size + 1) * size, z, size):
+                inside.add(e)
+                if parted(e):
+                    errors.append("the unit %s-%s (%s:%d) goes over the bank edge at %s, and this layout parts its halves" % (
+                        fa(canon(o)), fa(canon(z - 1) + 1), os.path.relpath(f, ROOT_DIR).replace("\\", "/"), l, fa(canon(e))))
+        ends = {e for (_o, e) in self.end_runs}
+        for e in range(size, M.size, size):
+            if e not in inside and p.kind[e - 1] == 0 and p.kind[e] == 0 and e not in p.labels and e not in self._special and \
+                    e not in ends and parted(e):
+                open_.append(canon(e))
+        return errors, open_
+
+    def run_note(self, area, o, e, why):
+        """What the build says about a run of filler that it used on its look alone, or did not use."""
+        reg = self.p.region_of(o)
+        i = bisect.bisect_right(self.lab_offs, o) - 1
+        lab = self.lab_offs[i] if i >= 0 and self.lab_offs[i] >= reg.off else reg.off
+        name = self.p.labels[lab].name if lab in self.p.labels else reg.path
+        end = fa(canon(e - 1) + 1)
+        what = "%s: the %d bytes of $%02X at %s-%s" % (area[0], e - o, self.p.img[o], fa(canon(o)), end)
+        lines = "db/seeds.txt: `filler %s-%s` if nothing uses them, `unit %s-%s` if they end what starts at %s" % (
+            fa(canon(o)), end, fa(canon(lab)), end, name)
+        if why == "guess":
+            return "%s are taken for unused space ON THEIR LOOK ALONE. Settle it in %s" % (what, lines)
+        return "%s are NOT taken as room: %s. Settle it in %s" % (what, {
+            "read": "the original was seen reading them", "label": "%s points at them" % name,
+            "zeros": "a table that ends in zeros looks the same"}[why], lines)
+
+    def area_notes(self, area, wanted):
+        """run_note() of the free end of an area and of the fill runs that were shortened, when they were taken on
+        their look; and, when room was `wanted`, of what was not taken."""
+        out = []
+        for reg in area[5]:
+            for (o, e), why in self.end_runs.items():
+                if reg.off <= o < e == reg.offend and (why == "guess" or wanted and why in KEPT):
+                    out.append(self.run_note(area, o, e, why))
+            if getattr(reg, "fixed", False):
+                continue
+            stop = self.stop.get(reg.off, reg.offend)
+            for (fo, fe) in self._fill_runs(reg):
+                if self._in_unit(fo, fe) or any(o < fe and fo < e for (o, e) in self.end_runs):
+                    continue
+                why = self.padding_run(fo, fe, stop)
+                if why == "guess" and fo in self.shrink or wanted and why in KEPT:
+                    out.append(self.run_note(area, fo, fe, why))
+        return out
+
+    def end_candidates(self):
+        """The runs at the end of an area that need evidence before they are used: [(start off, end off)]."""
+        return sorted(k for k, why in self.end_runs.items() if why not in ("filler", "behind") and k[0] < self.p.n)
 
     def plan_layout(self, shift=None):
         """Decide free space, and for a shifted build (`shift`: {"pad": N, "data": N, "rotate": bool})
@@ -219,10 +346,13 @@ class Generator:
         p = self.p
         shift = shift or {}
         self.shift = shift
+        self.end_runs = {}        # (start, end) of the fill run that ends an area -> how it is judged
+        self.end_notes = []       # what the build has to say about them
         self.stop = {}            # region off -> offset where emission stops (free space follows)
         self.pads = {}            # offset -> bytes of padding emitted before the item there
         self.shrink = {}          # fill run start -> bytes left out of it
         self.rot_cut = {}         # region off -> offset from which the region continues in the main segment
+        self.rot_three = {}       # area name -> (b0, b1, b2): b1..b2 goes in front of b0..b1 (rotate=N)
         self.rot_whole = set()    # region offs emitted entirely into the area's _ROT segment
         self.shift_report = []
         for area in self.areas:
@@ -264,7 +394,12 @@ class Generator:
             # nothing inside the span of a short branch (code with data between the branch and its target)
             spans = self._branch_spans(regs)
             want = [(o, n) for (o, n) in want if not any(a < o <= e for (a, e) in spans)]
+            # data that goes on in the next bank must stay at the end of this one
+            across = [(o, z) for (o, z, _f, _l) in self._edge_units() if o < last.offend and z > regs[0].off]
+            if any(z > last.offend for (_o, z) in across):
+                want = []
             need = sum(n for (_o, n) in want)
+            wanted = need > free                                 # more room than the end of the area gives
             if need:
                 budget = free
                 shrinks = {}
@@ -318,11 +453,29 @@ class Generator:
                     rregs = []
                 rules = [(to_off(a_), k_) for (a_, _e, k_, _f, _l) in self.db.aligns
                          if to_off(a_) is not None and any(r.off <= to_off(a_) < r.offend for r in rregs)]
+                by = shift["rotate"] if shift["rotate"] is not True else 0
+                if by:
+                    three = self._rotation_by(rregs, rules, by, self.end_room(area), across) if rregs else None
+                    if three is None:
+                        self.shift_report.append((area[0], "not rotated", 0, 0, 0))
+                        wanted = any(self._reg_has_code[r.off] for r in rregs)
+                    else:
+                        (b0, b1, b2), k1, k2 = three
+                        self.rot_three[area[0]] = (b0, b1, b2)
+                        for o, k in ((b1, k1), (b0, k2)):
+                            if k:
+                                self.pads[o] = self.pads.get(o, 0) + k
+                        self.shift_report.append((area[0], "rotated", b1 - b0, 0, 0))
+                        wanted = wanted or bool(k1 or k2)
+                    self._note_end(area, wanted, three is not None)
+                    continue
                 cut = self._rotation_cut(rregs, rules) if rregs else None
                 # a unit moves only as one piece: moving whole files keeps it intact, a cut must not split it
                 if cut is not None and cut[1] is not None and any(
                         to_off(us) is not None and to_off(us) < cut[1] < to_off(us) + (ue - us)
                         for (us, ue, _f, _l) in self.db.units):
+                    cut = None
+                if across:
                     cut = None
                 if cut is None:
                     self.shift_report.append((area[0], "not rotated", 0, 0, 0))
@@ -333,17 +486,103 @@ class Generator:
                 else:
                     self.rot_cut[cut[0].off] = cut[1]
                     self.shift_report.append((area[0], "rotated", cut[1] - cut[0].off, 0, 0))
+                self._note_end(area, wanted, cut is not None)
+            else:
+                self._note_end(area, wanted, bool(need) and self.shift_report[-1][:2] == (area[0], "padded"))
         self._pads_done = set()
         self._cut_at = {}
         for r in self.p.regions:
             if r.off in self.rot_cut:
                 self._cut_at[self.rot_cut[r.off]] = r.segment
+            for b, seg in self._three_segments(r):
+                if b > r.off:
+                    self._cut_at[b] = seg
         self._pieces()
+
+    def _note_end(self, area, wanted, changed):
+        """Keep what area_notes() says when the layout of the area changed, or room was missing."""
+        if changed or wanted:
+            self.end_notes += self.area_notes(area, wanted)
+
+    def _three_segments(self, reg):
+        """rotate=N: [(offset, segment name)] where the emission of this region starts and switches."""
+        three = next((self.rot_three[a[0]] for a in self.areas if a[0] in self.rot_three and reg in a[5]), None)
+        if three is None:
+            return []
+        b0, b1, b2 = three
+        ends = ((b0, ""), (b1, "_ROT"), (b2, ""), (float("inf"), "_ROT2"))
+        first = next(seg for end, seg in ends if reg.off < end)
+        return [(reg.off, reg.segment + first)] + [
+            (b, reg.segment + seg) for b, seg in ((b0, "_ROT"), (b1, ""), (b2, "_ROT2")) if reg.off < b < self.stop.get(reg.off, reg.offend)]
+
+    def _rotation_by(self, regs, rules, n, room, across=()):
+        """Two neighbouring pieces b0..b1 and b1..b2 of an area to swap so that every byte moves by a multiple of
+        n (the low byte of every address stays, for n = 256): -> ((b0, b1, b2), padding in front of the second,
+        of the first), or None. Without free space three places to cut with the same remainder are needed; when
+        b2 is the end of what the area holds, its free space makes up the difference. The largest move wins."""
+        p = self.p
+        low, high = regs[0].off, self.stop.get(regs[-1].off, regs[-1].offend)
+        for (o, z) in across:                              # a unit over the edge of the bank stays where it is
+            if z > high:
+                high, room = min(high, o), 0
+            else:
+                low = max(low, z)
+        cuts = {low, high}
+        for i, r in enumerate(regs):
+            cuts.update(self._boundaries(r))
+            stop = self.stop.get(r.off, r.offend)
+            for o in p.insn_offs[bisect.bisect_right(p.insn_offs, r.off):bisect.bisect_left(p.insn_offs, stop)]:
+                if (p.kind[o - 1] == 0 or p.prev_insn(o) is not None) and not p.falls_into(o):
+                    cuts.add(o)                                       # code behind a jump, a return or data
+            for o in self.lab_offs[bisect.bisect_right(self.lab_offs, r.off):bisect.bisect_left(self.lab_offs, stop)]:
+                if p.kind[o] == 0 and p.kind[o - 1] != 0 and not p.falls_into(o):
+                    cuts.add(o)                                       # data with a name behind them
+            if i and not p.falls_into(r.off):
+                cuts.add(r.off)
+        cuts = {b for b in cuts if low <= b <= high}
+        spans = []
+        for o in p.insn_offs[bisect.bisect_left(p.insn_offs, low):bisect.bisect_left(p.insn_offs, high)]:
+            ins = p.insn[o]
+            if OPS[ins.op][1] in ("r", "rl") and ins.tgt is not None and ins.tgt < p.n:
+                spans.append((min(o, ins.tgt), max(o, ins.tgt)))
+        spans += [(to_off(us), to_off(us) + (ue - us) - 1) for (us, ue, _f, _l) in self.db.units if to_off(us) is not None]
+        spans.sort()
+        good, far, k = [], -1, 0
+        for b in sorted(cuts):
+            while k < len(spans) and spans[k][0] < b:
+                far = max(far, spans[k][1])
+                k += 1
+            if low <= b <= high and (b in (low, high) or far < b):
+                good.append(b)
+        found = []
+        classes = {}
+        for b in good:
+            classes.setdefault(b % n, []).append(b)
+        for bs in classes.values():
+            if len(bs) >= 3:
+                mid = min(bs[1:-1], key=lambda b: abs(2 * b - bs[0] - bs[-1]))
+                found.append(((bs[0], mid, bs[-1]), 0, 0))
+        for b0 in good[:-2][:200] if room else ():
+            for b1 in sorted(good, key=lambda b: abs(2 * b - b0 - high)):
+                if b0 < b1 < high:
+                    k1 = (b1 - b0) % n
+                    k2 = -(k1 + high - b1) % n
+                    if k1 + k2 <= room:
+                        found.append(((b0, b1, high), k1, k2))
+                        break
+            else:
+                continue
+            break
+        for (b0, b1, b2), k1, k2 in sorted(found, key=lambda t: t[0][0] - t[0][2]):
+            if all(not (b0 <= o < b1 and (k1 + b2 - b1 + k2) % a or b1 <= o < b2 and (b1 - b0 - k1) % a) for (o, a) in rules):
+                return (b0, b1, b2), k1, k2
+        return None
 
     def pad_fill_runs(self, regs):
         """Fill runs of these regions the padding may shrink: [(start off, end off, evidence)].
 
-        Only padding qualifies: a run that ends its file or is followed by code (evidence False).
+        Only padding qualifies: a run that ends its file or is followed by code (evidence False, unless
+        _judge() finds that it may be the end of a table: evidence True).
         A run inside a data blob may be part of a table read by computed offsets (C6:65B7, inside
         the grid at C6:46EA+). A run that ends an object (a label or a typed/codec range starts
         after it) qualifies too when the comparison runs never read or executed a byte of it
@@ -351,7 +590,6 @@ class Generator:
         Unread alone is not enough: C8:1CC7 is inside the table at C8:1000.
         Every run inside a `filler` range of db/seeds.txt qualifies (evidence False)."""
         out = []
-        free = [(to_off(a), to_off(a) + (b - a)) for (a, b, _f, _l) in self.db.fillers if to_off(a) is not None]
         for r in regs:
             if getattr(r, "fixed", False):
                 continue
@@ -359,8 +597,10 @@ class Generator:
             for (fo, fe) in self._fill_runs(r):
                 if self._in_unit(fo, fe):
                     continue
-                if fe == stop or self.p.kind[fe] != 0 or any(a <= fo and fe <= b for (a, b) in free):
-                    out.append((fo, fe, False))
+                why = self.padding_run(fo, fe, stop)
+                if why is not None:
+                    if why != "read" and not (why in KEPT and any(e == fe for (_o, e) in self.end_runs)):
+                        out.append((fo, fe, why in KEPT))
                 elif fe in self.p.labels or any(a == fe for (a, _e) in self.p._ranges):
                     out.append((fo, fe, True))
         return out
@@ -510,6 +750,15 @@ class Generator:
         for area in self.areas:
             cur = area[1]
             tail = []
+            if area[0] in self.rot_three:
+                b0, b1, b2 = self.rot_three[area[0]]
+                for (lo, hi) in ((0, b0), (b1, b2), (b0, b1), (b2, float("inf"))):
+                    for r in area[5]:
+                        a, b = max(r.off, lo), min(self.stop.get(r.off, r.offend), hi)
+                        if a < b:
+                            cur = self._walk(a, b, sorted(o for o in {*self.pads, *self.shrink} if a <= o < b), cur)
+                self.area_end[area[0]] = cur
+                continue
             for r in area[5]:
                 stop = self.stop.get(r.off, r.offend)
                 events = sorted(set([o for o in self.pads if r.off <= o < stop] +
@@ -608,7 +857,7 @@ class Generator:
                     for (fo, fe) in self._fill_runs(rr):
                         at = self.map_offset(fo)
                         left = fe - fo - 1 - self.shrink.get(fo, 0)
-                        if at is not None and prev < at < new and left >= r_ and (fe == stop or p.kind[fe] != 0) \
+                        if at is not None and prev < at < new and left >= r_ and self.padding_run(fo, fe, stop) in FREE \
                                 and not self._in_unit(fo, fe):
                             self.shrink[fo] = self.shrink.get(fo, 0) + r_
                             self.align_shrinks[fo] = self.align_shrinks.get(fo, 0) + r_
@@ -640,7 +889,7 @@ class Generator:
                 for (fo, fe) in self._fill_runs(r):
                     at = self.map_offset(fo)
                     left = fe - fo - 1 - self.shrink.get(fo, 0)
-                    if at is not None and at > last and left > 0 and (fe == stop or p.kind[fe] != 0) \
+                    if at is not None and at > last and left > 0 and self.padding_run(fo, fe, stop) in FREE \
                             and not self._in_unit(fo, fe):
                         fills.append((-left, fo))
             for (neg, fo) in sorted(fills):
@@ -762,6 +1011,9 @@ class Generator:
             if self.rot_whole.intersection(r.off for r in _regs) or self.rot_cut.keys() & set(r.off for r in _regs):
                 out.append("    %-12s load = %s, type = ro;    # shifted build: moved to the end" % (
                     name + "_ROT:", name))
+            elif name in self.rot_three:
+                for part in ("_ROT", "_ROT2"):
+                    out.append("    %-12s load = %s, type = ro, optional = yes;    # shifted build: rotate=N" % (name + part + ":", name))
         out += ["}", ""]
         return "\n".join(out)
 
@@ -1571,7 +1823,8 @@ class Generator:
                "",
                '.include "common.inc"',
                "",
-               '.segment "%s"' % (reg.segment + "_ROT" if (reg.off in self.rot_whole or reg.off in self.rot_cut)
+               '.segment "%s"' % (self._three_segments(reg)[0][1] if reg.segment in self.rot_three else
+                                   reg.segment + "_ROT" if (reg.off in self.rot_whole or reg.off in self.rot_cut)
                                    else reg.segment)]
         if exports:
             out.append("")

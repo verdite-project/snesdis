@@ -128,10 +128,12 @@ class TwoViews(unittest.TestCase):
 
 
 class FreeSpace(unittest.TestCase):
-    def test_a_unit_keeps_its_zeroes(self):
-        img = bytes(range(1, 33)) + bytes(96)
+    def test_a_unit_keeps_its_end(self):
+        img = bytes(range(1, 33)) + b"\xFF" * 96
         p = SimpleNamespace(img=img, n=len(img), kind=bytes(len(img)), labels={})
-        g = SimpleNamespace(p=p, _special_offs=[], _special={}, db=SimpleNamespace(units=[]))
+        g = Generator.__new__(Generator)
+        g.p, g.shift, g.fill_seen, g.end_runs, g._special, g._special_offs = p, {}, {}, {}, {}, []
+        g.db = SimpleNamespace(units=[], fillers=[])
         reg = SimpleNamespace(off=0, offend=len(img))
         self.assertEqual(Generator._trailing_free(g, reg), 32)
         for end, want in ((64, 64), (128, 128), (16, 32)):

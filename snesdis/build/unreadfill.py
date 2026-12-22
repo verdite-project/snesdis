@@ -11,7 +11,8 @@ one $00/$FF value) inside the area. A run that ends its file or is followed by c
 may always be taken. A run that ends an object (a label or a typed/codec range starts right after
 it) may be the tail of a table read by computed offsets, so it is taken only when the emulator never
 read or executed any byte of it while running the original ROM (tools/snesdis/source/gen.py,
-Generator.pad_fill_runs). This is the only thing a coverage file decides in a shifted build.
+Generator.pad_fill_runs). The same goes for the run at the end of a bank when it is not right behind code or
+typed data and no `filler` line names it (Generator._trailing_free). This is the only thing a coverage file decides in a shifted build.
 
 db/unread_fill.txt holds that decision for every such run, `unread` (may be taken) or `read`.
 The shifted build reads it by default; `cdl=FILE` in the --shift spec decides from a coverage file
@@ -22,7 +23,8 @@ full selection run writes (`tools/emu/jobcmp.py cdl OUT FILE` after
 `jobcmp.py run tools/emu/joblists/selection.jsonl OUT ...`; docs/emulator.md).
 
 The file holds addresses and flags, no ROM bytes. --check without --cdl loads the database and
-fails when a candidate run is missing from the file or the file lists a run that is no longer one
+fails when a candidate run inside a bank is missing from the file (one at the end of a bank is only
+named: the build says itself what it does with it) or the file lists a run that is no longer one
 (after a layout or database change: rerun --write with a coverage file, or mark a new run by hand;
 a run left out counts as read).
 """
@@ -46,7 +48,7 @@ HEADER = """\
 # (a label or a typed/codec range starts at `end`). `unread`: no byte of start..end-1 was executed
 # or read while the comparison runs played the original ROM, so `--shift pad=N` / `data=N` may take
 # bytes out of it; `read`: it may not. Runs that end a file or are followed by code are not listed
-# (always allowed).
+# (always allowed), but a run at the end of a bank is, unless it is right behind code or typed data.
 #
 # Made by `python tools/dis/unreadfill.py --write --cdl build/emu/coverage/merged.cdl` from the
 # emulator's code/data log of the original ROM (flags per ROM address, no ROM bytes); the OR of the
@@ -88,7 +90,7 @@ def candidates():
     prog = analysis.Program(img, database)
     g = gen.Generator(prog, None)
     g._prepare()
-    return g.evidence_fill_runs()
+    return sorted(set(g.evidence_fill_runs() + g.end_candidates())), set(g.end_candidates())
 
 
 def render(runs, cdl):
@@ -113,7 +115,7 @@ def main(argv=None):
     if args.cdl:
         with open(args.cdl, "rb") as f:
             cdl = f.read()
-    runs = candidates()
+    runs, ends = candidates()
     if args.write:
         text = render(runs, cdl)
         with open(PATH, "w", encoding="utf-8", newline="\n") as f:
@@ -124,7 +126,9 @@ def main(argv=None):
     have = load()
     bad = []
     for r in runs:
-        if r not in have:
+        if r not in have and r in ends:
+            print("note: no evidence about the end of the bank, %s %s" % (fa(canon(r[0])), fa(canon(r[1] - 1) + 1)))
+        elif r not in have:
             bad.append("missing: %s %s" % (fa(canon(r[0])), fa(canon(r[1] - 1) + 1)))
     for r in sorted(set(have) - set(runs)):
         bad.append("not a candidate run any more: %s %s" % (fa(canon(r[0])), fa(canon(r[1] - 1) + 1)))

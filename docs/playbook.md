@@ -75,7 +75,7 @@ make build
 nothing but `.incbin` lines and the vector table, and gives the original ROM.
 
 **Finished when** the build prints `MATCH` with the SHA-1 of the ROM, there and in a fresh clone on another machine (with the ROM put in
-by hand, and `make setup`). `make check` asks for more: it passes from the end of stage 2.
+by hand, and `make setup`). It says that no byte was lost, and nothing about how much code was found. `make check` asks for more: it passes from the end of stage 2.
 
 **Traps**
 
@@ -93,14 +93,17 @@ by hand, and `make setup`). `make check` asks for more: it passes from the end o
 
 ```
 python tools/dis/trace.py --set-run     # the first time; later without --set-run
+python tools/dis/dispatch.py            # where it stopped, and why
 python tools/dis/reloc.py
 python tools/build.py --build-dir build/x
 python tools/lint.py
 ```
 
 The tracer starts at the interrupt vectors and follows every branch, call and jump table, keeping the width of A and
-of the index registers, without which the 65816 cannot be decoded. It stops where the program jumps through RAM. The rest of this stage
-is telling it what goes on there, one line in `db/seeds.txt` for each fact:
+of the index registers, without which the 65816 cannot be decoded. It stops where the program jumps through RAM. **`dispatch.py` lists those places**: every indirect jump and call, pushed
+address with `rts` or `rtl`, and software interrupt whose targets the database does not know, with its routine, the table it probably reads, and a line for `db/seeds.txt` where one can be
+guessed. A guess is a guess: read the code, above all for the length of the table. It also estimates how many untraced bytes look like code (`--untraced` lists them); `trace.py` ends with both
+numbers. The rest of this stage is one line in `db/seeds.txt` for each place:
 
 | You see | You write |
 |---|---|
@@ -117,7 +120,7 @@ play the game with `run.py --trace` and let `python tools/emu/coverage.py seeds`
 `python tools/dis/discover.py` proposes code in what is left by its statistics. Its finds are marked tier 2 and 3: probably code.
 
 **Finished when** `make check` passes (that is: no operand-width conflict, no overlapping instructions, lint without errors,
-the build matches), and what is left as data has been looked at once, bank by bank.
+the build matches), each place `dispatch.py` still lists has been read, and what is left as data has been looked at once, bank by bank.
 
 **Traps**
 
@@ -130,7 +133,7 @@ the build matches), and what is left as data has been looked at once, bank by ba
   through every call. Write the proof in a comment on the line. `trace.py` refuses to write a map that lost more than 1 % of the code (`CODE LOST`): read what it lists before
   you use `--accept-drop`.
 - *The vectors alone may find little.* Game C dispatches through pushed addresses and `rts`; the trace from its vectors gave a third of the code.
-  Look for `pha` + `rts` first, then for tables of words of `$8000` and up. The `data-ptr` lines in the shift report of a moved build
+  `dispatch.py` shows the `pha` + `rts` it can follow back to a table; look for the others yourself, then for tables of words of `$8000` and up. The `data-ptr` lines in the shift report of a moved build
   are also a hint: many of them close together in "data" are usually code that was not traced.
 - *Interrupt handlers have no width of their own:* they get that of the code they interrupt. The seeds
   `new` writes for them are a guess until the handler sets the flags itself.
@@ -203,7 +206,8 @@ difference has its reason written down.
 - *Work RAM will differ*, rightly: it holds return addresses and pointers. Do not wave the whole
   channel away for it. List the cells that hold addresses (`[emulator] wram_exclude`), and at a milestone check with
   `tools/emu/wramptr.py` that each holds the *moved* address.
-- *Timing.* A branch that now crosses a page takes a cycle more, and so does a 16-bit read of the last byte of a bank: its other half comes from the next bank, which may be slower
+- *Free space that is none.* A table that ends in zeros looks like the filler behind it. The build takes no `$00` run on its look alone, and names each `$FF` run it does take: settle those with a `filler` or `unit` line.
+- *Timing.* To tell it from a fault, build with `--shift rotate=256`, which leaves the low byte of every address as it is ([relocation.md](relocation.md#3-compare), "Fault or timing?"). A branch that now crosses a page takes a cycle more, and so does a 16-bit read of the last byte of a bank: its other half comes from the next bank, which may be slower
   (game B: a text moved to the end of its bank; two clock cycles, and 700 frames later a loading screen that took one turn of the game's loop more, with other random numbers from there on). A frame in which only the snapshot of the sound CPU
   differs is that, if the sequence of values it read from its ports (`spcio`) is identical. If that differs too, look.
 - *Input is recorded by video frame.* If moved code makes the game miss one frame (a lag frame), every later button lands in another frame of
