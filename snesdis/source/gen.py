@@ -188,7 +188,7 @@ class Generator:
 
     def _trailing_free(self, reg):
         """Start of the free space at the end of a region: a run of one $00/$FF byte that is not
-        code, not typed or codec data and carries no label. -> offset (reg.offend when none)."""
+        code, not typed or codec data, not in a `unit` and carries no label. -> offset (reg.offend when none)."""
         p = self.p
         e = reg.offend
         if reg.offend > p.n or e <= reg.off:
@@ -203,6 +203,11 @@ class Generator:
             lim = max(lim, self._special[ss][1])
             if self._special[ss][1] > e - 1:
                 return e
+        # the zeroes at the end of a `unit` belong to it: a table may end in them
+        for (us, ue, _f, _l) in self.db.units:
+            uo = to_off(us)
+            if uo is not None and uo < e and uo + (ue - us) > lim:
+                lim = min(e, uo + (ue - us))
         o = e
         while o > lim and p.kind[o - 1] == 0 and p.img[o - 1] == b and (o - 1) not in p.labels:
             o -= 1

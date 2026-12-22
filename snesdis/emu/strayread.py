@@ -77,6 +77,11 @@ class Stream:
         self.at = place(self.pc, back)
         self.src = np.where(self.ea < 0, -1, place(np.maximum(self.ea, 0), back))
 
+    def width(self, i):
+        """Bytes the instruction reads: 1 or 2."""
+        index = int(self.op[i]) in (0xA4, 0xA6, 0xAC, 0xAE, 0xB4, 0xB6, 0xBC, 0xBE, 0xC4, 0xCC, 0xE4, 0xEC)
+        return 1 if int(self.p[i]) & (0x10 if index else 0x20) else 2
+
     def text(self, i):
         op = int(self.op[i])
         ea = "" if self.ea[i] < 0 else "  [%06X]" % self.ea[i]
@@ -607,7 +612,7 @@ def main(argv=None):
             say("  %s %s" % (">" if q == i else " ", sa.text(q)))
         say("  B %s" % sb.text(j))
         if ch is None:
-            propose(origin.data(i), bank_of(sa, i), ends=(int(sa.ea[i]), int(sb.ea[j]), 1))
+            propose(origin.data(i), bank_of(sa, i), ends=(int(sa.ea[i]), int(sb.ea[j]), sa.width(i)))
         else:
             src, size = da[i][ch][0], da[i][ch][3]
             if int(place(np.array([src]))[0]) == int(place(np.array([db_[j][ch][0]]), back)[0]):

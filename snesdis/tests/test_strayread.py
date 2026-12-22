@@ -140,6 +140,10 @@ class OriginTest(unittest.TestCase):
 
 
 class Places(unittest.TestCase):
+    def test_width_of_a_read(self):
+        log = types.SimpleNamespace(op=[0xB1, 0xB1, 0xAE, 0xAE], p=[0x10, 0x20, 0x20, 0x10])
+        self.assertEqual([strayread.Stream.width(log, i) for i in range(4)], [2, 1, 2, 1])
+
     def test_registers_and_low_ram_have_one_place(self):
         at = strayread.place(np.array([0x814302, 0x004302, 0x800010, 0x7E0010]))
         self.assertEqual(at[0], at[1])

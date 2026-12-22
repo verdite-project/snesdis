@@ -7,9 +7,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 from snesdis.c816 import parse_addr, parse_range
-from snesdis.source.gen import long_form
+from snesdis.source.gen import Generator, long_form
 from snesdis.tests import toyrom
 
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -124,6 +125,18 @@ class TwoViews(unittest.TestCase):
         self.modules(lambda t: "\n".join(" ".join(w for w in l.split() if not w.startswith("run=")) if l.startswith("C0:8000") else l
                                          for l in t.split("\n")))
         self.run_("upper half", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate", code=1)
+
+
+class FreeSpace(unittest.TestCase):
+    def test_a_unit_keeps_its_zeroes(self):
+        img = bytes(range(1, 33)) + bytes(96)
+        p = SimpleNamespace(img=img, n=len(img), kind=bytes(len(img)), labels={})
+        g = SimpleNamespace(p=p, _special_offs=[], _special={}, db=SimpleNamespace(units=[]))
+        reg = SimpleNamespace(off=0, offend=len(img))
+        self.assertEqual(Generator._trailing_free(g, reg), 32)
+        for end, want in ((64, 64), (128, 128), (16, 32)):
+            g.db.units = [(0xC00008, 0xC00000 + end, "", 1)]
+            self.assertEqual(Generator._trailing_free(g, reg), want)
 
 
 class MirrorForms(unittest.TestCase):
