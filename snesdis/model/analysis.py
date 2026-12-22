@@ -403,6 +403,7 @@ class Program:
     def _override_labels(self):
         """Automatic names used in operand overrides (`.loword(sub_C25775)`) ask for a label there."""
         self.override_labels = {}
+        self.override_sites = {}                     # offset -> where the lines are that name it
         for a, (text, file, line) in self.db.operands.items():
             for m in AUTO_TOKEN_RE.finditer(text):
                 if m.group(1) == "ram":
@@ -410,6 +411,9 @@ class Program:
                 o = to_off(int(m.group(2), 16))
                 if o is not None and o < self.n and self.region_of(o) is not None and self.kind[o] != 2:
                     self.override_labels.setdefault(o, m.group(1))
+                    site = to_off(a)
+                    if site is not None and site < self.n:
+                        self.override_sites.setdefault(o, []).append(site)
 
     # ------------------------------------------------------------------ references
     def run_bank(self, off):
@@ -949,6 +953,9 @@ class Program:
                 if o in glob:
                     continue
                 sc = bisect.bisect_right(bs, o)
+                if any(bisect.bisect_right(bs, site) != sc for site in self.override_sites.get(o, ())):
+                    promote.append(o)                # `label local`, and an operand line elsewhere names it
+                    continue
                 for t in (o, o + 1, o + 2, o + 3):
                     hit = False
                     for (site, _k) in self.refs.get(t, ()):

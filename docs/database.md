@@ -200,7 +200,8 @@ or a trace proves.
 
 `operands.txt`: `<address of the instruction> <expression>` gives the operand's value a meaning: `STATE_ACTIVE`, `.loword(Table)`, `^Table`,
 `Actor::hp`, `sub_C25775-1`, `JOY_START | JOY_SELECT`. No `#`, `a:` or `,x`. It is used only if it gives exactly the bytes in the ROM;
-otherwise lint reports it.
+otherwise lint and the build report it. The same holds for the lines of `operands.auto.txt`: one that does not fit, or a `ptrimm` line without effect, is an error when the address stays a
+number, because such a ROM is right in its place and wrong when it moves. A code label of kind `local` that a line in another routine names becomes a global one (`loc_C12345`), with a warning: give it kind `entry` and a name.
 
 `frames.txt`: `<routine or range>[,...] <offset> <size> <name>` names locals of code with `D=frame`. `show.py --frame <routine>` prints the frame.
 
@@ -237,7 +238,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller |
 | `ptrimm <address> bank=BB [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less) |
 | `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
-| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. No effect on bytes that `data.txt` types as numbers or text (`lint` warns): split that range around the pointer |
+| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. No effect on bytes that `data.txt` types as numbers or text (`lint` warns): split that range around the pointer |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` | reached by computed offsets: moves only as one piece |

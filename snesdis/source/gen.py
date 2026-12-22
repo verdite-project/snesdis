@@ -118,7 +118,7 @@ class Generator:
         self.used_comments = set()
         self.used_operands = set()
         self.ctx_used = set()                # id() of context lines with view lists that changed an operand
-        self.auto_rejected = []              # generated overrides (operands.auto.txt) that did not fit
+        self.auto_rejected = {}              # address -> why: generated overrides (operands.auto.txt) that did not fit
         from snesdis.build import unreadfill
         self.fill_seen = unreadfill.load()   # {(start off, end off): True when the original never read it}
         self._emitted = set()
@@ -1066,11 +1066,14 @@ class Generator:
             except exprmod.ExprError as e:
                 if not auto:
                     p.problem("error", "operand override at %s: %s" % (fa(addr), e), ent[1], ent[2])
-                self.auto_rejected.append(addr) if auto else None
+                else:
+                    self.auto_rejected[addr] = str(e)
                 return None
             if ((vals[0] >> 16) & 0xFF) != ins.val >> 8 or ((vals[1] >> 16) & 0xFF) != ins.val & 0xFF:
                 if not auto:
                     p.problem("error", "operand override at %s: banks do not match the ROM" % fa(addr), ent[1], ent[2])
+                else:
+                    self.auto_rejected[addr] = "banks do not match the ROM"
                 return None
             return ",".join(x.strip() for x in parts)
         try:
@@ -1078,7 +1081,8 @@ class Generator:
         except exprmod.ExprError as e:
             if not auto:
                 p.problem("error", "operand override at %s: %s" % (fa(addr), e), ent[1], ent[2])
-            self.auto_rejected.append(addr) if auto else None
+            else:
+                self.auto_rejected[addr] = str(e)
             return None
         reloc = any(s in p.label_by_name for s in syms)
         want = ins.val
@@ -1095,7 +1099,7 @@ class Generator:
             p.problem("error", "operand override at %s: this instruction takes no expression" % fa(addr), ent[1], ent[2])
             return None
         if not ok and auto:
-            self.auto_rejected.append(addr)
+            self.auto_rejected[addr] = "%s = $%X but the ROM has $%X" % (text, val, want)
             return None
         if not ok:
             p.problem("error", "operand override at %s: %s = $%X but the ROM has $%X" % (fa(addr), text, val, want),
@@ -2061,4 +2065,19 @@ class Generator:
             if addr not in self.used_operands and addr not in self.db.operands_auto:
                 self.p.problem("error", "operand override at %s: no instruction with an operand starts there" % fa(addr),
                                ent[1], ent[2])
+            elif addr not in self.used_operands:
+                self.p.problem("warning", "generated operand line for %s: no instruction with an operand starts there; run "
+                               "tools/dis/reloc.py" % fa(addr), ent[1], ent[2])
+            elif addr in self.auto_rejected:
+                number = to_off(addr) not in self.sym_sites
+                self.p.problem("error" if number else "warning", "generated operand line for %s does not fit: %s; %s. Run "
+                               "tools/dis/reloc.py; if the line comes back, write one in operands.txt" % (
+                                   fa(addr), self.auto_rejected[addr], "the operand stays a number and does not follow a move"
+                                   if number else "the operand got its label another way"), ent[1], ent[2])
+        for (a, _bank, _less, file, line) in self.db.ptrimms:
+            o = to_off(a)
+            if o not in self.p.insn or canon(o) not in self.db.operands:      # (a line that does not fit has its own message)
+                self.p.problem("error", "ptrimm %s: %s" % (fa(a), "no instruction starts there" if o not in self.p.insn else
+                                                           "the operand stays a number and does not follow a move; run tools/dis/reloc.py, "
+                                                           "which says why if that does not help"), file, line)
         return out

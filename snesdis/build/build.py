@@ -859,7 +859,7 @@ def shift_report(prog, g, built, build_dir, quiet):
             len(lost), " ".join(fa(canon(o)) for o in lost[:12])))
     if g.auto_rejected:
         lines.append("  generated operand expressions that did not evaluate to the ROM operand: %d (%s)" % (
-            len(g.auto_rejected), " ".join(fa(a) for a in g.auto_rejected[:10])))
+            len(g.auto_rejected), " ".join(fa(a) for a in sorted(g.auto_rejected)[:10])))
     pads = getattr(g, "align_pads", {})
     lines += ["  filler: %s" % n for n in g.end_notes]
     by = g.shift.get("rotate", True)

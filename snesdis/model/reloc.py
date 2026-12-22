@@ -217,6 +217,7 @@ def render_tables(database, prog, tables, tables24, extra=()):
         a <= r[0] and r[0] + 2 * tables[r[0]][0] <= e and tables[r[0]][1] == b for (a, e, b) in feed)] + rows[len(tables):]
     runs = []                    # consecutive fields of one seed line become one row
     rom = None
+    left = {}
     for (a, size, bank, file, line, lin) in database.ptrfield_seeds:
         to = to_off(a)
         if isinstance(bank, tuple):                 # bankat=+N: the entry's own bank byte
@@ -224,7 +225,9 @@ def render_tables(database, prog, tables, tables24, extra=()):
                 rom = gameprofile.current().read_rom()
             bo = to_off(a + bank[1])
             bank = rom[bo] if bo is not None else None
-            if bank is None or not M.whole_bank(bank):
+            t = None if bank is None or to is None else to_off(bank << 16 | rom[to] | rom[to + 1] << 8)
+            if t is None or t >= M.size or prog.region_of(t) is None:
+                left.setdefault((file, line), []).append(a)     # an entry without an address
                 continue
         if to is None or prog.region_of(to) is None:
             continue
@@ -233,6 +236,8 @@ def render_tables(database, prog, tables, tables24, extra=()):
             runs[-1][5] += size
             continue
         runs.append([to, size, bank, file, line, size, lin])
+    for (file, line), lst in left.items():
+        prog.problem("warning", "%d field(s) of the bankat= line are no ROM address and stay numbers (first: %s)" % (len(lst), fa(lst[0])), file, line)
     for (to, size, bank, file, line, n, lin) in runs:
         rows.append((to, "%s +$%X %s%s  # ptrfield, %s:%d\n" % (
             fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", " bank=%02X" % bank if bank is not None else "" if lin is None else " lin=%02X" % lin,
@@ -267,6 +272,7 @@ def main(argv=None):
     check = args.check
     t0 = time.time()
     database, prog, rc = compute()
+    known = len(prog.problems)                      # what lint reports as well
     if args.why:
         a = to_off(parse_addr(args.why))
         r = prog.routine_of(a) if a not in rc.sym else a
@@ -320,6 +326,8 @@ def main(argv=None):
                 c["DB const"], c["DB unknown"], c["DB conflict"]))
     print("pointer immediates: %d (%s)" % (len(found), ", ".join("%s %d" % kv for kv in sorted(fnd.why.items()))))
     print("pointer tables: %d (%d entries)" % (len(fnd.tables), sum(t[0] for t in fnd.tables.values())))
+    for p in prog.problems[known:]:
+        print(p)
     print("%s %s" % ("would change:" if check else "changed:", ", ".join(changed) if changed else "nothing"))
     print("time %.1fs" % (time.time() - t0))
     return 0
