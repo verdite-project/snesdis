@@ -59,7 +59,7 @@ def main(argv=None):
     ap.add_argument("--inputs", required=True)
     ap.add_argument("--frames", type=int, required=True)
     ap.add_argument("--shift", default="rotate", help="how to move, as for build.py")
-    ap.add_argument("--from", type=int, default=0, dest="start", help="the ROMs are known to agree up to this frame")
+    ap.add_argument("--from", type=int, default=0, dest="start", help="nothing before this frame needs a look: an earlier run was clean up to here")
     ap.add_argument("--rounds", type=int, default=40)
     ap.add_argument("--name", default="movefix", help="folder under build/")
     a = ap.parse_args(argv)
@@ -129,7 +129,7 @@ def main(argv=None):
                 fresh = False
                 break
             if fresh and sweep is None:
-                sweep = max(0, at - 4)
+                sweep = max(0, at - 4, a.start)
             if fresh:
                 lost = 0
                 while sweep < a.frames and not lines and lost < 2:  # the rest, whatever the frames look like

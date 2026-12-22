@@ -128,6 +128,17 @@ class FarTable(unittest.TestCase):
         self.assertEqual(strayread.bank_of(log, 1), 0xC5)
 
 
+class OriginTest(unittest.TestCase):
+    def test_argument_in_a_stack_frame(self):
+        """ldx #$495B : phx : ... : lda [$0D],y with D on the stack, which is in page 0."""
+        rows = [(0xA2, 0x495B, 0, 0x7A, 0x7A, -1), (0xDA, 0, 0x495B, 0x7A, 0x7A, -1), (0xEA, 0, 0, 0x78, 0x49, -1), (0xB7, 0x6C, 0, 0x78, 0x0D, 0xC0495B)]
+        op, operand, x, s, d, ea = (np.array(c) for c in zip(*rows))
+        log = types.SimpleNamespace(op=op, operand=operand, x=x, s=s, d=d, ea=ea, a=x * 0, y=x * 0, p=x * 0, n=4, at=np.arange(4) + 0x1000,
+                                    pc=np.arange(4) + 0xC01000, db=x * 0 + 0xC0)
+        log.src = np.where(ea < 0, -1, strayread.place(np.maximum(ea, 0)))
+        self.assertEqual(strayread.Origin(log, {500}).data(3), ("imm", 0))
+
+
 class Places(unittest.TestCase):
     def test_registers_and_low_ram_have_one_place(self):
         at = strayread.place(np.array([0x814302, 0x004302, 0x800010, 0x7E0010]))

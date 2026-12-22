@@ -329,7 +329,7 @@ class Origin:
         want = int(place(np.array([ea]))[0])
         if want < RAM:
             return "rom", i, ea
-        if want & 0xFFFFFF >= 0x7E0000 and 0x7E0100 <= want & 0xFFFFFF < 0x7E0200:
+        if 0x7E0000 <= want & 0xFFFFFF < 0x7E2000:            # the stack can be anywhere there (D set to a frame on it)
             r = self.stack(i, ea & 0xFFFF, depth)
             if r[0]:
                 return r
