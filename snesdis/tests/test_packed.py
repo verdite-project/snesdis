@@ -228,6 +228,12 @@ class CodecPointers(Case):
         self.assertEqual(self.rom("mod")[0x30000:0x30004], b"\x07\x00\x00\x40")
         self.assertRegex(g.read("build/mod/src/data/bank3.s"), r"\.addr \.loword\(Second\)")
 
+    def test_a_file_edge_inside_a_range(self):
+        """An edge in db/modules.txt that cuts a codec range takes the range out of the source: never without an error."""
+        self.prepare(codec=True, modules=MODULES.replace("C3:4000", "C3:4004"))
+        self.ok(r"error: asset C3:4000-C3:4007 crosses a source-file boundary", "lint", code=1)
+        self.ok(r"error\(s\) above", "build", "--build-dir", "build/x", "--strict-assets", code=1)
+
     def test_packed(self):
         g = self.prepare(codec=True)
         self.assertIn("C3:0004 +$3 ptr24 lin=80  # table", g.read("db/modules/data/data.auto.txt"))

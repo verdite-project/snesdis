@@ -693,7 +693,7 @@ class Program:
             e = o + (a.end - a.start)
             reg = self.region_of(o)
             if reg is None or e > reg.offend:
-                self.problem("warning", "asset %s-%s crosses a source-file boundary of db/modules.txt; ignored" % (
+                self.problem("error", "asset %s-%s crosses a source-file boundary of db/modules.txt; ignored" % (
                     fa(a.start), fa(a.end)), a.file, a.line)
                 continue
             if any(kind[i] for i in range(o, e)):
