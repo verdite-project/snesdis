@@ -214,13 +214,16 @@ def follow(a, b, entries, rounds=200):
     segs, parts = pairs(a, b, entries)
     if parts is not None and parts[0] < 1000:
         # the logs begin in the middle of a frame, and one of them just before an interrupt that the other has behind it:
-        # begin at the interrupts that let them run together longest
+        # begin at the interrupts, or at the state of the registers, that let them run together longest
         first = [np.flatnonzero(np.isin(s.at[:200000], list(entries)))[:2].tolist() for s in (a, b)]
-        for i in first[0]:
-            for j in first[1]:
-                more, part = pairs(a, b, entries, i, j)
-                if parts is not None and (part is None or part[0] > parts[0]):
-                    segs, parts = more, part
+        starts = [(i, j) for i in first[0] for j in first[1]]
+        for (s, t, swap) in ((a, b, False), (b, a, True)):
+            same = np.flatnonzero((t.at[:100000] == s.at[0]) & (t.a[:100000] == s.a[0]) & (t.x[:100000] == s.x[0]) & (t.y[:100000] == s.y[0]))
+            starts += [(int(k), 0) if swap else (0, int(k)) for k in same[:2]]
+        for (i, j) in starts:
+            more, part = pairs(a, b, entries, i, j)
+            if parts is not None and (part is None or part[0] > parts[0]):
+                segs, parts = more, part
     parts = [] if parts is None else [parts]
     while parts and len(parts) < rounds:
         m = meet(a, b, *parts[-1])

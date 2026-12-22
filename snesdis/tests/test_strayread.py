@@ -13,6 +13,7 @@ class Log(types.SimpleNamespace):
 
     def __init__(self, rows):
         super().__init__(at=np.array([r[0] for r in rows]), op=np.array([r[1] for r in rows]), n=len(rows),
+                         a=np.zeros(len(rows), int), x=np.array([r[2] if len(r) > 2 else 0 for r in rows]), y=np.zeros(len(rows), int),
                          s=np.array([0x1FB if 500 <= r[0] < 510 else 0x1FF for r in rows]))
 
 
@@ -82,6 +83,12 @@ class Follow(unittest.TestCase):
         segs, parts = strayread.follow(a, b, {500})
         self.assertEqual(parts, [])
         self.assertGreater(sum(n for _i, _j, n in segs), 150)
+
+
+    def test_one_log_begins_some_rounds_later(self):
+        work = [(300 + k, 0xEA, n) for n in range(40) for k in range(30)]
+        segs, parts = strayread.follow(Log(work), Log(work[95:]), {500})
+        self.assertEqual((segs[0], parts), ((95, 0, len(work) - 95), []))
 
 
 class Compared(unittest.TestCase):
