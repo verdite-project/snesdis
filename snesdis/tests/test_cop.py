@@ -98,6 +98,29 @@ fourth: inc a
         self.assertIn("the entry %s was not followed" % toyrom.at(game.names["three"]), out)
         self.assertIn("code %s-" % toyrom.at(game.names["last"]), game.read("db", "modules", "main", "code.txt"), out)
 
+    def test_bank_of_a_transfer_is_the_one_before_its_start(self):
+        """Two transfers in a row: the bank that is stored behind the start of the first is not its bank."""
+        source = toyrom.SOURCE.replace("""        jsr near
+""", """        rep #$10
+.i16
+        lda #^blob
+        sta a:$4304
+        ldx #.loword(blob)
+        stx a:$4302
+        lda #$01
+        sta a:$420B
+        stz a:$4304
+        stz a:$420B
+        jsr near
+""")
+        game = toyrom.Game(seeds=("seed 00:8000 m8 x8 t1",), source=source)
+        self.addCleanup(game.close)
+        game.run("trace")
+        game.run("reloc")
+        text = game.read("db", "modules", "far", "operands.auto.txt")
+        site = game.names["far"] - 0x810000 - 0x8000 + 0x8000 + game.rom[0x8000:].index(b"\x8E\x02\x43") - 3
+        self.assertRegex(text, r"%s \.loword\(data_%06X" % (toyrom.at(0x810000 | site), game.names["blob"]))
+
     def test_bad_lines(self):
         for line in ("cop $10", "cop $10 2 code24=0", "cop $10 2 code16=1", "cop $100 2", "cop $10 2 other=0", "cop $10 1\ncop $10 1"):
             self.game.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")

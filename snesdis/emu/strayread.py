@@ -449,6 +449,11 @@ def line_for(a, b, r, j_of, bank, rom_a, rom_b, far=False):
     return "ptrfield %s ptr16 bank=%02X" % (fa(canon(o)), bank)
 
 
+def dma_end(src, size, back=None):
+    """The place of the last byte of a transfer: the address does not leave its bank."""
+    return int(place(np.array([src & 0xFF0000 | (src + (size or 65536) - 1) & 0xFFFF]), back)[0])
+
+
 def find(a, b, segs, limit, loose=1 << 60):
     """[(index in a, index in b, channel or None)] of the first `limit` places with a stray read, in order. From
     instruction `loose` of A on the games may be in different states: only a read of the same address in both counts."""
@@ -467,9 +472,11 @@ def find(a, b, segs, limit, loose=1 << 60):
                 where[q] = j + q - i
     for q, chans in da.items():
         other = db_.get(where.get(q), {})
-        for ch, (src, ctl, _b, _n) in chans.items():
+        for ch, (src, ctl, _b, size) in chans.items():
             if ch in other and not ctl & 0x80:
                 pa, pb = int(place(np.array([src]))[0]), int(place(np.array([other[ch][0]]), b.back)[0])
+                if pa == pb < RAM and not ctl & 8 and dma_end(src, size) != dma_end(other[ch][0], size, b.back):
+                    hits.append((q, where[q], ch))
                 if pa != pb and (pa < RAM or pb < RAM):
                     if q < loose or src == other[ch][0]:
                         hits.append((q, where[q], ch))
@@ -487,6 +494,7 @@ def main(argv=None):
     if argv[:1] == ["record"]:
         record(argv[1], argv[2], int(argv[3]), int(argv[4]), argv[5])
         return 0
+    from snesdis.c816 import canon, fa
     from snesdis.emu import diverge
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--a", required=True, help="the original")
@@ -551,7 +559,14 @@ def main(argv=None):
         if ch is None:
             propose(origin.data(i), int(sa.ea[i]) >> 16, ends=(int(sa.ea[i]), int(sb.ea[j]), 1))
         else:
-            propose(origin.mem(i, 0x4302 + 16 * ch), da[i][ch][0] >> 16)
+            src, size = da[i][ch][0], da[i][ch][3]
+            if int(place(np.array([src]))[0]) == int(place(np.array([db_[j][ch][0]]), back)[0]):
+                line = "unit %s-%s" % (fa(canon(M.rom_off(src))), fa(canon(M.rom_off(src) + size)))
+                say("    the same place, but something was put into the range\n    line: %s" % line)
+                if size and line not in lines:
+                    lines.append(line)
+                continue
+            propose(origin.mem(i, 0x4302 + 16 * ch), src >> 16)
     if total > len(hits):
         say("\n%d more place(s)" % (total - len(hits)))
     for part in parts[:4]:
