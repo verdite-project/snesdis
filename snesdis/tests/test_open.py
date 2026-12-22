@@ -122,7 +122,8 @@ class Builds(unittest.TestCase):
         g = gen.Generator.__new__(gen.Generator)
         g.p, g.shift, g.fill_seen, g._special, g._special_offs = prog, {}, {}, {}, []
         g.db = mock.Mock(units=[])
-        with mock.patch.object(gen.Generator, "_filler_ranges", lambda self: self.declared):
+        with mock.patch.object(gen.Generator, "_filler_ranges", lambda self: self.declared), \
+                mock.patch.object(gen, "to_off", lambda a: a - 0xC00000):        # whatever the mapping of the game
             g.declared = []
             self.assertEqual(g._judge(1, 41, 1), "behind")
             self.assertEqual(g._judge(42, 82, 42), "guess")

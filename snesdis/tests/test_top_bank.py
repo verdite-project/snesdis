@@ -8,8 +8,10 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from snesdis.c816 import parse_addr, parse_range
+from snesdis.source import gen
 from snesdis.source.gen import Generator, long_form
 from snesdis.tests import toyrom
 
@@ -127,6 +129,18 @@ class TwoViews(unittest.TestCase):
         self.run_("upper half", "tools/build.py", "--build-dir", "build/rot", "--shift", "rotate", code=1)
 
 
+class FileEdge(unittest.TestCase):
+    def test_edge_inside_an_instruction(self):
+        """jsr whose operand is in the next file: an error that names both places, and an end."""
+        g = Generator.__new__(Generator)
+        said = []
+        g.p = SimpleNamespace(kind=bytes((1, 2, 2)), labels={}, problem=lambda *a: said.append(a), scope_of=lambda o: 0, frame_defs={})
+        g.stop, g._frame_defs_done = {}, set()
+        self.assertEqual(g.emit_region(SimpleNamespace(off=1, offend=3)), [])
+        self.assertEqual([a[0] for a in said], ["error"])
+        self.assertIn("cuts the instruction", said[0][1])
+
+
 class FreeSpace(unittest.TestCase):
     def test_a_unit_keeps_its_end(self):
         img = bytes(range(1, 33)) + b"\xFF" * 96
@@ -136,9 +150,10 @@ class FreeSpace(unittest.TestCase):
         g.db = SimpleNamespace(units=[], fillers=[])
         reg = SimpleNamespace(off=0, offend=len(img))
         self.assertEqual(Generator._trailing_free(g, reg), 32)
-        for end, want in ((64, 64), (128, 128), (16, 32)):
-            g.db.units = [(0xC00008, 0xC00000 + end, "", 1)]
-            self.assertEqual(Generator._trailing_free(g, reg), want)
+        with mock.patch.object(gen, "to_off", lambda a: a - 0xC00000):               # whatever the mapping of the game
+            for end, want in ((64, 64), (128, 128), (16, 32)):
+                g.db.units = [(0xC00008, 0xC00000 + end, "", 1)]
+                self.assertEqual(Generator._trailing_free(g, reg), want)
 
 
 class MirrorForms(unittest.TestCase):

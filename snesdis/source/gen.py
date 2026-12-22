@@ -1480,6 +1480,15 @@ class Generator:
                 self.stats["insn"] += 1
                 o += ins.ln
                 continue
+            if kind[o] == 2:                    # the file begins inside an instruction
+                first = o - 1
+                while first and kind[first] == 2:
+                    first -= 1
+                p.problem("error", "the edge of a file at %s cuts the instruction at %s: move the edge in db/modules.txt"
+                          % (fa(canon(o)), fa(canon(first))))
+                while o < end and kind[o] == 2:
+                    o += 1
+                continue
             # a run of non-code bytes
             e = o
             while e < end and kind[e] == 0:
