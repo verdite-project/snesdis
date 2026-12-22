@@ -10,7 +10,7 @@ import os
 import re
 
 from snesdis import profile as gameprofile
-from snesdis.c816 import parse_addr, parse_num, parse_range, fa
+from snesdis.c816 import parse_addr, parse_end, parse_num, parse_range, fa
 
 ROOT = gameprofile.current().root
 DBDIR = gameprofile.current().db_dir            # <NAME>_DB in the environment: try changes on a copy
@@ -1001,7 +1001,7 @@ class DB:
                     end = start + parse_num(t[1][1:])
                 else:
                     e = t[1].lstrip("$")
-                    end = parse_addr(e) if (":" in e or len(e) == 6) else ((start & 0xFF0000) | int(e, 16))
+                    end = parse_end(e) if (":" in e or len(e) >= 6) else ((start & 0xFF0000) | int(e, 16))
                     if end <= start and (end & 0xFFFF) == 0:
                         end += 0x10000
             except ValueError:

@@ -1,0 +1,63 @@
+"""A cartridge that fills the address space: its last bank is $FF, and the end of that bank is 100:0000."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from snesdis.c816 import parse_addr, parse_range
+from snesdis.tests import toyrom
+
+PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class Ranges(unittest.TestCase):
+    def test_end(self):
+        for text in ("FF:0000-100:0000", "FF0000-1000000", "$FF0000-$1000000", "FF:0000-0000", "FF:0000+$10000"):
+            self.assertEqual(parse_range(text), (0xFF0000, 0x1000000), text)
+
+    def test_only_as_an_end(self):
+        for text in ("100:0000", "1000000"):
+            self.assertRaises(ValueError, parse_addr, text)
+        for text in ("100:0000-100:0010", "FF:0000-100:0001", "FF:0000-101:0000"):
+            self.assertRaises(ValueError, parse_range, text)
+
+
+def made_up_rom():
+    """4 MB HiROM: Reset jumps to the last bank, whose code and data end with the ROM."""
+    rom = bytearray(b"\xFF" * 0x400000)
+    rom[0x8000:0x8006] = bytes.fromhex("78 5C 00 FE FF EA")              # sei : jml $FFFE00
+    rom[0x3FFE00:0x3FFE08] = bytes.fromhex("AF F0 FF FF 5C 00 FE FF")    # lda $FFFFF0 : jml $FFFE00
+    rom[0x3FFFF0:0x400000] = bytes(range(1, 17))
+    rom[0xFFC0:0xFFE0] = b"TOP BANK TEST        " + bytes.fromhex("31 00 0C 00 01 00 00 FF FF 00 00")
+    rom[0xFFE0:0x10000] = bytes(32)
+    rom[0xFFFC:0xFFFE] = bytes.fromhex("00 80")
+    total = sum(rom) & 0xFFFF
+    rom[0xFFDC:0xFFE0] = (total ^ 0xFFFF).to_bytes(2, "little") + total.to_bytes(2, "little")
+    return bytes(rom)
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class FourMegabytes(unittest.TestCase):
+    def test_build_and_move(self):
+        folder = tempfile.mkdtemp()
+        try:
+            game = os.path.join(folder, "game")
+            with open(os.path.join(folder, "top.sfc"), "wb") as f:
+                f.write(made_up_rom())
+            env = {k: v for k, v in os.environ.items() if k != "GAME_PROFILE"}
+            for args, want in (((PACKAGE, "new", os.path.join(folder, "top.sfc"), game, "--name", "top", "--dirty"), "MATCH: "),
+                               (("tools/dis/trace.py", "--set-run"), "code bytes in ROM: 13 "), (("tools/dis/reloc.py",), ""),
+                               (("tools/lint.py",), "lint: 0 error(s)"), (("tools/build.py", "--build-dir", "build/x"), "MATCH: "),
+                               (("tools/build.py", "--build-dir", "build/rot", "--shift", "rotate"), "SHIFTED BUILD OK"),
+                               (("tools/build.py", "--build-dir", "build/pad", "--shift", "pad=16,data=16"), "SHIFTED BUILD OK")):
+                r = subprocess.run([sys.executable, *args], cwd=folder if args[0] == PACKAGE else game, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(want, r.stdout)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

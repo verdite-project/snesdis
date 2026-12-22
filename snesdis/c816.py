@@ -136,6 +136,12 @@ def parse_addr(s):
     return int(s, 16)
 
 
+def parse_end(s):
+    """parse_addr for the exclusive end of a range: also 100:0000 (or 1000000), the end of bank $FF."""
+    s = s.strip().lstrip("$")
+    return 0x1000000 if s in ("100:0000", "1000000") else parse_addr(s)
+
+
 def parse_num(s):
     """Parse $1F, 0x1F, %0101 or decimal."""
     s = s.strip()
@@ -162,8 +168,8 @@ def parse_range(s, nxt=None):
         a, b = s.split("-", 1)
         start = parse_addr(a)
         b = b.strip().lstrip("$")
-        if ":" in b or len(b) == 6:
-            end = parse_addr(b)
+        if ":" in b or len(b) >= 6:
+            end = parse_end(b)
         else:
             v = int(b, 16)
             end = (start & 0xFF0000) | v

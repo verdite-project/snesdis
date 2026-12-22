@@ -32,7 +32,7 @@ import sys
 
 
 from snesdis import profile as gameprofile
-from snesdis.c816 import fa, canon, to_off, parse_addr
+from snesdis.c816 import fa, canon, to_off, parse_addr, parse_end
 
 ROOT = gameprofile.current().root
 
@@ -69,7 +69,7 @@ def load(path=PATH):
             parts = line.split()
             if len(parts) != 3 or parts[2] not in ("read", "unread"):
                 raise SystemExit("%s:%d: want `START END read|unread`" % (path, n))
-            out[(to_off(parse_addr(parts[0])), to_off(parse_addr(parts[1]) - 1) + 1)] = parts[2] == "unread"
+            out[(to_off(parse_addr(parts[0])), to_off(parse_end(parts[1]) - 1) + 1)] = parts[2] == "unread"
     return out
 
 
