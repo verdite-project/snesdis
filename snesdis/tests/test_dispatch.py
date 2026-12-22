@@ -77,7 +77,12 @@ one:    lda #$1111
         rts
 two:    lda #$2222
         rts
-three:  lda #$3333
+three:  phb
+        pei ($40)                                   ; a data bank nobody knows
+        plb
+        plb
+        lda a:$7CA3                                 ; no bank of a LoROM game has ROM there
+        plb
         rts
 nmi:    rti
 states: .word .loword(one-1), .loword(two-1), .loword(three-1), .loword(one-1)
@@ -224,6 +229,8 @@ class Dispatch(unittest.TestCase):
                         self.assertNotEqual(labels["Text"] & 0xFFFF, self.n["text"] & 0xFFFF)
                     self.assertEqual(rom[self.off(labels["Text"]):][:12], b"MADE UP TEXT")
                     self.assertIn(b"\xA0" + (labels["Text"] & 0xFFFF).to_bytes(2, "little"), rom[:0x7FC0])
+                    report = self.game.read(os.path.join("build", spec[:3], "shift-report.txt"))
+                    self.assertRegex(report, r"abs-noctx +0\b")
                     # the checksum of a moved ROM is its own
                     self.assertEqual(sum(rom) & 0xFFFF, int.from_bytes(rom[0x7FDE:0x7FE0], "little"))
         finally:

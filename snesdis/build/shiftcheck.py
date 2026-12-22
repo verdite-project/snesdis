@@ -808,7 +808,8 @@ def raw_scan(prog, g):
             if db is None or db[0] != "const":
                 if P >= 0x8000:
                     out["abs-rom?"].append((off, "%s $%04X (DB unknown)" % (mn, P)))
-                elif 0x4400 <= P < 0x8000 or 0x2000 <= P < 0x2100:
+                elif (0x4400 <= P < 0x8000 or 0x2000 <= P < 0x2100) and any(
+                        to_off(b << 16 | P) is not None for b in M.canon_banks):       # LoROM: never ROM
                     out["abs-noctx"].append((off, "%s $%04X (DB unknown)" % (mn, P)))
             continue
         if mode in ("im", "ix") and ins.ln == 3 and ins.op in ADDR_IMM_OPS:
