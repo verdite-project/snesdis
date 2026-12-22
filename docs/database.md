@@ -88,7 +88,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
 | `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
-| `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [end]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below). `brk` for `BRK #n`; `any` for every number without a line of its own |
+| `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8=<value>] [end]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below). `brk` for `BRK #n`; `any` for every number without a line of its own |
 | `anybank <range>` | this code runs in more than one bank that shows it; no warning about it |
 | `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
@@ -106,7 +106,21 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 **`COP` as a service call.** Some games call their system with `COP #n` and put the parameters behind it. Without a `cop` line for the
 number the trace ends there. The lists say at which offsets behind the two bytes of the `COP` an address is: `code16`, `code24` are
 followed, `ptr16`, `ptr24` are data; a 16-bit one is in the bank of the program. `end`: the program does not go on behind the parameters. `list=$7000`: a list
-of words comes first, up to and with the first word that has no bit of the mask; the other offsets count from behind it. Read the handler to get these facts. The trace writes a
+of words comes first, up to and with the first word that has no bit of the mask; the other offsets count from behind it.
+
+The parameters may depend on the first of them. A number can have several lines when each has another condition: `when8=V`, only where the first parameter byte is `V`; `when16=V`, only where the
+first word is. The line without a condition is for all other values. `table=code16` (or `code24`, `ptr16`, `ptr24`): the first two bytes are the first and the last number of a table of addresses that
+follows the `<bytes>` parameters, one for each number. Conditions and table count from behind a `list=`. If no line of a number fits, the trace stops there and says so; `any` does not step in.
+
+```
+cop $30 9                     # nine bytes ...
+cop $30 6 when16=0            # ... but six when the first word is 0
+cop $31 1
+cop $31 4 when8=$FF code24=1  # $FF and a far address
+cop $32 2 table=code16        # first, last, then last - first + 1 code addresses in the bank of the program
+```
+
+Read the handler to get these facts. The trace writes a
 `copargs` line in `code.txt` for each such `COP`; the parameters move with it, and its addresses are relocated.
 
 What the trace could not follow without being wrong anywhere is listed as `not followed`, with the place that did not decode.

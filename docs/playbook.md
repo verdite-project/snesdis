@@ -112,7 +112,7 @@ numbers. The rest of this stage is one line in `db/seeds.txt` for each place:
 | a record field that holds the address of a state routine | `immslot <code range> $008E m16 x16` |
 | `jmp (table,x)` with the wrong number of entries | `tablelen <address of the jump> 101` |
 | `lda table,x`, `pha`, `rts`; or a table of state routines copied into a record | `codetable <range> m16 x16 minus1 site=<the rts>`; without `minus1` if a `jmp ($cell)` follows |
-| `COP #n` or `BRK #n` that comes back, listed as `not followed` | `cop any 0` when nothing is behind it; `cop $n <bytes> ...` for each number that has parameters |
+| `COP #n` or `BRK #n` that comes back, listed as `not followed` | `cop any 0` when nothing is behind it; `cop $n <bytes> ...` for each number that has parameters; `when8=`, `when16=`, `table=` where their length depends on the first ([database.md](database.md#seeds)) |
 | data decoded as code | `notcode <range>` |
 
 All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then

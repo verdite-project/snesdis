@@ -564,7 +564,10 @@ def main(argv=None):
         for e in t.diag[k][:20]:
             print("  %s: %s" % (k, diag_text(k, e)))
     for (pc, m, x, ctx) in t.badlog[:20]:
-        print("  bad opcode at %s (m%d x%d): %s" % (fa(pc), 8 if m else 16, 8 if x else 16, OPS[img[to_off(pc)]][0]))
+        o = to_off(pc)
+        known = t.services.get((img[o], img[o + 1])) or t.services.get((img[o], None))
+        print("  bad opcode at %s (m%d x%d): %s%s" % (fa(pc), 8 if m else 16, 8 if x else 16, OPS[img[o]][0],
+              " $%02X, and no line for it in db/seeds.txt fits what follows it" % img[o + 1] if known else ""))
     # code behind a call that does not decode is left out without damage: say where, it is often the best pointer
     # to what is missing (parameters behind the call, a routine that does not return, a wrong width)
     stuck = {}

@@ -137,6 +137,99 @@ fourth: inc a
         game.run("reloc")
         self.assertIn("# ptrarg X of the call", game.read("db", "modules", "far", "operands.auto.txt"))
 
+    PARAMETERS = """three:  .byte $02, $CE
+        .word $0000                                 ; the first word is 0: 6 bytes, a data address at 4
+        .word $0202, .loword(fourth)
+        .byte $02, $CE
+        .word $0100, $0202, $0202, $0202            ; the low byte alone is 0: 9 bytes
+        .byte $02
+        .byte $02, $DD, $00, 2, 2, 2, 2, 2, 2       ; 7 bytes
+        .byte $02, $DD, $07, 2, 2, 2, 2             ; 5 bytes
+        .byte $02, $B0, $FF
+        .faraddr landing2
+        .byte $02, $B0, $FE
+        .byte $02, $22, 3, 5                        ; the numbers 3 to 5: three words behind the two bytes
+        .addr .loword(case3), .loword(case4), .loword(case3)
+        .byte $02, $22, 9, 9
+        .addr .loword(case5)
+        rts
+case3:  inc a
+        rts
+case4:  dec a
+        rts
+case5:  tax
+        rts
+landing2: tay
+        rts
+fourth: .byte $02, $77
+        brk"""
+    LINES = ("cop $CE 9", "cop $CE 6 when16=0 ptr16=4", "cop $DD 7 when8=0", "cop $DD 5", "cop $B0 1", "cop $B0 4 code24=1 when8=$FF", "cop $22 2 table=code16")
+
+    def parameters(self, lines, source=PARAMETERS):
+        game = toyrom.Game(seeds=("seed 00:8000 m8 x8 t1",) + tuple(lines), source=toyrom.SOURCE.replace("three:  brk", source))
+        self.addCleanup(game.close)
+        code, out = game.run("trace")
+        self.assertEqual(code, 0, out)
+        return game, out
+
+    def test_parameters_that_depend_on_the_first(self):
+        self.game, out = self.parameters(self.LINES)
+        n, text = self.game.names, self.game.read("db", "modules", "main", "code.txt")
+        got = [line.split(" ", 2)[2] for line in text.splitlines() if line.startswith("copargs")]
+        self.assertEqual(got, ["+6 bank=80 ptr16=4", "+9 bank=80", "+7 bank=80", "+5 bank=80", "+4 bank=80 code24=1", "+1 bank=80",
+                               "+8 bank=80 code16=2,4,6", "+4 bank=80 code16=2"], out)
+        # all four routines behind the last RTS are code, and nothing behind them is
+        self.assertIn("code %s-%s " % (toyrom.at(n["case3"] - 1), toyrom.at(n["fourth"])), text)
+        self.assertNotIn("code %s-" % toyrom.at(n["fourth"]), text)
+        self.ok("", "reloc")
+        self.ok("lint: 0 error(s)", "lint")
+        self.ok("MATCH: ", "build", "--build-dir", "build/x")
+        for spec in ("rotate", "pad=16,data=16"):
+            self.ok("SHIFTED BUILD OK", "build", "--build-dir", "build/m", "--shift", spec)
+            with open(self.game.root + "/build/m/toy.sfc", "rb") as f:
+                rom = f.read()
+            at = rom.index(b"\x02\x22\x03\x05") + 4
+            words = [int.from_bytes(rom[at + i:at + i + 2], "little") for i in (0, 2, 4)]
+            self.assertNotEqual(words[0], n["case3"] & 0xFFFF, spec)
+            self.assertEqual([rom[w & 0x7FFF] for w in words], [0x1A, 0x3A, 0x1A], spec)
+
+    def test_table_of_other_kinds_behind_a_list(self):
+        """Condition and table count from behind the list; a table can hold data addresses and long ones."""
+        source = """three:  .byte $02, $20
+        .word $7001, $0002
+        .byte 1, 2
+        .addr .loword(fourth), .loword(fourth)
+        .byte $02, $20
+        .word $0003
+        .byte 0, 0, $02
+        .faraddr fourth
+        rts
+        .byte $02, $77
+fourth: inc a
+        rts
+        brk"""
+        game, out = self.parameters(("cop $20 2 list=$7000 table=ptr16", "cop $20 3 list=$7000 table=code24 when8=0"), source)
+        text = game.read("db", "modules", "main", "code.txt")
+        self.assertIn("+10 bank=80 ptr16=6,8\n", text, out)
+        self.assertIn("+8 bank=80 code24=5\n", text, out)
+        self.assertIn("code %s-" % toyrom.at(game.names["fourth"]), text)
+
+    def test_no_line_fits(self):
+        """Only conditions that do not hold, or a table that ends before it starts: the path stops there and the trace says so."""
+        for data, line in (("$05", "cop $21 1 when8=4"), ("$05, $04", "cop $21 2 table=code16")):
+            source = toyrom.SOURCE.replace("        jsr near\n", "stop:   .byte $02, $21, %s\n        jsr near\n" % data)
+            game = toyrom.Game(seeds=("seed 00:8000 m8 x8 t1", line, "cop any 0"), source=source)
+            self.addCleanup(game.close)
+            _code, out = game.run("trace")
+            self.assertRegex(out, r"%s \(m8 x\d+\): COP \$21, and no line for it in db/seeds.txt fits what follows it" % toyrom.at(game.names["stop"]))
+            self.assertNotIn("copargs", game.read("db", "modules", "far", "code.txt").split("offsets\n")[-1])
+
+    def test_bad_conditions(self):
+        for line in ("cop $10 1 when16=0", "cop $10 0 when8=0", "cop $10 2 when8=256", "cop $10 2 when8=0 when16=0", "cop $10 2 when8=x", "cop $10 1 table=code16",
+                     "cop $10 2 table=words", "cop $10 2 when8=1\ncop $10 3 when8=$01", "cop $10 2\ncop $10 3 when8=1\ncop $10 4"):
+            self.game.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")
+            self.assertIn("once for each number and condition", self.game.run("lint")[1], line)
+
     def test_bad_lines(self):
         for line in ("cop $10", "cop $10 2 code24=0", "cop $10 2 code16=1", "cop $100 2", "cop $10 2 other=0", "cop $10 1\ncop $10 1"):
             self.game.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")

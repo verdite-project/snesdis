@@ -72,9 +72,7 @@ class Tracer:
         self.noexit = set()                   # RTS/RTL that are not a return of their routine
         self.returns = {}                     # run address of a routine -> (m, x) its caller goes on with
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
-        self.services = {}                    # (opcode of COP or BRK, second byte or None for any) -> (parameter bytes, [(offset, size)] of code addresses
-                                              # among them, [(offset, size)] of data addresses, returns?, mask of a
-                                              # list in front of them or 0): `cop` and `brk` lines
+        self.services = {}                    # (opcode of COP or BRK, second byte or None for any) -> [db.Service]: `cop` and `brk` lines
         self.anybank = set()                  # offsets of code that is known to run in more than one bank
         self.copargs = {}                     # offset of a COP or BRK -> (parameter bytes, code, data, returns?)
         self.params = set()                   # offsets of the parameter bytes: neither code nor free data
@@ -85,26 +83,46 @@ class Tracer:
         return op in BAD and op not in TRAPS and not self.service(off)
 
     def service(self, off):
-        """The line that makes the COP or BRK at off a call of the game's handler, or None."""
+        """The parameters of the COP or BRK at off when a line makes it a call of the game's handler: (bytes, code addresses,
+        data addresses, returns?), the addresses as [(offset, size)]. None without a line for its number, or when none of
+        them fits the parameters: a line with a condition goes before the one without."""
         op = self.rom[off]
-        return self.services.get((op, self.rom[off + 1])) or self.services.get((op, None))
+        lines = self.services.get((op, self.rom[off + 1])) or self.services.get((op, None)) or ()
+        for s in sorted(lines, key=lambda s: s.when is None):
+            found = self.fit(s, off + 2)
+            if found:
+                return found
+        return None
 
-    def cop_params(self, off):
-        """The parameters of the COP or BRK at off: (bytes, code addresses, data addresses, returns?). A list of words in front
-        of them, which goes on as long as a word has a bit of the mask, is counted here."""
-        size, code, data, returns, mask = self.service(off)
+    def fit(self, s, at):
+        """What the line s says about the parameters at the offset at, or None when it is not for them. A list of words in
+        front of them, which goes on as long as a word has a bit of the mask, is counted here, and so is a table behind them."""
         n = 0
-        if mask:
-            while n < 64 and (self.rom[off + 2 + n] | self.rom[off + 3 + n] << 8) & mask:
+        if s.mask:
+            while n < 64 and int.from_bytes(self.rom[at + n:at + n + 2], "little") & s.mask:
                 n += 2
             n += 2
-        return size + n, [(at + n, k) for at, k in code], [(at + n, k) for at, k in data], returns
+        head = self.rom[at + n:at + n + 2]
+        if s.when and int.from_bytes(head[:s.when[0]], "little") != s.when[1]:
+            return None
+        size, code, data = n + s.size, [(o + n, k) for o, k in s.code], [(o + n, k) for o, k in s.data]
+        if s.table:
+            if len(head) < 2 or head[1] < head[0]:
+                return None
+            k = 3 if s.table.endswith("24") else 2
+            entries = [(size + k * i, k) for i in range(head[1] - head[0] + 1)]
+            size += k * len(entries)
+            if s.table.startswith("code"):
+                code += entries
+            else:
+                data += entries
+        return size, code, data, s.returns
 
     def cop_targets(self, pc):
         """Code addresses among the parameters of the COP or BRK at pc: a word is in the bank of the program."""
         off = to_off(pc)
         out = []
-        for (at, size) in self.cop_params(off)[1]:
+        for (at, size) in self.service(off)[1]:
             v = int.from_bytes(self.rom[off + 2 + at:off + 2 + at + size], "little")
             out.append(v if size == 3 else (pc & 0xFF0000) | v)
         return [t for t in out if to_off(t) is not None]                  # a service may take 0 for "none"
@@ -191,7 +209,7 @@ class Tracer:
                 if op in (0x60, 0x6B, 0x40, 0x6C, 0x7C, 0xDC) or op in TRAPS:
                     break
                 if op in (0x00, 0x02):
-                    size, _code, _data, returns = self.cop_params(off)
+                    size, _code, _data, returns = self.service(off)
                     stack += [(t, m, x) for t in self.cop_targets(pc)]
                     if not returns:
                         break
@@ -407,7 +425,7 @@ class Tracer:
                     break
                 if op in (0x00, 0x02) and self.service(off):
                     # a service of the game: parameters follow, and the code goes on behind them
-                    size, _code, _data, returns = self.copargs[off] = self.cop_params(off)
+                    size, _code, _data, returns = self.copargs[off] = self.service(off)
                     self.params.update(range(off + 2, off + 2 + size))
                     if any(kind[off + 2:off + 2 + size]):
                         self.diag["overlap"].append((pc, m, x))
