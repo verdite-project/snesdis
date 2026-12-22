@@ -136,6 +136,20 @@ class Origins(unittest.TestCase):
                         row(0x808005, (0xFC, 0x00, 0x00), a=0xA000, x=0xA000), row(0x809000, (0xEA,)))
         self.assertEqual((audit.USES[f.use], f.org, f.tmin, f.vmin), ("index", TABLE + 2, 0x80A000, 0xA000))
 
+    def test_jump_built_in_ram(self):
+        """lda f:C42002 : sta $7F0365 : ... : jsl $7F0364, where a JML now stands: its operand is that word."""
+        f, = self.finds(row(0x808000, (0xAF, 0x02, 0x20, 0xC4)), row(0x808004, (0x8F, 0x65, 0x03, 0x7F), a=0xA000, ea=0x7F0365),
+                        row(0x7F0364, (0x5C, 0x00, 0xA0, 0xC4), a=0xA000), row(0xC4A000, (0xEA,)))
+        self.assertEqual((audit.USES[f.use], f.org, f.tmin), ("jump through it", TABLE + 2, 0xC4A000))
+
+    def test_parameters_behind_a_cop(self):
+        """cop #$71 : handler: lda $02,s : sta $36 : lda [$36]: the address comes from the CPU, no line is missing."""
+        self.rom[0xFFE4:0xFFE6] = b"\x0F\x80"
+        rows = (row(0xC48000, (0x02, 0x71), s=0x1FF7), row(0x00800F, (0xA3, 0x04), s=0x1FF3, ea=0x1FF7, a=0), row(0x008011, (0x85, 0x38), a=0xC4, s=0x1FF3, ea=0x38),
+                row(0x008013, (0xA3, 0x02), a=0xC4, s=0x1FF3, ea=0x1FF5), row(0x008015, (0x85, 0x36), a=0x8002, s=0x1FF3, ea=0x36),
+                row(0x008017, (0xA7, 0x36), a=0x8002, s=0x1FF3, ea=0xC48002))
+        self.assertEqual(self.finds(*rows), [])
+
     def test_start_of_a_bank(self):
         """ldx #$0010 : lda $0000,x in bank $CD: a number, until a moved build moves the start of that bank."""
         self.rom[CONST:CONST + 2] = b"\x10\x00"

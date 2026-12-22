@@ -176,7 +176,8 @@ static void address(u32 pc, Part *p, int n, Cell bank, u32 target) {
     for (i = 0; i < n; i++)
         if (p[i].lo.k == K_RAW && p[i].value >= 0x100 && (best < 0 || p[i].value > p[best].value)) best = i;
     if (best < 0)                                                    /* no part of it can be traced: the largest value */
-        for (i = 0; i < n; i++) if (best < 0 || p[i].value > p[best].value) best = i;
+        for (i = 0; i < n; i++)                                      /* of two zeroes the register, not the operand */
+            if (best < 0 || p[i].value > p[best].value || (p[i].value == p[best].value && p[i].lo.k == K_RAW && p[best].use == U_OPERAND)) best = i;
     if (p[best].lo.k == K_RAW && p[best].value < 0x100) {            /* a small offset from the start of a bank: right while that stays */
         u32 b, moves = 0;
         for (b = 0; b < nbuilds; b++) moves |= builds[b].to[o] != o;
@@ -399,6 +400,10 @@ static void step(const Row *r, const Row *nx) {
             if (mode == M_AIL) bank = get(cell + 2, r->pc);
             if (!vector_target(nx->pc)) address(r->pc, p, 1, bank, nx->pc);
         }
+        if ((mode == M_A || mode == M_AL) && ram_off(r->pc) != NONE && !vector_target(nx->pc)) {      /* an instruction built in RAM */
+            p[0].use = U_JUMP; p[0].lo = imm[0]; p[0].hi = imm[1]; p[0].value = opnd;
+            address(r->pc, p, 1, mode == M_AL ? imm[2] : none, nx->pc);
+        }
         if (o == O_PER) back = r->pc + 3 + opnd;
         if (o == O_JSL) push(&s, c, back >> 16);
         if (o == O_JSR || o == O_JSL || o == O_PER) push_code(&s, back);
@@ -421,8 +426,11 @@ static void step(const Row *r, const Row *nx) {
 
     /* an interrupt: the CPU has pushed P and the address it goes back to */
     if (vector_target(nx->pc) && o != O_JSL && o != O_JML && o != O_JSR && o != O_JMP) {
-        u32 at = r->pc;                                              /* near enough: only its bank is used */
-        put(nx->s + 1, none, nx->p); put(nx->s + 2, code(at, 0), 0); put(nx->s + 3, code(at, 1), 0); put(nx->s + 4, none, at >> 16);
+        /* a COP or BRK pushes the address behind its second byte, and the handler may read parameters there; for the
+           others the place is near enough: only its bank is used */
+        int soft = op == 0x00 || op == 0x02; u32 at = r->pc + (soft ? 2 : 0);
+        put(nx->s + 1, none, nx->p); put(nx->s + 2, code(at, 0), soft ? at : 0); put(nx->s + 3, code(at, 1), soft ? at >> 8 : 0);
+        put(nx->s + 4, none, at >> 16);
         if ((nx->pc & 0x7FFFFF) == handlers[0]) nframes++;
     }
 }
