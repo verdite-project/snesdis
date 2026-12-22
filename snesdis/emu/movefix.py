@@ -68,11 +68,15 @@ def main(argv=None):
     rom, moved = p.rom_path, os.path.join(folder, p.output("sfc"))
     seeds = os.path.join(p.db_dir, "seeds.txt")
     good, at, added, sweep = a.start, None, 0, None
+    followed = 0
 
     def ask(start, frames):
-        """New lines from strayread.py for these frames."""
+        """New lines from strayread.py for these frames. Sets `followed`, the part of the instructions it could follow."""
+        nonlocal followed
         out = call("emu strayread", "--a", rom, "--b", moved, "--inputs", a.inputs, "--from", str(start),
                    "--frames", str(frames), "--max", "60", "--lines", "--name", a.name)[1].split("\n")
+        n = [l.split() for l in out if l.startswith("# ") and "followed" in l]
+        followed = int(n[0][1]) / max(1, int(n[0][3])) if n else 0
         with open(seeds, encoding="utf-8") as f:
             return new_lines([l for l in out if l.startswith(("ptrimm ", "ptrfield ", "unit "))], f.read())
 
@@ -130,6 +134,7 @@ def main(argv=None):
                 while sweep < a.frames and not lines:           # the rest, whatever the frames look like
                     lines = ask(sweep, SWEEP)
                     if not lines:
+                        print("  frames %d-%d: nothing, %d %% of the instructions followed" % (sweep, sweep + SWEEP, 100 * followed), flush=True)
                         sweep += SWEEP - 10
                 if lines:
                     add(lines, "sweep at frame %d" % sweep)

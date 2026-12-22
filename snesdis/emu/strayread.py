@@ -5,14 +5,14 @@
 An address that nobody declared does not make the moved ROM stop: it reads the bytes that are at the old place now, and
 what goes wrong shows much later. This plays both ROMs, lines the two streams of instructions up (addresses of B are
 turned back with the shift-map.tsv beside it; an interrupt that comes some instructions earlier or later is compared with
-its counterpart), and follows them as long as both run the same instructions. It reports each instruction whose operand,
+its counterpart), and follows them as long as both run the same instructions, and again from where they next do. It reports each instruction whose operand,
 block move or DMA took ROM bytes from different places of the original, with the instructions before it and with the
 last writes to the pointer it went through. That is where the missing hook, ptrfield, ptrarg or operand line is found.
 
 Then the pointer is followed back through registers, RAM, the stack and block moves to the constant or the ROM word it
 came from. When that is the same value in both ROMs, it is an address nobody told the database, and the line for
 db/seeds.txt is printed (`ptrimm`, `ptrfield`; `unit` when the program adds a distance to a moved address; a table that is indexed from its start and ends where its lowest target
-begins gets one line for all of it); --lines prints nothing else. Such a line is a proposal: read the code, and
+begins gets one line for all of it); --lines prints these and how far the streams agree. Such a line is a proposal: read the code, and
 prefer the rule that covers the whole table or every caller. When the streams part at a jump, a return or an RTI, the address
 that was jumped to is followed in the same way.
 
@@ -97,21 +97,23 @@ def place(addr, back=None):
     return np.where(ok, off, ram | RAM)
 
 
-def pairs(a, b, entries):
+def pairs(a, b, entries, i=0, j=0):
     """Line the streams up -> ([(start in a, start in b, length)], None or (i, j) where they part).
     Interrupt handlers that come at different instructions are paired with each other, and more rounds of a loop that waits
     are passed over."""
     out, todo_a, todo_b = [], [], []
-    i, j = 0, 0
 
-    def handler(s, i, back_at):
-        rti = np.flatnonzero((s.op[i:i + 60000] == 0x40) & (np.append(s.at[i + 1:i + 60001], -1)[:len(s.op[i:i + 60000])] == back_at))
-        return i + int(rti[0]) + 1 if rti.size else None
+    def handler(s, i, back_to):
+        """The index behind the RTI of the handler that begins at i, when it returns to one of these places."""
+        rti = np.flatnonzero((s.op[i:i + 60000] == 0x40) & (s.s[i:i + 60000] == s.s[i]))
+        e = i + int(rti[0]) + 1 if rti.size else s.n
+        return e if e < s.n and s.at[e] in back_to else None
 
     def wait(s, i, want, todo):
         """s is in a short loop before i: the index where it comes to `want` after more rounds, or None."""
         ahead = np.flatnonzero(s.at[i:i + 5] == want)
-        if ahead.size and (s.op[max(0, i - 4):i] == 0x40).any():        # back from an interrupt into the middle of the loop
+        if ahead.size and (i < 4 or (s.op[max(0, i - 4):i] == 0x40).any()):     # the log begins inside the loop, or
+                                                                                # an interrupt returned into it
             return i + int(ahead[0])
         lo = max(0, i - 20000)
         seen = lo + np.flatnonzero(s.at[lo:i + 8] == s.at[i])
@@ -122,11 +124,11 @@ def pairs(a, b, entries):
         found, end = [], min(s.n, i + 60000)
         while i < end and s.at[i] != want:
             if s.at[i] in entries:
-                rti = np.flatnonzero((s.op[i:i + 60000] == 0x40) & np.isin(np.append(s.at[i + 1:i + 60001], -1)[:len(s.op[i:i + 60000])], list(loop)))
-                if not rti.size:
+                e = handler(s, i, loop)
+                if e is None:
                     return None
-                found.append((i, i + int(rti[0]) + 1))
-                i = found[-1][1]
+                found.append((i, e))
+                i = e
             elif s.at[i] in loop:
                 i += 1
             else:
@@ -143,23 +145,27 @@ def pairs(a, b, entries):
             diff = np.flatnonzero(a.at[i0:i0 + k] != b.at[j0:j0 + k])
             out.append((i0, j0, int(diff[0]) if diff.size else k))
     while i < a.n and j < b.n:
-        k = min(a.n - i, b.n - j)
-        diff = np.flatnonzero(a.at[i:i + k] != b.at[j:j + k])
-        k = int(diff[0]) if diff.size else k
+        k, most, step = 0, min(a.n - i, b.n - j), 64
+        while k < most:                                             # the first difference, in growing steps
+            diff = np.flatnonzero(a.at[i + k:i + min(k + step, most)] != b.at[j + k:j + min(k + step, most)])
+            if diff.size:
+                k += int(diff[0])
+                break
+            k, step = min(k + step, most), step * 4
         if k:
             out.append((i, j, k))
         i, j = i + k, j + k
         if i >= a.n or j >= b.n:
             break
         if a.at[i] in entries:
-            e = handler(a, i, b.at[j])
+            e = handler(a, i, (b.at[j],))
             if e:
                 todo_a.append((i, e))
                 i = e
                 flush()
                 continue
         if b.at[j] in entries:
-            e = handler(b, j, a.at[i])
+            e = handler(b, j, (a.at[i],))
             if e:
                 todo_b.append((j, e))
                 j = e
@@ -178,6 +184,45 @@ def pairs(a, b, entries):
             continue
         return sorted(out), (i, j)
     return sorted(out), None
+
+
+def meet(a, b, i, j, n=64, kinds=24, far=1500000):
+    """The first (i, j) from here on where both run the same n instructions, in at least `kinds` places (so not two
+    rounds of a loop that waits), or None. The state of the game may differ there."""
+    mul = 0x9E3779B97F4A7C15
+    x, y = (s.at[k:k + far].astype(np.uint64) + np.uint64(1) for s, k in ((a, i), (b, j)))
+    if min(x.size, y.size) < n:
+        return None
+    size = max(x.size, y.size)
+    with np.errstate(over="ignore"):
+        power = np.cumprod(np.full(size, mul, dtype=np.uint64))
+        inverse = np.cumprod(np.full(size, pow(mul, -1, 1 << 64), dtype=np.uint64))
+        h = []
+        for v in (x, y):
+            total = np.concatenate(([np.uint64(0)], np.cumsum(v * power[:v.size])))
+            h.append((total[n:] - total[:-n]) * inverse[:v.size - n + 1])
+    values, first = np.unique(h[1], return_index=True)
+    at = np.minimum(np.searchsorted(values, h[0]), values.size - 1)
+    for k in np.flatnonzero(values[at] == h[0]).tolist():
+        if len(set(x[k:k + n].tolist())) >= kinds:
+            return i + k, j + int(first[at[k]])
+    return None
+
+
+def follow(a, b, entries, rounds=200):
+    """-> (segments, [(i, j) where the streams part]). Behind such a place it goes on where both run the same code again."""
+    segs, parts = pairs(a, b, entries)
+    parts = [] if parts is None else [parts]
+    while parts and len(parts) < rounds:
+        m = meet(a, b, *parts[-1])
+        if m is None:
+            break
+        more, part = pairs(a, b, entries, *m)
+        segs += more
+        if part is None:
+            break
+        parts.append(part)
+    return segs, parts
 
 
 def dma(s):
@@ -404,12 +449,15 @@ def line_for(a, b, r, j_of, bank, rom_a, rom_b, far=False):
     return "ptrfield %s ptr16 bank=%02X" % (fa(canon(o)), bank)
 
 
-def find(a, b, segs, limit):
-    """[(index in a, index in b, channel or None)] of the first `limit` places with a stray read, in order."""
+def find(a, b, segs, limit, loose=1 << 60):
+    """[(index in a, index in b, channel or None)] of the first `limit` places with a stray read, in order. From
+    instruction `loose` of A on the games may be in different states: only a read of the same address in both counts."""
     hits = []
     for (i, j, k) in segs:
         sa, sb = a.src[i:i + k], b.src[j:j + k]
         rom = (sa >= 0) & (sb >= 0) & ((sa < RAM) | (sb < RAM))
+        if i >= loose:
+            rom &= a.ea[i:i + k] == b.ea[j:j + k]
         hits += [(i + q, j + q, None) for q in np.flatnonzero(rom & (sa != sb)).tolist()]
     da, db_ = dma(a), dma(b)
     where = {}
@@ -423,7 +471,8 @@ def find(a, b, segs, limit):
             if ch in other and not ctl & 0x80:
                 pa, pb = int(place(np.array([src]))[0]), int(place(np.array([other[ch][0]]), b.back)[0])
                 if pa != pb and (pa < RAM or pb < RAM):
-                    hits.append((q, where[q], ch))
+                    if q < loose or src == other[ch][0]:
+                        hits.append((q, where[q], ch))
     out, seen = [], set()
     for h in sorted(hits, key=lambda h: h[0]):
         key = (int(a.at[h[0]]), h[2])
@@ -461,8 +510,9 @@ def main(argv=None):
     sa, sb = Stream(np.fromfile(logs[0], dtype=np.uint8)), Stream(np.fromfile(logs[1], dtype=np.uint8), back)
     sb.back = back
     entries = set(v if v < 1 << 24 else int(place(np.array([v & 0xFFFFFF]))[0]) for v in diverge.handlers(a.a))
-    segs, part = pairs(sa, sb, entries)
-    hits, total, da, db_ = find(sa, sb, segs, a.max)
+    segs, parts = follow(sa, sb, entries)
+    part = parts[0] if parts else None
+    hits, total, da, db_ = find(sa, sb, segs, a.max, part[0] if part else 1 << 60)
     origin = Origin(sa, entries)
     roms = [open(p, "rb").read() for p in (a.a, a.b)]
     say = (lambda *_: None) if a.lines else print
@@ -504,8 +554,8 @@ def main(argv=None):
             propose(origin.mem(i, 0x4302 + 16 * ch), da[i][ch][0] >> 16)
     if total > len(hits):
         say("\n%d more place(s)" % (total - len(hits)))
-    if part is not None:
-        say("\nwhere the streams part:")
+    for part in parts[:4]:
+        say("\nwhere the streams part:" if part == parts[0] else "\nthey met again, and part:")
         for name, st, k in (("A", sa, part[0]), ("B", sb, part[1])):
             for q in range(max(0, k - a.context), k + 1):
                 say("  %s %s" % (name, st.text(q)))
@@ -518,10 +568,14 @@ def main(argv=None):
             if r[0] or op in (0x6C, 0xDC, 0x60, 0x6B, 0x40):
                 propose(r, int(sa.pc[part[0]]) >> 16, far=op in (0x22, 0x5C),
                         ends=(int(sa.pc[part[0]]), int(sb.pc[part[1]]), 1))
+    if a.lines:
+        print("# %d of %d instructions followed" % (sum(k for _i, _j, k in segs), sa.n))
     say("\nlines for db/seeds.txt: %d" % len(lines))
     for line in lines:
         print(line)
-    if not hits and part is None:
+    if len(parts) > 4:
+        say("\n%d more places where they part; %d of %d instructions followed" % (len(parts) - 4, sum(k for _i, _j, k in segs), sa.n))
+    if not hits and not parts:
         say("no stray read")
         return 0
     return 1

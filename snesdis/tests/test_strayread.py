@@ -12,7 +12,8 @@ class Log(types.SimpleNamespace):
     """A made-up stream: [(place, opcode)]."""
 
     def __init__(self, rows):
-        super().__init__(at=np.array([r[0] for r in rows]), op=np.array([r[1] for r in rows]), n=len(rows))
+        super().__init__(at=np.array([r[0] for r in rows]), op=np.array([r[1] for r in rows]), n=len(rows),
+                         s=np.array([0x1FB if 500 <= r[0] < 510 else 0x1FF for r in rows]))
 
 
 STEP = [(k, 0xEA) for k in range(100, 120)]
@@ -50,9 +51,28 @@ class Pairs(unittest.TestCase):
         # the log begins inside the handler
         self.assertIsNone(self.pairs(HANDLER + LOOP[1:] + LOOP + AFTER, HANDLER + LOOP + AFTER)[1])
 
+    def test_each_interrupt_with_its_own_return(self):
+        later = [(k, 0xEA) for k in range(300, 330)]
+        end = HANDLER + LOOP + later
+        first = HANDLER + LOOP[1:] + LOOP + AFTER
+        segs, part, n = self.pairs(LOOP * 4 + first + LOOP * 3 + end, first + LOOP * 5 + end)
+        self.assertIsNone(part)
+        self.assertGreaterEqual(n, len(AFTER) + len(later) + 4)
+
     def test_another_way(self):
         _segs, part, _n = self.pairs(STEP + AFTER, STEP + [(900, 0xEA)] * 5)
         self.assertEqual(part, (len(STEP), len(STEP)))
+
+
+class Follow(unittest.TestCase):
+    def test_goes_on_where_both_run_the_same_again(self):
+        later = [(k, 0xEA) for k in range(1000, 1200)]
+        a = Log(STEP + [(700, 0xEA)] * 9 + later)
+        b = Log(STEP + [(800, 0xEA)] * 40 + later)
+        segs, parts = strayread.follow(a, b, {500})
+        self.assertEqual(parts, [(len(STEP), len(STEP))])
+        self.assertEqual(sum(n for _i, _j, n in segs), len(STEP) + len(later))
+        self.assertIsNone(strayread.meet(Log(LOOP * 200), Log(LOOP * 100), 0, 0))       # a loop that waits says nothing
 
 
 class Compared(unittest.TestCase):
