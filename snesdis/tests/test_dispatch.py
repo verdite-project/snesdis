@@ -167,7 +167,7 @@ class Dispatch(unittest.TestCase):
     def build(self, name, *args):
         folder = os.path.join(self.game.root, "build", name)
         code, out = self.game.run("build", "--build-dir", folder, "--map", *args)
-        with open(os.path.join(folder, "toy.sfc"), "rb") as f:
+        with open(os.path.join(folder, "toy.unchecked.sfc" if code else "toy.sfc"), "rb") as f:
             rom = f.read()
         labels = {}
         with open(os.path.join(folder, "toy.labels"), encoding="utf-8") as f:
