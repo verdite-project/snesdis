@@ -13,6 +13,8 @@ a table nobody typed, a pushed return address.
 The two streams can also part for a harmless reason: an interrupt that comes one instruction earlier or later,
 because moved code takes another number of cycles.  When the difference is the start of an interrupt handler,
 the streams are lined up again behind the handler and the search goes on (the line "interrupt moved").
+The same holds for a loop that waits (it stores nothing and comes round with the same A, X and Y) and that one ROM
+leaves some rounds later than the other ("wait loop").
 """
 import argparse
 import bisect
@@ -91,8 +93,9 @@ def handlers(rom):
 
 
 def first(a, b, entries, lines_a, lines_b):
-    """-> (index in a, index in b, interrupts that were passed over), or None when one stream ends first."""
-    i = j = passed = 0
+    """-> (index in a, index in b, [interrupts, wait loops] that were passed over), or None when one stream ends first."""
+    i = j = 0
+    passed = [0, 0]
     while i < len(a) and j < len(b):
         if a[i] == b[j]:
             i, j = i + 1, j + 1
@@ -100,21 +103,65 @@ def first(a, b, entries, lines_a, lines_b):
         if a[i] in entries:
             n = behind(a, i, b[j], lines_a)
             if n:
-                i, passed = n, passed + 1
+                i = n
+                passed[0] += 1
                 continue
         if b[j] in entries:
             n = behind(b, j, a[i], lines_b)
             if n:
-                j, passed = n, passed + 1
+                j = n
+                passed[0] += 1
                 continue
+        n = waited(a, i, b[j], entries, lines_a, _axy(lines_b(j)))
+        if n:
+            i = n
+            passed[1] += 1
+            continue
+        n = waited(b, j, a[i], entries, lines_b, _axy(lines_a(i)))
+        if n:
+            j = n
+            passed[1] += 1
+            continue
         return i, j, passed
     return None
 
 
+STORES = ("ST", "INC", "DEC", "ASL", "LSR", "ROL", "ROR", "TSB", "TRB", "PH", "PE", "MV", "JS")
+
+
+def _op(line):
+    """'STA $420B' of a line of the log (FORMAT)"""
+    return line[20:].lstrip()
+
+
+def _axy(line):
+    k = line.find(" A:")
+    return line[k + 3:k + 21]
+
+
+def waited(s, i, back_at, entries, lines, want):
+    """s goes on in a loop that the other stream has left for `back_at`, with the registers `want`: -> index at which s
+    leaves it too, or None. A waiting loop is at most 16 instructions, stores nothing and changes no register."""
+    seen, q = set(), i
+    while q < len(s):
+        if s[q] in entries:
+            q = behind(s, q, None, lines)
+            if not q:
+                return None
+            continue
+        if s[q] == back_at and q > i:
+            return q if _axy(lines(q)) == want else None
+        seen.add(s[q])
+        if len(seen) > 16 or _op(lines(q)).startswith(STORES):
+            return None
+        q += 1
+    return None
+
+
 def behind(s, i, back_at, lines):
-    """Index after the handler that starts at i: behind the RTI that leads back to `back_at`."""
+    """Index after the handler that starts at i: behind the RTI that leads back to `back_at` (None: the first RTI)."""
     for k in range(i, min(len(s) - 1, i + 60000)):
-        if s[k + 1] == back_at and lines(k)[7:9] and "RTI" in lines(k):
+        if (back_at is None or s[k + 1] == back_at) and lines(k)[7:9] and "RTI" in lines(k):
             return k + 1
     return None
 
@@ -192,8 +239,10 @@ def main(argv=None):
             start = max(0, bad - back)
             back *= 4
     (i, j, passed), la, lb, na, nb = details
-    if passed:
-        print("interrupt moved: %d time(s), passed over" % passed)
+    if passed[0]:
+        print("interrupt moved: %d time(s), passed over" % passed[0])
+    if passed[1]:
+        print("wait loop with another number of rounds: %d time(s), passed over" % passed[1])
     print("first difference: instruction %d of A, %d of B" % (i + 1, j + 1))
     for name, lines, k, n in (("A", la, i, na), ("B", lb, j, nb)):
         print("--- %s" % name)

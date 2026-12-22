@@ -145,6 +145,7 @@ the build matches), and what is left as data has been looked at once, bank by ba
 ```
 make moved
 python tools/emu/setup.py
+python tools/emu/audit.py --inputs inputs/first.inp --moved build/default-rot --moved build/default-pad
 python tools/emu/compare.py --a baserom.sfc --b build/default-rot/mygame.sfc --inputs inputs/first.inp
 python tools/emu/diverge.py --a baserom.sfc --b build/default-rot/mygame.sfc --inputs inputs/first.inp --frame N
 ```
@@ -159,7 +160,10 @@ else and run them. There are two kinds, and you need both:
 
 Each build is checked first without running it: every byte is accounted for, and every address field must hold
 the new address of what it meant. `SHIFTED BUILD OK` means that every address *the database knows* is right.
-Then run it.
+Then ask the original. **`audit.py` plays it once and lists what it used and the database does not know**: code outside the
+map, words in data and constants that were used as addresses, addresses that were only compared, tables typed with the wrong bank. It gives the line for `seeds.txt` with
+each ([relocation.md](relocation.md#2-ask-the-running-game)). Write those lines, extend each to the whole table, trace, build, and repeat until nothing is marked `MOVED`. Then
+run the moved ROMs.
 
 Do this as soon as there is a trace, not at the end. **Game B, rotated on its first day, passed the static check and stopped dead on
 frame 6.** `diverge.py` names the first instruction at which the moved ROM leaves the original's path. One after
@@ -171,8 +175,11 @@ the other it led to these, each a kind of thing, not a single case:
 4. two jump tables with empty entries, which the tracer had cut short (`tablelen`);
 5. two unrolled loops entered by a computed `rts`.
 
-After these the game booted, ran its title and its name screen, and had the original's picture for 652 frames; then a field
-of an object record differed, and the search goes on the same way. The work also found code the trace
+After these the game booted, ran its title and its name screen, and had the original's picture for 652 frames; later scenes were black. That was where
+`audit.py` took over. In one minute it listed eleven missing facts, all of them words the static check had no way to see: palette addresses in records and in scripts,
+a table of 143 object kinds, four constants, a jump table cut short at its empty entries. Two more rounds gave a script address that the original only *compared* with a known one (so
+the moved ROM loaded the same palette twice), and an automatic pointer table that ran on into records of another bank. Then the picture was
+the original's for all 4,000 frames. The work also found code the trace
 had missed: a moved ROM is a tool for reading the game, not only a test.
 
 **Finished when** both moved ROMs run your first input script like the original in `video`, `apu` and `spc`, or every
@@ -180,6 +187,10 @@ difference has its reason written down.
 
 **Traps**
 
+- *The audit speaks for one input.* It sees the code that input ran. Run it again with every new input script; it plays the original only, so it needs no moved ROM.
+  Give it the moved builds all the same (`--moved`): only then does it see a table that was cut. In this game 4,000 frames were clean and the same in both ROMs; at
+  frame 4,400 of a longer script the padded ROM read 16 zeros at the end of a table that the build had taken for free space.
+- *A padded build can move nothing.* That game's banks are full; without the false free space its padded build moved 0 bytes. Look at the number in the last line.
 - *"OK" with thousands of raw candidates is not OK.* The report counts plain numbers that look like
   addresses. While that number is large, the verdict only says that the fields it knows are right.
 - *One layout is not enough.* A fault shows only if the thing moved. `python tools/dis/shiftcheck.py coverage DIR...`
@@ -190,7 +201,8 @@ difference has its reason written down.
 - *Work RAM will differ*, rightly: it holds return addresses and pointers. Do not wave the whole
   channel away for it. List the cells that hold addresses (`[emulator] wram_exclude`), and at a milestone check with
   `tools/emu/wramptr.py` that each holds the *moved* address.
-- *Timing.* A branch that now crosses a page takes a cycle more. A frame in which only the snapshot of the sound CPU
+- *Timing.* A branch that now crosses a page takes a cycle more, and so does a 16-bit read of the last byte of a bank: its other half comes from the next bank, which may be slower
+  (game B: a text moved to the end of its bank; two clock cycles, and 700 frames later a loading screen that took one turn of the game's loop more, with other random numbers from there on). A frame in which only the snapshot of the sound CPU
   differs is that, if the sequence of values it read from its ports (`spcio`) is identical. If that differs too, look.
 - *Input is recorded by video frame.* If moved code makes the game miss one frame (a lag frame), every later button lands in another frame of
   the *game*, and a fight goes another way: thousands of differing frames from one harmless cycle. In game A eight jobs did this

@@ -2,13 +2,14 @@
 
 A source is relocatable when code and data can move and every address follows. This page says how that is checked, and what a passed check is worth.
 
-## Three checks, each blind to something
+## Four checks, each blind to something
 
 | Check | Finds | Does not see |
 |---|---|---|
 | 1. `--shift` build (static) | a byte lost or changed outside an address; an address field with a wrong value | an address nobody told it about |
-| 2. comparison in the emulator | such an address, when the code that uses it runs | code that did not run; a wrong value that shows nowhere |
-| 3. work RAM explained (`wramptr.py`) | a wrong value that shows nowhere yet | RAM of runs not recorded |
+| 2. the original, watched (`audit.py`) | an address the running game uses and the database calls a number; code outside the map | code that did not run; pieces that must stay together, unless `--moved` names a build that parted them |
+| 3. comparison in the emulator | such an address, when the code that uses it runs | code that did not run; a wrong value that shows nowhere |
+| 4. work RAM explained (`wramptr.py`) | a wrong value that shows nowhere yet | RAM of runs not recorded |
 
 ## 1. Build moved ROMs
 
@@ -23,9 +24,9 @@ python tools/dis/shiftcheck.py coverage build/rot build/pad             # addres
 `shift-report.txt` in the build directory has the areas, what moved, the fields by kind, and the plain numbers that look like addresses
 (`raw`): read it, not only the last line. `SHIFTED BUILD OK` says that every original byte is placed or is
 filler, every changed byte lies in an address field, and every address field, changed or not, holds the new place of what the original value
-meant. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
+meant. With `WARNING: nothing moved` it says nothing at all: a full ROM has no room for padding, and only `rotate` tests it. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
 
-**Room for padding** is the free end of a bank, then runs of 32 or more equal `$00`/`$FF` bytes. A run at the end of an object may be the tail of a
+**Room for padding** is the free end of a bank (16 or more equal `$00`/`$FF` bytes behind the last data; a table that ends in zeros looks the same: `unit` keeps it, and `audit.py --moved` finds it), then runs of 32 or more equal `$00`/`$FF` bytes. A run at the end of an object may be the tail of a
 table, so it is used only when the emulator never read it: `unreadfill.py --write --cdl FILE` records this in `db/unread_fill.txt`,
 from the code/data log of the original's runs. Without the file no such run is used. A game may fill its banks with a pattern instead: name it with a `filler` line.
 
@@ -38,7 +39,28 @@ A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM 
 
 `align` and `unit` lines ([database.md](database.md#addresses-in-code-and-data)) are kept by every moved and modified build.
 
-## 2. Compare
+## 2. Ask the running game
+
+```
+python tools/emu/audit.py --inputs inputs/first.inp --moved build/rot --moved build/pad
+```
+
+`MOVED` in front of a finding: its target has moved in one of these builds, so that build goes wrong there. Those come first.
+
+| Section | Means | Write |
+|---|---|---|
+| code that ran and is not in the code map | the trace stopped before it | `tablelen`, `hook`, `immslot`, `seed`: look at the instruction it came from |
+| words in data used as addresses | a table or record field nobody typed | the printed `ptrfield` lines, extended to the whole table by its shape |
+| the same, "equal to an address in a comparison" | the word was only compared with a known address, never followed | the same |
+| constants and operands used as addresses | | the printed `ptrimm` line |
+| addresses the database has in another bank | a pointer table that runs on into something else, or a wrong `bank=`, `DB=` | correct that line; a `ptrfield` line of your own wins |
+| addresses with no origin | computed: number * size in a block, usually | nothing, as long as the block is one piece (`unit`) |
+| reads that reach another byte in the moved build (with `--moved`) | the address is known, but the table was cut: something moved in between, or its end was taken for free space | `unit` from the base to the end of the table |
+| numbers compared with an address | often the end of a table | `ptrimm` |
+
+Repeat until it is clean: an address that is typed can bring out others that are compared with it. A finding that needs nothing goes in `db/audit_ok.txt` with its reason.
+
+## 3. Compare
 
 ```
 python tools/emu/compare.py --a baserom.sfc --b build/rot/NAME.sfc --inputs inputs/first.inp
@@ -64,24 +86,35 @@ Then look for the same kind of thing everywhere else. After each fix: trace, rel
 **Differences that are not faults**
 
 - *Work RAM* holds return addresses and pointers. `compare.py` leaves out what `[emulator] wram_exclude` lists (channel `wram_safe`); `wram` compares all.
-- *Timing.* Moved code takes some cycles more or less (page crossings). Single frames of `spc` differ while `spcio`, the sequence of values the sound CPU read, is equal;
+- *Timing.* Moved code takes some cycles more or less (page crossings; reads that run over the end of a bank). Single frames of `spc` differ while `spcio`, the sequence of values the sound CPU read, is equal;
   or `video` differs in a frame and `ppu` does not.
 - *Stray reads of the original.* Code that reads past its table gets other bytes when the neighbour moved. Show it by the read
   address; the code stays as it is.
 
 Write each one down with its evidence. "Probably timing" is not evidence.
 
-## 3. Explain the work RAM
+**Fault or timing?** A moved ROM can take another number of clocks for the same work, and a game that counts what it does while it waits then plays differently. Two
+causes that are no fault of the build: a 16-bit read at the last byte of a bank takes its second byte from the next bank, at another memory speed; and code that
+steps a pointer with `inc lo / bne / inc hi` runs the last instruction where the low byte wraps, which depends on the address. To tell, do not argue, measure:
+
+1. `--shift rotate,areas=BANK_8D` moves one bank only. Play one build for each bank; the banks that differ are the ones to look at.
+2. Switch fast ROM off in both ROMs (the value written to `$420D`; patch copies, not the build). A difference that is gone came from memory speed.
+3. Split the file in `db/modules.txt` (in a copy of the game) where the cut moves everything by a multiple of 256. Low bytes stay, so the second cause is gone too.
+
+What is left after these is a fault until something else explains it.
+
+## 4. Explain the work RAM
 
 ```
-python tools/emu/wramptr.py decl --out build/x/ptrs.tsv
+python tools/emu/wramptr.py decl --seen build/emu/audit/ramptr.tsv --out build/x/ptrs.tsv
 python tools/emu/wramptr.py record --rom baserom.sfc --inputs S.inp --out build/x/a.wd
 python tools/emu/wramptr.py record --rom build/rot/NAME.sfc --inputs S.inp --out build/x/b.wd
 python tools/emu/wramptr.py classify --a build/x/a.wd --b build/x/b.wd --map build/rot/shift-map.tsv --decl build/x/ptrs.tsv
 ```
 
 Every differing byte of every frame must be a declared pointer that holds the moved address, a return address, or a copy of moved ROM. The rest is listed, and the exit
-status is 0 only when there is none. `decl` finds most pointer cells from the code; the others are `wramptr` lines.
+status is 0 only when there is none. `decl` finds most pointer cells from the code; `--seen` adds those that held an address while `audit.py` ran; the others are `wramptr` lines. The stack
+needs a `wramstack` line. Bytes below the stack pointer are left over from returned calls, often half of an address: they are listed, and mean nothing.
 
 ## What may be claimed
 

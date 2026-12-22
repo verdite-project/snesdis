@@ -934,6 +934,13 @@ def derive(args):
             decls.setdefault(key, {}).setdefault(bk, "copy store at %s of the low word of long pointer %02X, whose"
                                                      " bank byte gets #$%02X at %s in the same routine" % (
                                                          here, sc, bk, site))
+    # what a run of the original was seen to hold (emu audit)
+    if args.seen:
+        with open(args.seen, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("#"):
+                    cell, bank = (int(x, 16) for x in line.split())
+                    decls.setdefault((cell, 2, 0, 1), {}).setdefault(bank, "held an address of this bank in a run (%s)" % os.path.basename(args.seen))
     # seeds
     for (a, size, bank, stride, count, file, line) in database.wramptr_seeds:
         decls.setdefault((analysis.Program.ram_key(a) - 0x7E0000, size, stride or 0, count or 1), {})[bank] = \
@@ -991,6 +998,7 @@ def main(argv=None):
     p.add_argument("--used", action="store_true", help="list the declarations that explained a difference")
     p = sub.add_parser("decl")
     p.add_argument("--out", required=True)
+    p.add_argument("--seen", help="ramptr.tsv of tools/emu/audit.py: work RAM that held an address of a bank in a run of the original")
     p.add_argument("--romread", default=os.path.join(ROOT, "build", "emu", "coverage", "merged.romread.tsv"),
                    help="ROM reads of the original ROM (tools/emu/coverage.py merge); '' = static rules only")
     args = ap.parse_args(argv)

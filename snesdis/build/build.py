@@ -817,12 +817,21 @@ def shift_report(prog, g, built, build_dir, quiet):
         print("not shifted for want of room: %s (a `filler <range>` line in db/seeds.txt names unused space)" % " ".join(tight))
     if idle:
         print("NOTHING MOVED: this ROM has the layout of the original, so it proves nothing about relocation")
+        print(NOTHING_MOVED)
         return 1
+    if ok and not res.count["moved"]:
+        print(NOTHING_MOVED)
+    elif ok and not quiet:
+        print("note: this checks the addresses the database knows. What the running game uses beside them: tools/emu/audit.py")
     if g.moves:
         print(MOVE_NOTE)
     if raw:
         print("NOT PROVED: %d number(s) above may still name the old bank of a moved file" % len(raw))
     return 0 if ok else 1
+
+
+NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding needs free space in the bank (--shift rotate needs none), "
+                 "and a `unit` or `fixed` line keeps its bytes together")
 
 
 def main(argv=None):

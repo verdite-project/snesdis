@@ -164,11 +164,19 @@ def codec_pointer_fields(prog):
     return runs
 
 
-def trim_tables(tables):
+def trim_tables(tables, first_target={}):
     """Tables found from the code are read as far as their entries are plausible, which can run into the
     next table. A table ends where another one begins, unless both read the same entries (same bank,
-    in step). {offset: (entries, bank, why)}"""
+    in step). Code that reads the middle of a table makes a second one there; it ends where the whole one ends, at
+    the first thing the whole one points at. {offset: (entries, bank, why)}; first_target: {offset: offset}"""
     starts = sorted(tables)
+    for i, a in enumerate(starts):
+        n, bank, why = tables[a]
+        for b in starts[:i]:
+            stop = first_target.get(b)
+            if stop is not None and a < min(stop, b + 2 * tables[b][0]) and tables[b][1] == bank and (a - b) % 2 == 0:
+                n = min(n, (stop - a) // 2)
+        tables = {**tables, a: (n, bank, why)}
     out = {}
     for i, a in enumerate(starts):
         n, bank, why = tables[a]
@@ -258,7 +266,7 @@ def main(argv=None):
                 found[site] = (expr, why)
                 fnd.why[why.split()[0]] += 1
     opers = render_operands(database, prog, found)
-    tabs = render_tables(database, prog, trim_tables(fnd.tables), fnd.tables24, codec_pointer_fields(prog))
+    tabs = render_tables(database, prog, trim_tables(fnd.tables, fnd.first_target), fnd.tables24, codec_pointer_fields(prog))
     changed = []
     todo = [(mod, AUTO_CTX, text) for mod, text in per.items()] + [(mod, AUTO_OPS, text) for mod, text in opers.items()] + \
         [(mod, AUTO_DATA, text) for mod, text in tabs.items()]
