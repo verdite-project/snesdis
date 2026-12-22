@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Fetch and build the assembler toolchain (ca65 / ld65) into tools/ext/cc65.
+
+    python tools/setup.py            build if missing
+    python tools/setup.py --force    rebuild from scratch
+    python tools/setup.py --check    print the installed version, exit 1 if missing
+
+The toolchain is the cc65 project's official source, pinned to a release tag and to the
+SHA-256 of the source archive. Only ca65 and ld65 are built (plain `gcc`, no make), so
+the result does not depend on a snapshot that changes from day to day.
+"""
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+CC65_TAG = "V2.19"
+CC65_URL = "https://github.com/cc65/cc65/archive/refs/tags/%s.tar.gz" % CC65_TAG
+CC65_SHA256 = "157b8051aed7f534e5093471e734e7a95e509c577324099c3c81324ed9d0de77"
+CC65_ROOT = "cc65-2.19"                       # top directory inside the archive
+PROGRAMS = ("ca65", "ld65")
+
+# where the assembler and the emulator are put: ext/ beside the package (tools/ext in a game), or $SNESDIS_EXT
+EXT_ROOT = os.path.abspath(os.environ.get("SNESDIS_EXT") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ext"))
+EXT = os.path.join(EXT_ROOT, "cc65")
+EXE = ".exe" if os.name == "nt" else ""
+
+
+def tool(name):
+    """Absolute path of a built tool (ca65, ld65)."""
+    return os.path.join(EXT, "bin", name + EXE)
+
+
+def installed_version():
+    try:
+        with open(os.path.join(EXT, "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def is_ready():
+    return installed_version() is not None and all(os.path.exists(tool(p)) for p in PROGRAMS)
+
+
+def _download(dst):
+    print("downloading", CC65_URL)
+    req = urllib.request.Request(CC65_URL, headers={"User-Agent": "python-urllib"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = r.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != CC65_SHA256:
+        raise SystemExit("cc65 archive SHA-256 mismatch: got %s, want %s" % (digest, CC65_SHA256))
+    with open(dst, "wb") as f:
+        f.write(data)
+
+
+def _extract(archive, dst):
+    """Extract only the source directories that are needed, refusing odd paths."""
+    want = tuple("%s/src/%s/" % (CC65_ROOT, d) for d in ("common",) + PROGRAMS)
+    with tarfile.open(archive, "r:gz") as tf:
+        for m in tf.getmembers():
+            name = m.name.replace("\\", "/")
+            keep = name.startswith(want) or name == CC65_ROOT + "/LICENSE"
+            if not keep or not m.isfile() or ".." in name.split("/"):
+                continue
+            out = os.path.join(dst, *name.split("/")[1:])
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with tf.extractfile(m) as src, open(out, "wb") as f:
+                shutil.copyfileobj(src, f)
+
+
+def _compile(cc, src, obj, inc):
+    r = subprocess.run([cc, "-O2", "-w", "-I", inc, "-c", src, "-o", obj], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("compile failed: %s\n%s" % (src, r.stderr))
+
+
+def build(force=False):
+    if is_ready() and not force:
+        print("cc65 %s already built in %s" % (installed_version(), EXT))
+        return
+    cc = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+    if not cc:
+        raise SystemExit("no C compiler (gcc / cc / clang) on PATH")
+    if os.path.isdir(EXT):
+        shutil.rmtree(EXT)
+    work = os.path.join(EXT, "build")
+    os.makedirs(work)
+    archive = os.path.join(work, "cc65-%s.tar.gz" % CC65_TAG)
+    _download(archive)
+    srcroot = os.path.join(work, "cc65")
+    _extract(archive, srcroot)
+    src = os.path.join(srcroot, "src")
+    inc = os.path.join(src, "common")
+    objdir = os.path.join(work, "obj")
+    jobs = []
+    objs = {}
+    for d in ("common",) + PROGRAMS:
+        os.makedirs(os.path.join(objdir, d))
+        objs[d] = []
+        for fn in sorted(os.listdir(os.path.join(src, d))):
+            if fn.endswith(".c"):
+                o = os.path.join(objdir, d, fn[:-2] + ".o")
+                objs[d].append(o)
+                jobs.append((cc, os.path.join(src, d, fn), o, inc))
+    print("compiling %d files with %s" % (len(jobs), cc))
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        list(ex.map(lambda j: _compile(*j), jobs))
+    os.makedirs(os.path.join(EXT, "bin"))
+    for p in PROGRAMS:
+        r = subprocess.run([cc, "-O2", "-o", tool(p)] + objs[p] + objs["common"], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit("link failed: %s\n%s" % (p, r.stderr))
+    shutil.copyfile(os.path.join(srcroot, "LICENSE"), os.path.join(EXT, "LICENSE"))
+    ver = subprocess.run([tool("ca65"), "--version"], capture_output=True, text=True)
+    banner = (ver.stdout + ver.stderr).strip()
+    with open(os.path.join(EXT, "VERSION"), "w") as f:
+        f.write("cc65 %s\nsource %s\nsha256 %s\nbuilt-with %s\n%s\n" % (CC65_TAG, CC65_URL, CC65_SHA256,
+                                                                    os.path.basename(cc), banner))
+    shutil.rmtree(work)
+    print("built:", banner)
+    print("installed in", EXT)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if "--check" in argv:
+        v = installed_version()
+        if not is_ready():
+            print("cc65 not installed; run: python tools/setup.py")
+            return 1
+        print(v)
+        return 0
+    build(force="--force" in argv)
+    return 0

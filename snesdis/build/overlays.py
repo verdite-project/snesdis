@@ -1,0 +1,70 @@
+"""Programs that are stored packed in the ROM and run from RAM (`overlay` lines of db/seeds.txt).
+
+    overlay <RAM address> <packing> <ROM address of the packed bytes>
+
+The tracer reads such a program unpacked, the generator writes it as source for its RAM address, the
+linker gives it an image of its own (`image=NAME` in db/modules.txt -> <build>/NAME.bin), and the
+build packs that image again and puts it where the ROM has it, when a codec manifest gives that place
+a file (the slot).
+
+The packings are the game's: the profile names a module ([plugins] overlays) with
+
+    PACKINGS = {"lz": packing}
+
+    packing.unpack(data, offset) -> (bytes, length of the packed bytes)
+    packing.pack(bytes) -> packed bytes
+    packing.fill          the byte after a packed program that is shorter than its slot
+"""
+from snesdis import profile as gameprofile
+from snesdis import c816
+from snesdis.c816 import canon, fa, to_off
+from snesdis.mapping import M
+
+
+class Overlay:
+    __slots__ = ("ram", "end", "vo", "src", "packing", "image")
+    # RAM start, RAM end, offset in the analysis image, file offset of the packed bytes, packing, image name
+
+    @property
+    def off_end(self):
+        return self.vo + self.end - self.ram
+
+    @property
+    def what(self):
+        return "packed program %s (%s)" % (self.image or "at " + fa(self.ram), fa(canon(self.src)))
+
+
+def packing(name):
+    mod = gameprofile.current().plugin("overlays")
+    table = getattr(mod, "PACKINGS", {})
+    if name not in table:
+        raise SystemExit("db/seeds.txt: overlay packing %r is not known (game.toml, [plugins] overlays: %s)" % (
+            name, ", ".join(sorted(table)) or "none"))
+    return table[name]
+
+
+def load(rom, database):
+    """The unpacked programs one after the other; registers their places in c816.OVERLAYS."""
+    c816.OVERLAYS.clear()
+    out = bytearray()
+    for (ram, name, src) in database.overlays:
+        blob, _used = packing(name).unpack(rom, to_off(src))
+        c816.OVERLAYS.append((ram, ram + len(blob), M.size + len(out)))
+        out += blob
+    return bytes(out)
+
+
+def of(prog):
+    """[Overlay] of a loaded program, in the order of the database."""
+    out = []
+    for (ram, end, vo), (_ram, name, src) in zip(c816.OVERLAYS, prog.db.overlays):
+        v = Overlay()
+        v.ram, v.end, v.vo, v.src, v.packing = ram, end, vo, to_off(src), packing(name)
+        v.image = next((r.image for r in prog.regions if r.off == vo), None)
+        out.append(v)
+    return out
+
+
+def at_slot(prog, off):
+    """The overlay whose packed bytes start at file offset `off`, or None."""
+    return next((v for v in of(prog) if v.src == off), None) if prog.db.overlays else None

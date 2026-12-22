@@ -1,0 +1,259 @@
+# The database (`db/`)
+
+Everything known about the game is text in `db/`; the source is generated from it and the ROM. Edit `db/`,
+never the generated source. All files are lines of `<address> ...`; `#` starts a comment.
+
+- [Files](#files)
+- [Addresses](#addresses)
+- [Module map](#module-map)
+- [Tracing](#tracing)
+- [Labels and comments](#labels-and-comments)
+- [RAM, records, constants](#ram-records-constants)
+- [Register context](#register-context)
+- [Operands and stack frames](#operands-and-stack-frames)
+- [Data](#data)
+- [Addresses in code and data](#addresses-in-code-and-data)
+- [Asset manifests](#asset-manifests)
+- [Build](#build)
+- [Generated source](#generated-source)
+
+## Files
+
+```
+db/
+  modules.txt                 which source file and module every byte of the ROM belongs to
+  layout.txt                  the cut into files, when relayout.py makes modules.txt (optional)
+  seeds.txt                   where the trace starts; hooks, table lengths, pointer rules
+  global/ram.txt, structs.txt, consts.txt     what several modules share
+  modules/<module>/
+    labels.txt comments.txt ram.txt structs.txt consts.txt
+    context.txt operands.txt frames.txt data.txt trace.txt        written by hand
+    code.txt seeds.auto.txt                                       written by trace.py, discover.py
+    context.auto.txt operands.auto.txt data.auto.txt              written by reloc.py
+  assets/<codec>.txt          ranges a codec rebuilds
+  unread_fill.txt             fill runs a padded ROM may use (unreadfill.py)
+  unreferenced.txt            labels known to be unreferenced (unrefcheck.py)
+```
+
+Never edit a generated file; a line written by hand wins over a generated one. Any file may be missing.
+
+## Addresses
+
+- ROM addresses are canonical ([profile.md](profile.md#addresses)): `C0:1234`, `C01234` or `$C01234`, even when the code runs in a
+  mirror bank. Exception: seed files use the address at which the code **runs** (`00:8004`).
+- RAM is `7E:xxxx`, `7F:xxxx`; `00:1D01` is the same byte as `7E:1D01`.
+- Ranges are `start-end`, end **exclusive**, or `start +length`. With 32 KB banks the end of a bank is the start of the next.
+- Numbers: `$1F`, `0x1F`, `%00011111`, decimal.
+
+## Module map
+
+`db/modules.txt`:
+
+```
+# <range>          <module>  <source file>       [run=BB] [image=NAME] [fixed]
+C0:8000-C1:0000    system    system/bank_C0.s    run=00
+C1:0000-C2:0000    unsorted  unsorted/bank_C1.s
+```
+
+- Every ROM byte belongs to one line; a line is one source file and may not cross a bank.
+- `run=BB`: the code runs in this other bank (a mirror). `trace.py --set-run` writes it for a new game.
+- `fixed`: the file keeps its address (header and vectors; data addressed by bank and computed offset).
+- `image=NAME`: not ROM, but a program that runs from RAM; needs an `overlay` seed and a packing plug-in.
+- `extra <module> <file under db/>`: further database files of a module.
+
+`python tools/dis/relayout.py` cuts the source anew from `db/layout.txt` (`<start> <module> <file> [options]`): it moves every line of
+the database to its new module, and refuses a cut through a routine.
+
+## Tracing
+
+`trace.py` is a pure function of the ROM and the seeds. It follows the control flow, keeps the M and X flags through `REP`, `SEP`,
+`PHP`, `PLP` and calls, reads jump tables, and writes `code.txt`: ranges with widths and a tier.
+
+| Tier | Meaning |
+|---|---|
+| `t1` | reached from a vector or from a seed with a proof |
+| `t2` | probably code: follows code and decodes cleanly, or a seed without a proof |
+| `t3` | probably code: found in a gap by its statistics (`discover.py`) |
+
+### Seeds
+
+In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on the line.
+
+| Line | Use |
+|---|---|
+| `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
+| `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
+| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` inside is an empty entry |
+| `hook $0125 m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores |
+| `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
+| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`) are code addresses |
+| `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM |
+| `preserve <routine>` | returns with the caller's widths |
+| `skipcall <address>` | do not follow this call target |
+| `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it |
+| `nobranch <address>` | do not follow the taken side |
+| `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
+| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM |
+
+```
+python tools/dis/trace.py --check      # would the map change? writes nothing
+python tools/dis/trace.py              # write it; stops at CODE LOST (more than [trace] max_drop percent)
+python tools/dis/discover.py           # propose code in the gaps
+```
+
+Exit status 1 on damage: a bad opcode, overlapping instructions, an operand-width conflict, a call into the I/O area, code that runs
+into `notcode`.
+
+## Labels and comments
+
+`labels.txt`: `<address> <kind> [name]`
+
+| Kind | Is | Automatic name | Style |
+|---|---|---|---|
+| `routine` | start of a routine | `sub_C0012C` | `Subsystem_VerbNoun` |
+| `entry` | second entry point, target from another routine | `loc_C00165` | the same |
+| `local` | target inside one routine, `@name` | `@loc_C0015F` | lower case, written without `@` |
+| `data`, `table` | start of data, of a pointer table | `data_C30748` | `PascalCase` |
+
+Labels are made for every target without a line; a line gives a name, another kind, or a label that nothing refers to.
+Global names are unique in the whole database. Do not write automatic names into the file.
+
+`comments.txt`: `<address> head|pre|eol <text>`. `head`: the block above the label; `pre`: a line above the
+instruction; `eol`: at its end. The address must be the start of an instruction or of a data line.
+
+## RAM, records, constants
+
+`ram.txt`: `<address> <size> <name> [scope=A,B | in=WHERE,...] [of=Struct] [note=text]`
+
+- `scope=NAME`: visible only in code whose context has that scope. `in=ROUTINE` or `in=<range>`: only there; for scratch cells.
+- `of=Struct`: an array of records; operands inside become `actors+$200+Actor::hp`.
+- Save RAM is named the same way at its first bank.
+- An operand gets the name when its address is known: a long one always; an absolute one with `DB=`
+  (low RAM and hardware registers also without); a direct-page one with `D=`. RAM without a line gets `ram_7E1234`.
+
+`structs.txt`:
+
+```
+struct Actor size=$200
+  $00 2 xPos
+  $110 2 targetX
+  $114 2 arcState      view=swingArc
+  $114 1 missileState  view=missile
+end
+```
+
+`view=` names bytes with another meaning in other code; `of=Struct` on a field: records inside; `include=Struct` on the first line: the
+other record's fields where this one has none. Names `a`, `x`, `y`, `s` are reserved by the assembler.
+
+`consts.txt`: `<NAME> <value> [group]`. Used only where an operand line names it.
+
+## Register context
+
+`context.txt`: `<range> [D=..] [DB=..] [X=..] [Y=..] [scope=..]`; the narrowest range wins.
+
+| Field | Value | Effect |
+|---|---|---|
+| `DB=` | `$7E` | absolute operands are in this bank |
+| `D=` | `$0200`, or a struct | direct-page operand is RAM at `D+n`, or a field |
+| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record |
+| | `ptr` | the register is an address: the operand stays a number |
+| | `offset` | the register is an offset: the operand names the table |
+| `scope=` | `a,b` or `+a` | which scoped RAM names are visible; `+` in front of the outer ones |
+| any | `?` | unknown again |
+
+`reloc.py` finds most of `D` and `DB` itself (`context.auto.txt`), and `D=frame-$0D` for code on a stack frame. Write only what the code
+or a trace proves.
+
+## Operands and stack frames
+
+`operands.txt`: `<address of the instruction> <expression>` gives the operand's value a meaning: `STATE_ACTIVE`, `.loword(Table)`, `^Table`,
+`Actor::hp`, `sub_C25775-1`, `JOY_START | JOY_SELECT`. No `#`, `a:` or `,x`. It is used only if it gives exactly the bytes in the ROM;
+otherwise lint reports it.
+
+`frames.txt`: `<routine or range>[,...] <offset> <size> <name>` names locals of code with `D=frame`. `show.py --frame <routine>` prints the frame.
+
+## Data
+
+`data.txt`: `<range> <type> [key=value]`
+
+| Type | Generated as | Options |
+|---|---|---|
+| `ptr16` | `.addr .loword(Label)` | `bank=BB`, `to=code` |
+| `ptr24` | `.faraddr Label` | `to=code` |
+| `bytes`, `words`, `longs` | rows | `cols=N` |
+| `struct` | a row per record | `of=Struct` |
+| `fill` | `.res` | |
+| `text`, `asset` | `.incbin` | `path=` |
+
+Untyped data is an `.incbin` of a slice cut from the ROM at build time. Values are written out only for small tables next to code (at most 256
+bytes per line of `data.txt`); larger ones stay `.incbin`, so that no content gets into the repository. Pointer tables are always
+written out.
+
+## Addresses in code and data
+
+For a source that can move, each address must be a label. `python tools/dis/reloc.py` derives what the data flow proves, with the rule after `#`:
+
+- pointer constants (`operands.auto.txt`): pushed return addresses, the halves of a handler address stored in a hook, low word and bank stored in a cell used as `[cell]`,
+  `MVN` sources, an index into a table at the start of a bank, `JML` built in RAM;
+- pointer tables inside data (`data.auto.txt`): words the code loads and uses as addresses;
+- pointers the codecs report.
+
+With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator saw being read. For the rest, in `db/seeds.txt`:
+
+| Line | Use |
+|---|---|
+| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|$addr` | the routine takes a ROM address there |
+| `ptrimm <address> bank=BB` | this 16-bit constant or operand is an address in that bank |
+| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data |
+| `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
+| `unit <range>` | reached by computed offsets: moves only as one piece |
+| `align <range> <n>` | keeps its address modulo n: something reads the low bits |
+| `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py` |
+
+## Asset manifests
+
+`db/assets/<codec>.txt`: ranges that a codec of the game rebuilds.
+
+```
+!build {python} tools/formats/gfx/cli.py build --build-dir {build}
+D0:8000-D0:C000  {build}/assets/gfx/font.bin   label=Gfx_Font
+```
+
+The build takes the file only when it equals the ROM. If the asset tree holds an edit of that codec, it takes the ROM's bytes and says
+so; if not, a difference is an error. `--strict-assets`: every range must come from its file.
+
+`--mod` is the opposite: the tree is used as it is, sizes may change, what follows moves, the checksum is set anew, and the report lists the
+changes. A size change in a `fixed` file or inside a `unit`, or without room in the bank, stops the build.
+
+`<tree>/.extracted/` records what was extracted, with a hash of the codecs. After a change of a codec, unedited files are extracted again and an edited one is a
+conflict: `python tools/assettree.py status | migrate | reextract | adopt`.
+
+## Build
+
+```
+python tools/build.py --build-dir build/x
+```
+
+| Option | |
+|---|---|
+| `--clean`, `-q`, `--jobs N` | |
+| `--map` | also the linker map and a label file |
+| `--write-src` | also write `src/`, if you keep the generated source in the repository |
+| `--strict-assets`, `--no-assets` | all codec ranges from their files; none |
+| `--mod [--assets DIR]` | a changed game |
+| `--shift SPEC` | moved code and data ([relocation.md](relocation.md)) |
+| `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. **Not a proof:** bank numbers that are computed or stand in data are not found |
+
+Exit status 0 only on `MATCH` (or `MOD BUILD OK`, `SHIFTED BUILD OK`). Files whose source did not change are not assembled again. Give each task its own build directory.
+
+`python tools/show.py` prints a routine with callers, callees, addresses, widths and tier (`?`, `??`), `--refs`, all uses of a RAM address, `--list`,
+`--unnamed <module>`, `--modules`. `python tools/lint.py` lists every problem in the database; an entry with an error is skipped by the build, so run it
+always.
+
+## Generated source
+
+- Widths are stated: `.a8`, `.i16` after each `REP`/`SEP` and after a global label.
+- Every memory operand carries its size: `z:` direct page, `a:` absolute, `f:` long.
+- Labels are 24-bit; a reference through a mirror is `Label & $3FFFFF`.
+- `BRK`, `COP`, `WDM` are `.byte` with the mnemonic in a comment.
+- The linker takes 255 input files at most; with more than 240 source files the build assembles several as one object.

@@ -1,0 +1,12 @@
+# The game and everything derived from it stays out of the repository.
+*.sfc
+*.smc
+*.spc
+*.srm
+*.mss
+*.bin
+/build/
+/assets/
+tools/ext/
+__pycache__/
+*.pyc

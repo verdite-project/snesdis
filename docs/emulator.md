@@ -1,0 +1,128 @@
+# The emulator harness
+
+Runs ROMs without window or sound, with scripted input, and says what they did. It loads the core of a pinned Mesen version into Python; one emulator per
+process. Windows and the .NET 8 desktop runtime are needed.
+
+```
+python tools/emu/setup.py          # once: fetch the pinned emulator, checked against a hash
+python tools/emu/selftest.py       # is the harness telling the truth here? (--quick: a part)
+```
+
+- [Runs](#runs)
+- [Input scripts](#input-scripts)
+- [Comparing two ROMs](#comparing-two-roms)
+- [Coverage](#coverage)
+- [Jobs](#jobs)
+- [Start states](#start-states)
+- [The sample](#the-sample)
+- [What belongs to the game](#what-belongs-to-the-game)
+
+## Runs
+
+```
+python tools/emu/run.py --rom ROM [--inputs S.inp] [--frames N] [--name NAME] [--trace] [--shot-every N] [--load-state F.mss] [--sram F.srm]
+```
+
+Output in `build/emu/runs/NAME/`: `frames.tsv` (one line per frame: pad, hashes of picture, sound commands, sound memory, work RAM), `inputs.inlog`
+(the pad of each frame; `--inputs` takes it to repeat the run), `shots/`, `states/`, `summary.json` (with `cpu_stopped` when the processor ended in `STP`). The same
+ROM and input give the same hashes on every run: RAM is zero at power-on.
+
+## Input scripts
+
+```
+wait 300                 hold Right+B 40         press Start 3 9
+mash A 200 10            repeat 5 ... end        include other.inp
+shot title               save control            mark in_shop
+random 6000 seed=1 profile=buttons
+```
+
+Buttons: `A B X Y L R Up Down Left Right Select Start`. `save NAME` writes a save state, `mark` a line in the summary.
+`inputs.py frames S.inp` prints the length; `inputs.py compact A.inlog -o S.inp` makes a script from a recording. Keep scripts in the repository: they are part of
+the proof.
+
+## Comparing two ROMs
+
+```
+python tools/emu/compare.py --a A.sfc --b B.sfc --inputs S.inp [--frames N] [--channels ...] [--list]
+```
+
+Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc,wram_safe`.
+
+| Channel | Compared |
+|---|---|
+| `video` | every pixel of every frame |
+| `apu` | every write to the sound ports, value and order |
+| `spc` | sound memory and DSP registers at each frame end |
+| `wram`, `wram_safe` | work RAM; without the ranges of `[emulator] wram_exclude` |
+| `ppu` | video memory, palette, sprites at each frame end |
+| `spcio` | every value the sound CPU read from its ports, in order, whatever the frame |
+
+`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both ([relocation.md](relocation.md#2-compare)).
+
+## Coverage
+
+`--trace` records for each executed instruction its widths, D, DB, the addresses it used and its jump targets.
+
+```
+python tools/emu/coverage.py merge              # all traced runs into one file
+python tools/emu/coverage.py show C01234        # what happened there
+python tools/emu/coverage.py report             # against the code map: every disagreement
+python tools/emu/unexec.py --top 40             # routines with most code not run
+```
+
+Runs are kept in two sets: *legit*, from controller input and the game's own mechanisms, and *forced*, with RAM set to values from
+outside (`merged_forced.cov.tsv`).
+
+## Jobs
+
+One JSON object per line:
+
+```
+{"id": "shop_open", "state": "control.mss", "frames": 900, "set": "forced",
+ "inputs": "inputs/walk_in.inp", "pokes": [["7E0010", "05"]],
+ "action": {"write": [["7E0012", "01"]], "when": [["7E0011", "FF", "00"]]},
+ "require": [{"exec": "C1:2345", "why": "Shop_Open"}, {"ram": [["7E0010", "FF", "06"]]}]}
+```
+
+`python tools/emu/jobcmp.py lint LIST` checks a list without the emulator. Every field is described at the top of
+`snesdis/emu/jobs.py`; an action needs a requirement. Requirement kinds for any game: `exec`, `not_exec`, `ram`; a plug-in adds its own. Addresses are those of the
+original; on a moved ROM they go through its shift map.
+
+```
+python tools/emu/movedcheck.py build/x --list LIST            # everything: build, states, run, summary
+python tools/emu/jobcmp.py run LIST OUT --states DIR --b rot=ROM --b pad=ROM
+python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
+```
+
+- **Failed, missing, run twice, run from another definition: an error.** `summary` compares with the wanted jobs. A part is accepted only when asked for,
+  and the output says `PARTIAL`.
+- **The original is played once.** Its results are kept in `build/emu/base_store/` (`<NAME>_BASE_STORE` moves it) under a key of the ROM, the job, its state and input
+  files, the emulator core and the harness code that makes results. `--fresh-base` plays it again and fails when anything differs.
+- **`OUT/manifest.json`** holds the same facts; `run` goes on with a folder only when they are unchanged, and says what is not. Do not edit the
+  package while a run is on: the workers notice and stop.
+- **`--workers`** defaults to the number of processors less two. Each takes about 200 MB. Jobs are handed out one by one, the longest first.
+- **A worker that dies** (the emulator's core can crash) is started again, up to `--respawns` times, and its job goes back to the others. A job without a result makes
+  `run` and `summary` fail; the same command runs the rest.
+- `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
+
+## Start states
+
+A save state belongs to the ROM it was made on. `mkstate.py --rom ROM --states DIR` makes each ROM its own by the same steps:
+the input scripts named in the profile (`[emulator] boot`), whose `save NAME` lines are the states, and the recipes of the plug-in.
+
+## The sample
+
+```
+python tools/emu/jobcmp.py sample LIST... --states DIR --out SAMPLE --jobs 50
+python tools/emu/movedcheck.py build/x --sample
+```
+
+First the fewest frames in which every kind of action, requirement, start state, input profile, optional field, family of ids and
+recorded kind of difference occurs once; then the jobs that add most code per frame. It is for every day. It is not the proof.
+
+## What belongs to the game
+
+A plug-in, named in `game.toml` (`[plugins] emulator`), is an instance of a subclass of `EmuGame` (`snesdis/emu/game.py` describes each member; a new game has a
+skeleton in `tools/game/emu.py`). It can tell the harness how to reach a playable state, when the game is ready, how to start an action in
+it, what "reached" means, and which byte is the map number. Without one everything on this page works, except such actions; the generic one is
+RAM writes at the moment RAM holds given values.

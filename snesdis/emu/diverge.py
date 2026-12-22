@@ -1,0 +1,203 @@
+"""diverge.py -- the first instruction at which a moved ROM leaves the path of the original.
+
+    python tools/emu/diverge.py --a ORIGINAL --b MOVED --inputs SCRIPT --frame N [--frames K] [--context 12]
+
+compare.py names the frame in which two ROMs first differ. This plays both up to K frames before frame
+N (default 5), logs every instruction of those K frames, turns the addresses of B back into those of
+A with the shift map beside B (shift-map.tsv, written by tools/build.py --shift), and prints the
+instructions around the first one that is not the same place in both. When the two are apart already at
+the start of the log, or the processor of B has stopped, it looks for the place earlier. What to look for is a little
+before it: a value in A, X or Y that is an address of the original in both ROMs, a pointer read from
+a table nobody typed, a pushed return address.
+
+The two streams can also part for a harmless reason: an interrupt that comes one instruction earlier or later,
+because moved code takes another number of cycles.  When the difference is the start of an interrupt handler,
+the streams are lined up again behind the handler and the search goes on (the line "interrupt moved").
+"""
+import argparse
+import bisect
+import os
+import subprocess
+import sys
+
+from snesdis.cli import command
+from snesdis.emu.env import M, ROOT
+
+FORMAT = "[PC,6h] [ByteCode,11h] [Disassembly][Align,48] A:[A,4h] X:[X,4h] Y:[Y,4h] S:[SP,4h] D:[D,4h] DB:[DB,2h] P:[P,8]"
+
+
+def record(rom, inputs, start, frames, out):
+    from snesdis.emu import inputs as inp
+    from snesdis.emu import mesen
+    src = inp.InputSource.from_file(inputs)
+    ctx = type("Ctx", (), {})()
+    m = mesen.Mesen(out + ".home")
+    m.load(rom)
+    ctx.m, ctx.frame, ctx.rom = m, 0, rom
+    m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
+
+    def on_frame(m_, _f):
+        ctx.frame += 1
+        m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
+    if start:
+        m.run(on_frame, start)
+    m.trace_options(FORMAT)
+    m.trace_start(out)
+    m.run(on_frame, frames)
+    m.trace_stop()
+    m.close()
+
+
+class Back:
+    """Addresses of a moved ROM -> file offsets of the original."""
+
+    def __init__(self, rom):
+        from snesdis.emu.wramptr import ShiftMap
+        path = os.path.join(os.path.dirname(os.path.abspath(rom)), "shift-map.tsv")
+        if not os.path.isfile(path):
+            raise SystemExit("no shift-map.tsv beside %s: B has to be a build of tools/build.py --shift" % rom)
+        self.pieces = sorted((n, n + e - a, a) for a, e, n in ShiftMap(path).pieces)
+        self.starts = [p[0] for p in self.pieces]
+
+    def __call__(self, off):
+        i = bisect.bisect_right(self.starts, off) - 1
+        if i >= 0 and off < self.pieces[i][1]:
+            return self.pieces[i][2] + off - self.pieces[i][0]
+        return -1 - off
+
+
+def places(path, back=None):
+    """The program counter of every line: a file offset of the original, or the RAM address + 1<<24."""
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            a = int(line[:6], 16)
+            o = M.rom_off(a)
+            out.append(a | 1 << 24 if o is None else back(o) if back else o)
+    return out
+
+
+def handlers(rom):
+    """File offsets the interrupt vectors of the original point at, and RAM addresses."""
+    with open(rom, "rb") as f:
+        data = f.read()
+    out = set()
+    for a in (0xFFEA, 0xFFEE):
+        o = M.rom_off(a)
+        v = data[o] | data[o + 1] << 8
+        t = M.rom_off(v)
+        out.add(v | 1 << 24 if t is None else t)
+    return out
+
+
+def first(a, b, entries, lines_a, lines_b):
+    """-> (index in a, index in b, interrupts that were passed over), or None when one stream ends first."""
+    i = j = passed = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i, j = i + 1, j + 1
+            continue
+        if a[i] in entries:
+            n = behind(a, i, b[j], lines_a)
+            if n:
+                i, passed = n, passed + 1
+                continue
+        if b[j] in entries:
+            n = behind(b, j, a[i], lines_b)
+            if n:
+                j, passed = n, passed + 1
+                continue
+        return i, j, passed
+    return None
+
+
+def behind(s, i, back_at, lines):
+    """Index after the handler that starts at i: behind the RTI that leads back to `back_at`."""
+    for k in range(i, min(len(s) - 1, i + 60000)):
+        if s[k + 1] == back_at and lines(k)[7:9] and "RTI" in lines(k):
+            return k + 1
+    return None
+
+
+class Lines:
+    """Random access to the lines of a log."""
+
+    def __init__(self, path):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            self.t = f.read().split("\n")
+
+    def __call__(self, i):
+        return self.t[i]
+
+
+def window(a, start, frames, d, entries):
+    """Log `frames` frames after frame `start` on both ROMs -> (verdict, details). Verdicts: "same";
+    "out", the two are apart before the first instruction logged; "here", the difference is inside."""
+    logs = [os.path.join(d, n + ".txt") for n in "ab"]
+    ps = [subprocess.Popen(command("emu diverge", "record", os.path.abspath(rom), os.path.abspath(a.inputs), str(start), str(frames), log))
+          for rom, log in zip((a.a, a.b), logs)]
+    if any([p.wait() for p in ps]):
+        raise SystemExit(2)
+    la, lb = Lines(logs[0]), Lines(logs[1])
+    pa, pb = places(logs[0]), places(logs[1], Back(a.b))
+    print("frames %d-%d: %d instructions in A, %d in B" % (start + 1, start + frames, len(pa), len(pb)), flush=True)
+    if not pa:
+        raise SystemExit("A executes nothing in these frames")
+    if not pb:                                       # STP, before these frames
+        return "out", None
+    r = first(pa, pb, entries, la, lb)
+    if r is None:
+        stopped = [n for n, lines, p in (("A", la, pa), ("B", lb, pb)) if " STP" in lines(len(p) - 1)]
+        if stopped:
+            raise SystemExit("the processor of %s stopped (STP) with the same instructions behind it in both" % " and ".join(stopped))
+        return "same", None
+    return "out" if r[0] < 2 and r[1] < 2 and start else "here", (r, la, lb, len(pa), len(pb))
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["record"]:
+        record(argv[1], argv[2], int(argv[3]), int(argv[4]), argv[5])
+        return 0
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--a", required=True, help="the original")
+    ap.add_argument("--b", required=True, help="the moved ROM, its shift-map.tsv beside it")
+    ap.add_argument("--inputs", required=True)
+    ap.add_argument("--frame", type=int, required=True, help="a frame that differs (compare.py)")
+    ap.add_argument("--frames", type=int, default=5, help="frames to log at a time")
+    ap.add_argument("--context", type=int, default=12, help="instructions to print before and after")
+    a = ap.parse_args(argv)
+    d = os.path.join(ROOT, "build", "emu", "diverge")
+    os.makedirs(d, exist_ok=True)
+    entries = handlers(a.a)
+    good, bad = -1, None                                # last window start known to be the same / to be apart
+    start = max(0, a.frame - a.frames)
+    back = a.frames * 4
+    while True:
+        verdict, details = window(a, start, a.frames, d, entries)
+        if verdict == "here":
+            break
+        if verdict == "same":
+            good = start
+            if bad is None:
+                print("no difference up to frame %d: take a later frame" % (start + a.frames))
+                return 0
+        else:
+            bad = start
+        if good >= 0:
+            if bad - good <= 1:
+                raise SystemExit("the difference starts between frames %d and %d; give more --frames" % (good, bad + a.frames))
+            start = max(good + 1, min(bad - 1, (good + bad) // 2))
+        else:
+            start = max(0, bad - back)
+            back *= 4
+    (i, j, passed), la, lb, na, nb = details
+    if passed:
+        print("interrupt moved: %d time(s), passed over" % passed)
+    print("first difference: instruction %d of A, %d of B" % (i + 1, j + 1))
+    for name, lines, k, n in (("A", la, i, na), ("B", lb, j, nb)):
+        print("--- %s" % name)
+        for q in range(max(0, k - a.context), min(n, k + a.context // 2)):
+            print("%s %s" % (">" if q == k else " ", lines(q)))
+    print("whole logs: %s" % d)
+    return 1

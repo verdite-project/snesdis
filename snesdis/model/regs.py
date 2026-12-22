@@ -1,0 +1,737 @@
+"""Static propagation of the direct-page register D and the data bank register DB.
+
+    rc = RegContexts(prog, asserts)
+    rc.run()
+    rc.d[off], rc.db[off]      final value per instruction offset (see below)
+
+Values in the result:
+    ("const", v)        known value
+    ("frame", k)        D only: D = S at routine entry + k (a stack frame, locals are direct page)
+    ("conflict",)       different known values meet here
+    ("unknown",)        nothing known (entered through an unknown pointer, loaded from memory, ...)
+
+Method
+------
+Every call target (JSR/JSL, call tables) and every other entry the code map has (handler
+pointers, interrupt handlers, seeds) is a *function context*. Each context is analysed on its
+own with symbolic entry values D0 / B0: the analysis follows branches, jumps and jump tables
+but not calls; it models A, X, Y, the carry, S relative to the entry and the bytes pushed since
+the entry, so that the usual idioms are exact:
+
+    PHK / PLB                  LDA #$7E / PHA / PLB         PEA $7E7E / PLB / PLB
+    PHB ... PLB                PHD ... PLD                  LDA #$0200 / TCD     PEA $0200 / PLD
+    PHD / PHP / REP #$20 / TSC / SEC / SBC #n / TCD / TCS   (frame: D = S - n, locals on the stack)
+    MVN / MVP                  (DB = destination bank)
+
+D and DB are small sets of possible values ({D0, $0000} where paths differ). After a call the
+state is the callee's summary: the set of its D/DB at every return, with "P" for "the value it
+was called with". The entry value of a context is the join of the values at all its call
+sites; contexts with no static caller take theirs from an assertion (`entry` lines in
+db/seeds.txt, hand-written context.txt at the entry address), otherwise unknown. The value at
+an instruction is the join, over the contexts that reach it, of its symbolic value evaluated
+with that context's entry values.
+
+An RTS/RTL with S not back at its entry value jumps to a pushed address and is not a return.
+Paths after `TCS`/`TXS` from an unknown value (a long jump into another activation) are kept
+apart, and their returns do not count as returns of the routine.
+"""
+import collections
+
+from snesdis.c816 import OPS, to_off, canon
+
+U = None                      # unknown abstract value
+CONFLICT = "X"                # used only in joins of concrete values
+BOT = "B"                     # no information yet
+SETMAX = 4                    # a D/DB value set larger than this becomes unknown
+
+COND = frozenset((0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0))
+END_OPS = frozenset((0x40, 0x6C, 0xDC, 0x00, 0x02, 0xDB, 0x42))  # RTI, JMP (a), JML [a], BRK, COP, STP, WDM
+CARRY_OPS = frozenset(op for op in range(256) if OPS[op][0] in (
+    "ADC", "SBC", "CMP", "CPX", "CPY", "ASL", "LSR", "ROL", "ROR", "PLP", "XCE", "RTI"))
+A_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in (
+    "LDA", "ADC", "SBC", "AND", "ORA", "EOR", "PLA", "TXA", "TYA", "TDC", "TSC", "XBA") or
+    (OPS[op][0] in ("ASL", "LSR", "ROL", "ROR", "INC", "DEC") and OPS[op][1] == "acc"))
+X_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in ("LDX", "TAX", "TSX", "TYX", "PLX", "INX", "DEX"))
+Y_WRITERS = frozenset(op for op in range(256) if OPS[op][0] in ("LDY", "TAY", "TXY", "PLY", "INY", "DEY"))
+D0 = frozenset(("D0",))
+B0 = frozenset(("B0",))
+
+
+# ---------------------------------------------------------------- values
+def lowbyte(v):
+    if isinstance(v, int):
+        return v & 0xFF
+    if isinstance(v, tuple) and v[0] == "lo":
+        return v[1]
+    return U
+
+
+def set_low(old, b):
+    """Register after an 8-bit write of byte b."""
+    if not isinstance(b, int):
+        return U
+    if isinstance(old, int):
+        return (old & 0xFF00) | b
+    return ("lo", b)
+
+
+def add16(v, n):
+    if isinstance(v, int):
+        return (v + n) & 0xFFFF
+    if isinstance(v, tuple) and v[0] == "s":
+        return ("s", v[1] + n)
+    return U
+
+
+def as_set(v):
+    """A register value -> a D/DB value set (or U)."""
+    if isinstance(v, frozenset):
+        return v
+    if isinstance(v, int):
+        return frozenset((v,))
+    if isinstance(v, tuple) and v[0] == "s":
+        return frozenset((v,))
+    return U
+
+
+def uni(a, b):
+    if a is U or b is U:
+        return U
+    if a == b:
+        return a
+    s = a | b
+    return s if len(s) <= SETMAX else U
+
+
+class State:
+    __slots__ = ("d", "db", "s", "stk", "a", "x", "y", "c")
+
+    def __init__(self, d, db, s, stk, a, x, y, c):
+        self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c = d, db, s, stk, a, x, y, c
+
+    def key(self):
+        return (self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c)
+
+    def copy(self):
+        return State(self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c)
+
+
+def _j(a, b):
+    return a if a == b else U
+
+
+def _jv(a, b):
+    """Join of stack item / register values: sets unite, others must be equal."""
+    if a == b:
+        return a
+    if isinstance(a, frozenset) and isinstance(b, frozenset):
+        return uni(a, b)
+    return U
+
+
+def join_state(p, q):
+    stk = p.stk if p.stk == q.stk else None
+    if stk is None and p.stk is not None and q.stk is not None and len(p.stk) == len(q.stk):
+        lst = []
+        for i, j in zip(p.stk, q.stk):
+            if i[0] != j[0]:
+                lst = None
+                break
+            lst.append((i[0], _jv(i[1], j[1])))
+        stk = tuple(lst) if lst is not None else None
+    return State(uni(p.d, q.d), uni(p.db, q.db), _j(p.s, q.s), stk, _jv(p.a, q.a), _j(p.x, q.x), _j(p.y, q.y),
+                 _j(p.c, q.c))
+
+
+# ---------------------------------------------------------------- stack
+def push(st, size, v):
+    if st.s is not None:
+        st.s -= size
+    if st.stk is not None:
+        st.stk = st.stk + ((size, v),)
+
+
+def pop(st, size):
+    """Pop `size` bytes -> value (int / set / U)."""
+    if st.s is not None:
+        st.s += size
+    if st.stk is None:
+        return U
+    stk = list(st.stk)
+    got = []
+    need = size
+    while need:
+        if not stk:
+            st.stk = None if st.s is None else ()     # popped into the caller's part of the stack
+            return U
+        sz, v = stk.pop()
+        if sz <= need:
+            got.append((sz, v))
+            need -= sz
+        else:
+            if isinstance(v, int):
+                lo, hi = v & ((1 << (8 * need)) - 1), v >> (8 * need)
+            else:
+                lo = hi = U
+            got.append((need, lo))
+            stk.append((sz - need, hi))
+            need = 0
+    st.stk = tuple(stk)
+    if len(got) == 1:
+        return got[0][1]
+    val = 0
+    sh = 0
+    for (sz, v) in got:
+        if isinstance(v, frozenset) and len(v) == 1 and isinstance(next(iter(v)), int):
+            v = next(iter(v))
+        if not isinstance(v, int):
+            return U
+        val |= v << sh
+        sh += 8 * sz
+    return val
+
+
+def adjust_s(st, new_s):
+    """S set to a value relative to the entry (TCS/TXS of a frame address)."""
+    if st.s is None or new_s is None:
+        st.s = new_s
+        if new_s is None:
+            st.stk = None
+        return
+    delta = st.s - new_s
+    if delta > 0:
+        if st.stk is not None:
+            st.stk = st.stk + ((delta, U),)
+    elif delta < 0 and st.stk is not None:
+        n = -delta
+        stk = list(st.stk)
+        while n > 0 and stk:
+            sz, v = stk[-1]
+            if sz <= n:
+                stk.pop()
+                n -= sz
+            else:
+                stk[-1] = (sz - n, U)
+                n = 0
+        st.stk = tuple(stk)
+    st.s = new_s
+
+
+# ---------------------------------------------------------------- analysis
+class RegContexts:
+    def __init__(self, prog, asserts=None):
+        """asserts: {entry offset: {"D": int, "DB": int}} entry states taken as given."""
+        self.p = prog
+        self.asserts = asserts or {}
+        self.d = {}
+        self.db = {}
+
+    def _graph(self):
+        p = self.p
+        self.site_table = {}                       # dispatch site off -> ([target offs], is_call)
+        for o, tb in p.table_at.items():
+            if tb.site is None:
+                continue
+            s = to_off(tb.site)
+            if s is None:
+                continue
+            ents = [t for t in (tb.entries or ()) if t is not None and p.kind[t] == 1]
+            old = self.site_table.get(s)
+            if old:
+                ents = old[0] + [t for t in ents if t not in old[0]]
+            self.site_table[s] = (ents, tb.call)
+        # indirect jumps with declared targets (db/seeds.txt `ijump`): the targets are reached by
+        # flow from the jump, like jump-table entries
+        slot_targets = collections.defaultdict(set)
+        for site, tgt in p.immptr.items():
+            if site in getattr(p, "immptr_slot", {}):
+                slot_targets[p.immptr_slot[site]].add(tgt)
+            j = site + p.insn[site].ln
+            while j in p.insn and OPS[p.insn[j].op][0] in ("STA", "STX", "STY") and \
+                    OPS[p.insn[j].op][1] in ("a", "ax", "ay"):
+                slot_targets[p.insn[j].val].add(tgt)
+                j += p.insn[j].ln
+        self.ijump_sites = {}
+        for (a, slot, tg, _f, _l) in getattr(p.db, "ijumps", ()):
+            s = to_off(a)
+            if s is None or s not in p.insn or p.insn[s].op not in (0x6C, 0x7C, 0xDC, 0xFC, 0x60, 0x6B):
+                continue
+            ents = set(slot_targets.get(slot, ())) if slot is not None else set()
+            for t in tg:
+                o = to_off(t)
+                if o is not None and o in p.insn:
+                    ents.add(o)
+            old = self.site_table.get(s, ([], False))
+            self.site_table[s] = (old[0] + sorted(e for e in ents if e not in old[0]), old[1])
+            self.ijump_sites[s] = sorted(ents)
+        entries = set()
+        for off in p.insn_offs:
+            ins = p.insn[off]
+            if ins.op in (0x20, 0x22) and ins.tgt is not None and p.kind[ins.tgt] == 1:
+                entries.add(ins.tgt)
+        jt = set()
+        for s, (ents, call) in self.site_table.items():
+            (entries if call else jt).update(ents)
+        self.call_entries = set(entries)
+        roots = set()
+        self.heuristic = set()                     # roots known only from tier 2/3 seeds
+        strong = set()
+        for (a, m, x, tier, func, *_r) in p.db.seeds:
+            o = to_off(a)
+            if o is not None and o < p.n and p.kind[o] == 1:
+                roots.add(o)
+                (strong if tier <= 1 else self.heuristic).add(o)
+        for t in p.table_targets:                  # handler immediates, pointer tables typed to=code
+            if p.kind[t] == 1:
+                roots.add(t)
+        roots -= jt
+        roots |= set(o for o in self.asserts if p.kind[o] == 1)
+        self.roots = roots - entries
+        self.heuristic -= strong | set(p.table_targets) | set(self.asserts)
+
+    @staticmethod
+    def _apply(summ, cur):
+        """Value after a call: summ is the callee's set of exit values ("P" = as called)."""
+        if summ is U:
+            return U
+        out = frozenset()
+        for v in summ:
+            if v == "P":
+                if cur is U:
+                    return U
+                out = out | cur
+            else:
+                out = out | frozenset((v,))
+        return out if len(out) <= SETMAX else U
+
+    def _call_state(self, st, targets, off, calls):
+        st = st.copy()
+        dd = bb = BOT
+        for t in targets:
+            calls.append((off, t, st.d, st.db))
+            summ = self.summary.get(t)
+            rd = self._apply(summ[0], st.d) if summ else st.d
+            rb = self._apply(summ[1], st.db) if summ else st.db
+            dd = rd if dd == BOT else uni(dd, rd)
+            bb = rb if bb == BOT else uni(bb, rb)
+        if dd != BOT:
+            st.d, st.db = dd, bb
+        st.a = st.x = st.y = st.c = U
+        return st
+
+    def _step(self, off, ins, st, succ, calls, exits):
+        """Apply one instruction: appends (target, state) to succ; records calls and exits."""
+        p = self.p
+        op = ins.op
+        m, x = ins.m, ins.x
+        nxt = off + ins.ln
+        if op == 0x20 or op == 0x22:
+            tg = [ins.tgt] if ins.tgt is not None and p.kind[ins.tgt] == 1 else []
+            succ.append((nxt, self._call_state(st, tg, off, calls)))
+            return
+        if op == 0xFC:                              # JSR (a,x)
+            succ.append((nxt, self._call_state(st, self.site_table.get(off, ((), True))[0], off, calls)))
+            return
+        if op in (0x6C, 0xDC) and off in self.ijump_sites:
+            for t in self.ijump_sites[off]:
+                succ.append((t, st))
+            return
+        if op == 0x60 or op == 0x6B:
+            if st.s is None or st.s == 0:
+                exits.append((st.d, st.db))
+            return
+        if op in END_OPS:
+            return
+        if op == 0x7C:                              # JMP (a,x)
+            for t in self.site_table.get(off, ((), False))[0]:
+                succ.append((t, st))
+            return
+        if op in (0x4C, 0x5C, 0x80, 0x82):
+            if ins.tgt is not None and p.kind[ins.tgt] == 1:
+                succ.append((ins.tgt, st))
+            return
+        if op in COND:
+            if ins.tgt is not None and p.kind[ins.tgt] == 1:
+                succ.append((ins.tgt, st))
+            succ.append((nxt, st))
+            return
+        st = st.copy()
+        v = ins.val
+        if op == 0x0B:                              # PHD
+            push(st, 2, st.d)
+        elif op == 0x2B:                            # PLD
+            st.d = as_set(pop(st, 2))
+        elif op == 0x8B:                            # PHB
+            push(st, 1, st.db)
+        elif op == 0xAB:                            # PLB
+            st.db = as_set(pop(st, 1))
+        elif op == 0x4B:                            # PHK
+            push(st, 1, p.run_bank(off))
+        elif op == 0x08:                            # PHP
+            push(st, 1, U)
+        elif op == 0x28:                            # PLP
+            pop(st, 1)
+            st.c = U
+        elif op == 0x48:                            # PHA
+            if m:
+                push(st, 1, lowbyte(st.a))
+            else:
+                push(st, 2, U if (isinstance(st.a, tuple) and st.a[0] == "lo") else st.a)
+        elif op == 0x68:                            # PLA
+            st.a = set_low(st.a, pop(st, 1)) if m else pop(st, 2)
+        elif op in (0xDA, 0x5A):                    # PHX / PHY
+            r = st.x if op == 0xDA else st.y
+            if x:
+                push(st, 1, lowbyte(r))
+            else:
+                push(st, 2, U if (isinstance(r, tuple) and r[0] == "lo") else r)
+        elif op in (0xFA, 0x7A):                    # PLX / PLY
+            r = pop(st, 1) if x else pop(st, 2)
+            if x:
+                r = ("lo", r) if isinstance(r, int) else U
+            if op == 0xFA:
+                st.x = r
+            else:
+                st.y = r
+        elif op == 0xF4:                            # PEA
+            push(st, 2, v)
+        elif op == 0xD4:                            # PEI
+            push(st, 2, U)
+        elif op == 0x62:                            # PER
+            pc = p.value(off)
+            push(st, 2, (pc + 3 + (v - 0x10000 if v > 0x7FFF else v)) & 0xFFFF)
+        elif op == 0x5B:                            # TCD
+            st.d = as_set(st.a)
+        elif op == 0x7B:                            # TDC
+            st.a = st.d
+        elif op == 0x3B:                            # TSC
+            st.a = ("s", st.s) if st.s is not None else U
+        elif op == 0xBA:                            # TSX
+            st.x = ("s", st.s) if (st.s is not None and not x) else U
+        elif op == 0x1B or op == 0x9A:              # TCS / TXS
+            r = st.a if op == 0x1B else st.x
+            if isinstance(r, int):
+                st.s, st.stk = 0, ()                # stack set up afresh (LDX #$01FF / TXS)
+            else:
+                adjust_s(st, r[1] if isinstance(r, tuple) and r[0] == "s" else None)
+        elif op in (0x44, 0x54):                    # MVP / MVN: DB = destination bank
+            st.db = frozenset((v & 0xFF,))
+            st.a = st.x = st.y = U
+        elif op == 0x18:
+            st.c = 0
+        elif op == 0x38:
+            st.c = 1
+        elif op == 0xC2 or op == 0xE2:
+            if v & 1:
+                st.c = 0 if op == 0xC2 else 1
+        elif op == 0xA9:                            # LDA #
+            st.a = v if not m else set_low(st.a, v)
+        elif op == 0xA2:
+            st.x = v if not x else set_low(st.x, v)
+        elif op == 0xA0:
+            st.y = v if not x else set_low(st.y, v)
+        elif op in (0xAA, 0xA8):                    # TAX / TAY
+            a = st.a
+            r = (a if isinstance(a, (int, tuple)) else U) if not x else set_low(U, lowbyte(a))
+            if op == 0xAA:
+                st.x = r
+            else:
+                st.y = r
+        elif op in (0x8A, 0x98):                    # TXA / TYA
+            r = st.x if op == 0x8A else st.y
+            st.a = r if not m else set_low(st.a, lowbyte(r))
+        elif op == 0x9B:
+            st.y = st.x
+        elif op == 0xBB:
+            st.x = st.y
+        elif op == 0xEB:                            # XBA
+            st.a = (((st.a & 0xFF) << 8) | (st.a >> 8)) if isinstance(st.a, int) else U
+        elif op in (0x1A, 0x3A):                    # INC A / DEC A
+            n = 1 if op == 0x1A else -1
+            if m:
+                b = lowbyte(st.a)
+                st.a = set_low(st.a, (b + n) & 0xFF) if b is not U else U
+            else:
+                st.a = add16(st.a, n)
+        elif op in (0xE8, 0xCA, 0xC8, 0x88):        # INX DEX INY DEY
+            n = 1 if op in (0xE8, 0xC8) else -1
+            r = st.x if op in (0xE8, 0xCA) else st.y
+            if x:
+                b = lowbyte(r)
+                r = ("lo", (b + n) & 0xFF) if b is not U else U
+            else:
+                r = add16(r, n)
+            if op in (0xE8, 0xCA):
+                st.x = r
+            else:
+                st.y = r
+        elif op in (0x69, 0xE9):                    # ADC # / SBC #
+            if not m and st.c is not U:
+                st.a = add16(st.a, (v + st.c) if op == 0x69 else -(v + 1 - st.c))
+            else:
+                st.a = U
+            st.c = U
+        elif op in (0x29, 0x09, 0x49):              # AND / ORA / EOR #
+            a = st.a
+            f = (lambda q: q & v) if op == 0x29 else (lambda q: q | v) if op == 0x09 else (lambda q: q ^ v)
+            if not m and isinstance(a, int):
+                st.a = f(a)
+            elif m and lowbyte(a) is not U:
+                st.a = set_low(a, f(lowbyte(a)) & 0xFF)
+            else:
+                st.a = U
+        else:
+            if op in A_WRITERS:
+                st.a = U
+            if op in X_WRITERS:
+                st.x = U
+            if op in Y_WRITERS:
+                st.y = U
+            if op in CARRY_OPS:
+                st.c = U
+        succ.append((nxt, st))
+
+    def _fix(self, entry):
+        """Fixed point of one context -> {(off, sw): State}."""
+        insn = self.p.insn
+        st0 = State(D0, B0, 0, (), U, U, U, U)
+        states = {(entry, False): st0}
+        work = [(entry, False)]
+        inwork = set(work)
+        guard = 0
+        while work and guard < 400000:
+            node = work.pop()
+            inwork.discard(node)
+            guard += 1
+            off, sw = node
+            ins = insn[off]
+            succ = []
+            self._step(off, ins, states[node], succ, [], [])
+            for (t, s2) in succ:
+                if t not in insn:
+                    continue
+                sw2 = sw or (ins.op in (0x1B, 0x9A) and s2.s is None)
+                k = (t, sw2)
+                old = states.get(k)
+                if old is None:
+                    states[k] = s2
+                else:
+                    j = join_state(old, s2)
+                    if j.key() == old.key():
+                        continue
+                    states[k] = j
+                if k not in inwork:
+                    inwork.add(k)
+                    work.append(k)
+        return states
+
+    @staticmethod
+    def _summ(vals, sym):
+        out = set()
+        for v in vals:
+            if v is U:
+                return U
+            for a in v:
+                if a == sym:
+                    out.add("P")
+                elif isinstance(a, int):
+                    out.add(a)
+                else:
+                    return U
+        return frozenset(out) if len(out) <= SETMAX else U
+
+    def _analyse(self, entry):
+        insn = self.p.insn
+        states = self._fix(entry)
+        calls = []
+        exits = []
+        for (off, sw), st in states.items():
+            ins = insn[off]
+            if ins.op in (0x20, 0x22, 0xFC, 0x60, 0x6B):
+                self._step(off, ins, st, [], calls, [] if sw else exits)
+        summ = (self._summ([e[0] for e in exits], "D0"), self._summ([e[1] for e in exits], "B0")) if exits else None
+        sym = {}
+        for (off, sw), st in states.items():
+            o = sym.get(off)
+            sym[off] = (st.d, st.db) if o is None else (uni(o[0], st.d), uni(o[1], st.db))
+        return sym, calls, summ
+
+    def explain(self, entry, i):
+        """Debug: where register i (0 = D, 1 = DB) becomes unknown or gets a second value in
+        context `entry` -> [(off, why, S, stack)]."""
+        insn = self.p.insn
+        out = []
+        for (off, sw), st in self._fix(entry).items():
+            vin = (st.d, st.db)[i]
+            if vin is U:
+                continue
+            succ = []
+            self._step(off, insn[off], st, succ, [], [])
+            for (t, s2) in succ:
+                vout = (s2.d, s2.db)[i]
+                if vout is U or (vout != vin and insn[off].op in (0x20, 0x22, 0xFC)):
+                    ins = insn[off]
+                    why = OPS[ins.op][0] + (" (switched stack)" if sw else "")
+                    if ins.op in (0x20, 0x22) and ins.tgt is not None:
+                        why += " callee %06X summary %s" % (canon(ins.tgt), self.summary.get(ins.tgt))
+                    out.append((off, why, st.s, st.stk))
+        return sorted(set(out), key=lambda t: t[0])
+
+    # ------------------------------------------------------------ driver
+    def run(self):
+        p = self.p
+        self._graph()
+        self.summary = {}
+        self.sym = {}                  # context -> {off: (d set, db set)}
+        self.calls = {}                # context -> [(site, target, d set, db set)]
+        callers = collections.defaultdict(set)
+        contexts = sorted(self.call_entries | self.roots)
+        work = list(reversed(contexts))
+        inwork = set(work)
+        rounds = 0
+        limit = 30 * len(contexts) + 1000
+        while work:
+            c = work.pop()
+            inwork.discard(c)
+            rounds += 1
+            sym, calls, summ = self._analyse(c)
+            self.sym[c] = sym
+            self.calls[c] = calls
+            for (_s, t, _d, _b) in calls:
+                callers[t].add(c)
+            changed = self.summary.get(c, "none") != summ
+            self.summary[c] = summ
+            if changed and rounds < limit:
+                for cc in callers[c]:
+                    if cc not in inwork:
+                        inwork.add(cc)
+                        work.append(cc)
+        self.rounds = rounds
+        # a root with no caller and no assertion whose entry is also reached by flow from another
+        # context is a continuation (a seed inside a routine), not an entry point of its own
+        called = self.called = set(t for calls in self.calls.values() for (_s, t, _d, _b) in calls)
+        reached = collections.Counter()
+        for c, sym in self.sym.items():
+            for o in sym:
+                reached[o] += 1
+        self.dropped = []
+        for r in sorted(self.roots):
+            if r in called or r in self.asserts or r not in self.sym:
+                continue
+            if reached[r] > 1:
+                for o in self.sym[r]:
+                    reached[o] -= 1
+                del self.sym[r]
+                del self.calls[r]
+                self.dropped.append(r)
+        # code no context reached: start a context at the first unreached instruction of each run
+        seen = set()
+        for sym in self.sym.values():
+            seen.update(sym)
+        self.orphan_roots = []
+        for off in p.insn_offs:
+            if off not in seen:
+                sym, calls, summ = self._analyse(off)
+                self.sym[off] = sym
+                self.calls[off] = calls
+                self.summary.setdefault(off, summ)
+                seen.update(sym)
+                self.orphan_roots.append(off)
+        self._solve_entries()
+        self._final()
+
+    @staticmethod
+    def _join(a, b):
+        if a == BOT:
+            return b
+        if b == BOT:
+            return a
+        if a == b:
+            return a
+        if a is U and b is U:
+            return U
+        if CONFLICT in (a, b):
+            return CONFLICT
+        if a is U or b is U:
+            return U
+        return CONFLICT
+
+    def _eval(self, v, ent, i):
+        """Symbolic value set -> concrete value (int, ('s', k), U, CONFLICT or BOT)."""
+        if v is U:
+            return U
+        r = BOT
+        for a in v:
+            if a == "D0" or a == "B0":
+                w = ent[i]
+            else:
+                w = a
+            r = self._join(r, w)
+        return r
+
+    def _solve_entries(self):
+        ent = {}
+        for c in self.sym:
+            a = self.asserts.get(c, {})
+            ent[c] = [a.get("D", BOT), a.get("DB", BOT)]
+        # weak contexts: heuristic roots and orphan code with no caller of their own. What they
+        # pass on counts only where no proven context reaches the same place.
+        weak = set(c for c in self.sym if (c in self.heuristic or c in self.orphan_roots) and
+                   c not in self.asserts and c not in self.called)
+        self.weak = weak
+        sites = collections.defaultdict(list)          # target -> [(caller ctx, d, db)]
+        for c, calls in self.calls.items():
+            for (_s, t, d, db) in calls:
+                if t in self.sym:
+                    sites[t].append((c, d, db))
+        for t, lst in sites.items():
+            strong_sites = [x for x in lst if x[0] not in weak]
+            if strong_sites:
+                sites[t] = strong_sites
+        changed = True
+        n = 0
+        while changed and n < 200:
+            changed = False
+            n += 1
+            for c in self.sym:
+                a = self.asserts.get(c, {})
+                lst = sites.get(c)
+                for i, key in ((0, "D"), (1, "DB")):
+                    if key in a:
+                        continue
+                    if not lst:
+                        v = U
+                    else:
+                        v = BOT
+                        for (cc, d, db) in lst:
+                            v = self._join(v, self._eval(d if i == 0 else db, ent[cc], i))
+                    if v != ent[c][i]:
+                        ent[c][i] = v
+                        changed = True
+        self.entry = ent
+
+    def _final(self):
+        acc_d = {}
+        acc_b = {}
+        strong_seen = set()
+        for c, sym in self.sym.items():
+            if c not in self.weak:
+                strong_seen.update(sym)
+        for c, sym in self.sym.items():
+            ent = self.entry[c]
+            weak = c in self.weak
+            for off, (d, db) in sym.items():
+                if weak and off in strong_seen:
+                    continue
+                acc_d[off] = self._join(acc_d.get(off, BOT), self._eval(d, ent, 0))
+                acc_b[off] = self._join(acc_b.get(off, BOT), self._eval(db, ent, 1))
+        for tab, acc in ((self.d, acc_d), (self.db, acc_b)):
+            for off, v in acc.items():
+                if v == BOT or v is U:
+                    tab[off] = ("unknown",)
+                elif v == CONFLICT:
+                    tab[off] = ("conflict",)
+                elif isinstance(v, tuple):
+                    tab[off] = ("frame", v[1])
+                else:
+                    tab[off] = ("const", v)

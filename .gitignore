@@ -1,0 +1,10 @@
+/ext/
+/build/
+__pycache__/
+*.pyc
+# no game, ever
+*.sfc
+*.smc
+*.spc
+*.srm
+*.mss

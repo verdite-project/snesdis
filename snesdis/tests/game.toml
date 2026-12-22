@@ -1,0 +1,10 @@
+# A made-up game for tests that need a profile and no ROM.
+[rom]
+name = "none"
+file = "none.sfc"
+sha1 = "0000000000000000000000000000000000000000"
+size = 0x200000
+map = "hirom"
+
+[run]
+mirrors = [0x00, 0x80]

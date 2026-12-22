@@ -1,0 +1,368 @@
+# Playbook: from an SNES ROM to a source you can change
+
+What you end with: a source tree that assembles into the original ROM, byte for byte; every routine,
+variable and table named for what it does, or listed as not understood; every address written as a
+label, so code and data can move; graphics, text and music as files you can edit; and a list of what
+is not proved.
+
+Each stage has the **command**, the test that says it is **finished**, and the **traps**. The traps are
+real: each one cost time or hid a fault in the first game done with this kit (a 2 MB HiROM action RPG, "game A"
+below) or in the first look at a second one (3 MB HiROM, "game B").
+
+- [Before you start](#before-you-start)
+- [Stage 0: is it worth it, and what is the goal](#stage-0-is-it-worth-it-and-what-is-the-goal)
+- [Stage 1: a build that matches, on day one](#stage-1-a-build-that-matches-on-day-one)
+- [Stage 2: find the code](#stage-2-find-the-code)
+- [Stage 3: make it move, early](#stage-3-make-it-move-early)
+- [Stage 4: watch the game run](#stage-4-watch-the-game-run)
+- [Stage 5: one thing from end to end](#stage-5-one-thing-from-end-to-end)
+- [Stage 6: names](#stage-6-names)
+- [Stage 7: data formats](#stage-7-data-formats)
+- [Stage 8: prove the relocation](#stage-8-prove-the-relocation)
+- [Stage 9: say what is not proved](#stage-9-say-what-is-not-proved)
+- [Everyday work and milestones](#everyday-work-and-milestones)
+- [What the kit does not support](#what-the-kit-does-not-support)
+
+## Before you start
+
+You need your own copy of the ROM, Python 3.11 or newer, git, and a C compiler for the assembler. The emulator
+part needs Windows and the .NET 8 desktop runtime.
+
+Rules that hold from the first commit to the last:
+
+1. **No game content in the repository.** No ROM, no graphics, text, maps, music, scripts, not as hex
+   either. Commit the code as assembly, the names, the tools and the descriptions of the formats; everything
+   else is made from the reader's own ROM. The `.gitignore` of a new game keeps the usual files out.
+   *Why:* content cannot be taken back out of a public history.
+2. **The byte-identical build is the gate.** A change after which the ROM does not match is not done.
+   *Why:* it is the only test that needs no judgement, and it takes seconds.
+3. **No guessed names.** Name what the code does, when you can show it. Everything else keeps its automatic
+   name (`sub_C01234`). *Why:* an automatic name says "nobody knows"; a wrong one is believed and copied into the
+   next ten names.
+4. **Every proof runs from tracked files.** Input scripts, job lists and expected results are committed the day
+   they are first used; no proof depends on a save state or script that only one person has. *Why:* a result
+   nobody can repeat is a story. Rebuilding it afterwards is work twice.
+5. **Write down where a fact came from** if it is not your own reading, and check it against the ROM. Decide at the start
+   whether you may look at other people's disassemblies of the game; if not, do not open them at all.
+
+## Stage 0: is it worth it, and what is the goal
+
+**Find out what the game was written in.** Nearly all SNES games of this era were written in 65816 assembly, by hand. For those the
+original source *was* assembly, so good assembly is the goal; C that happens to compile to the same bytes is not
+what the authors had, and no compiler will give it to you. Look for the signs of a compiler before you
+choose: every function with the same prologue and epilogue, arguments always on the stack, values stored
+and loaded again at once, one library of helpers for 16- and 32-bit arithmetic. Signs of a hand: results in the carry
+flag, arguments in whatever register was free, routines that fall into the next one, routines that drop their
+caller's return address, the direct page pointed at a record.
+
+**Check that the cartridge is supported** ([list](#what-the-kit-does-not-support)). `new` refuses a coprocessor.
+
+**Finished when** you can say in one sentence what will be delivered, and for whom: a readable source, a base for mods,
+a base for a port. Mods need stages 7 and 8; a port also needs the list of dead code from stage 9.
+
+## Stage 1: a build that matches, on day one
+
+```
+git clone <this toolkit> snes-decomp-kit
+cd snes-decomp-kit
+python -m snesdis new "path/to/game.sfc" ../my-game --name mygame
+cd ../my-game && git init
+make check
+```
+
+`new` reads the header, writes the profile (`game.toml`), a first database (`db/`), a Makefile, a README and a
+`.gitignore`, copies the ROM as `baserom.sfc` (ignored by git), puts a copy of this package in `tools/`, and builds. The first source is
+nothing but `.incbin` lines and the vector table, and gives the original ROM.
+
+**Finished when** the build prints `MATCH` with the SHA-1 of the ROM, `make check` passes, and both do so in a
+fresh clone on another machine (with the ROM put in by hand).
+
+**Traps**
+
+- *A 512-byte copier header* in front of the image. `new` says so; cut it off.
+- *A wrong idea of the map.* All address arithmetic is in one file, `snesdis/mapping.py`, and
+  is tested at the boundaries of each map. A second copy of the arithmetic, in a script of yours for example, is where the off-by-one-bank
+  errors come from: import it. The mapper of the emulator's traces is that same file for the same reason.
+- *Unpinned tools.* The assembler and the emulator are fetched at a fixed version and
+  checked against a hash. Keep it so: the emulator's structures differ from version to version, and an assembler update can
+  change the size of an operand.
+- *Tests that need the ROM* cannot run in public CI. The package's tests use made-up ROMs and can:
+  `python -m unittest discover -s tools/snesdis/tests -t tools`.
+
+## Stage 2: find the code
+
+```
+python tools/dis/trace.py --set-run     # the first time; later without --set-run
+python tools/dis/reloc.py
+python tools/build.py --build-dir build/x
+python tools/lint.py
+```
+
+The tracer starts at the interrupt vectors and follows every branch, call and jump table, keeping the width of A and
+of the index registers, without which the 65816 cannot be decoded. It stops where the program jumps through RAM. The rest of this stage
+is telling it what goes on there, one line in `db/seeds.txt` for each fact:
+
+| You see | You write |
+|---|---|
+| `jmp ($0125)`, `jml [$0128]`, a jump into a RAM trampoline | `hook $0125 m8 x16`: every constant stored there is the start of code |
+| a routine that takes a handler address in X, its bank in A | `immarg 80:8523 X bank=A m8 x16` |
+| a record field that holds the address of a state routine | `immslot <code range> $008E m16 x16` |
+| `jmp (table,x)` with the wrong number of entries | `tablelen <address of the jump> 101` |
+| a table of code addresses read in some other way | a `ptr16 to=code` line in the module's `data.txt`; code at its entries as seeds |
+| data decoded as code | `notcode <range>` |
+
+All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then
+`python tools/dis/discover.py` proposes code in what is left by its statistics. Its finds are marked tier 2 and 3: probably code.
+
+**Finished when** the trace reports 0 operand-width conflicts and 0 overlapping instructions, lint 0 errors, the
+build matches, and what is left as data has been looked at once, bank by bank.
+
+**Traps**
+
+- *A match proves nothing about the trace.* Bytes decoded as the wrong instructions still assemble to the same
+  bytes. The build says that nothing was lost, not that it was understood.
+- *A wrong seed at the highest tier is believed.* One wrong width in one seed of game B raised the
+  operand-width conflicts from 0 to 3 and the instructions reached with more than one width from 27 to 263: the error spreads
+  through every call. Write the proof in a comment on the line. `trace.py` refuses to write a map that lost more than 1 % of the code (`CODE LOST`): read what it lists before
+  you use `--accept-drop`.
+- *Interrupt handlers have no width of their own:* they get that of the code they interrupt. The seeds
+  `new` writes for them are a guess until the handler sets the flags itself.
+- *Routines that do not return to their caller, or return with other widths.* If the code after a call decodes as rubbish, look
+  at the routine that was called, not at the rubbish (`preserve`, `noexit`, `setmx`).
+- *`BRK` and `STP`.* In some games they are traps, in some they are never used. If your trace runs into one, the path is
+  wrong, unless the game sets traps on purpose: then list them in `[trace] trap`.
+- *Programs that run from RAM* (often packed). They need an `overlay` line and a codec for the
+  packing, and have a map of their own. Do not count them with the ROM.
+
+## Stage 3: make it move, early
+
+```
+make moved
+python tools/emu/setup.py
+python tools/emu/compare.py --a baserom.sfc --b build/default-rot/mygame.sfc --inputs inputs/first.inp
+python tools/emu/diverge.py --a baserom.sfc --b build/default-rot/mygame.sfc --inputs inputs/first.inp --frame N
+```
+
+A source in which one address is a plain number breaks the first time somebody inserts a line. So build ROMs in which things *are* somewhere
+else and run them. There are two kinds, and you need both:
+
+- `--shift rotate` moves the first file of each bank to its end. It needs no free space, so it moves
+  something in every bank, by large distances.
+- `--shift pad=16,data=16` puts 16 bytes in front of routines and data, where the bank has room. It moves less, but by a
+  small distance and in many places, so it finds a table separated from its base, which rotate moves as one.
+
+Each build is checked first without running it: every byte is accounted for, and every address field must hold
+the new address of what it meant. `SHIFTED BUILD OK` means that every address *the database knows* is right.
+Then run it.
+
+Do this as soon as there is a trace, not at the end. **Game B, rotated on its first day, passed the static check and stopped dead on
+frame 6.** `diverge.py` names the first instruction at which the moved ROM leaves the original's path. One after
+the other it led to these, each a kind of thing, not a single case:
+
+1. interrupt vectors that were still plain bytes (`new` types them now);
+2. a pushed return address in front of a jump through RAM (`pea next-1 : jml [cell]`; the tracer knows it now);
+3. the upper half of a handler address, stored in a second instruction (a `hook` line);
+4. two jump tables with empty entries, which the tracer had cut short (`tablelen`);
+5. two unrolled loops entered by a computed `rts`.
+
+After these the game booted, ran its title and its name screen, and had the original's picture for 652 frames; then a field
+of an object record differed, and the search goes on the same way. The work also found code the trace
+had missed: a moved ROM is a tool for reading the game, not only a test.
+
+**Finished when** both moved ROMs run your first input script like the original in `video`, `apu` and `spc`, or every
+difference has its reason written down.
+
+**Traps**
+
+- *"OK" with thousands of raw candidates is not OK.* The report counts plain numbers that look like
+  addresses. While that number is large, the verdict only says that the fields it knows are right.
+- *One layout is not enough.* A fault shows only if the thing moved. `python tools/dis/shiftcheck.py coverage DIR...`
+  counts the address fields that no build changed; those are untested.
+- *Low bits of addresses can carry meaning* (a script that tells an address from a command by bit 0). Moving by an
+  odd distance breaks it, by 16 does not. When found, it is an `align` line. Try a shift that is
+  not a multiple of 16 where there is room (`pad=1`, `pad=3`).
+- *Work RAM will differ*, rightly: it holds return addresses and pointers. Do not wave the whole
+  channel away for it. List the cells that hold addresses (`[emulator] wram_exclude`), and at a milestone check with
+  `tools/emu/wramptr.py` that each holds the *moved* address.
+- *Timing.* A branch that now crosses a page takes a cycle more. A frame in which only the snapshot of the sound CPU
+  differs is that, if the sequence of values it read from its ports (`spcio`) is identical. If that differs too, look.
+
+## Stage 4: watch the game run
+
+```
+python tools/emu/selftest.py                                             # once per machine
+python tools/emu/run.py --rom baserom.sfc --inputs inputs/first.inp --shot-every 600 --trace
+python tools/emu/coverage.py merge
+python tools/emu/coverage.py report
+python tools/emu/unexec.py --top 40
+```
+
+The emulator runs without window and sound, faster than real time, several at once, and the same input gives the same
+run to the last bit. `--trace` records for every executed instruction the widths, the direct page, the data bank and the addresses it
+used. That is the truth against which the static map is held: `coverage.py report` lists every place where the two disagree.
+
+Start with a script from power-on to the first moment of control. Then longer play. Then **jobs**: a start state, a few bytes of RAM set,
+an input, a number of frames, and what must have happened ([emulator.md](emulator.md#jobs)). Jobs reach the shop at the
+far end of the game without playing up to it.
+
+**Finished when** every disagreement of the report is settled (the static side is wrong nearly every time), and you know the
+share of code bytes that has run.
+
+**Traps**
+
+- *Every job must prove that it reached what it claims.* A job made for a routine it never entered is
+  identical on every ROM and proves nothing. When game A's jobs were first checked for this, more than twenty had not done
+  what their name said: a chest that never opened, a second pad that was not plugged in, a spell that was not cast. So every job has a `require` list (this address was
+  executed, this byte had this value), it is checked on *each* ROM, and a job that misses it has failed.
+- *Bytes are not branches.* Game A once stood at 93.28 % of its code bytes (178,067 of 190,897)
+  while about 8,500 conditional branches had no count of how many had gone both ways. `python tools/emu/jobcmp.py branches`
+  gives the second number from the code/data log. Report both.
+- *Keep apart how the code was reached:* by controller input alone, by an action started through the game's own
+  mechanisms, by RAM forced to values the game may never have. The traces have separate sets; do not add them up into one number.
+- *Count ROM code, RAM programs and sound CPU code separately.* One percentage over all three hides which is missing.
+- *Random play walks into walls.* In game A all recorded play together ran about a quarter of the code bytes; jobs brought it over 90 %.
+
+## Stage 5: one thing from end to end
+
+Before spreading out, take one scene that touches input, script, graphics and sound, and one kind of data in it, and go all the way:
+decode it into a file, edit it so that it gets *longer*, build with `--mod`, run it, see the change.
+
+```
+python tools/build.py --build-dir build/x-mod --mod
+python tools/emu/run.py --rom build/x-mod/mygame.sfc --inputs inputs/first.inp --shot-every 300
+```
+
+**Finished when** the longer asset is in the game, what follows it has moved, and the unedited tree still builds to `MATCH`.
+
+**Trap.** Editing bytes in place proves nothing; only a change of size tests the pointers. If this fails,
+everything that is built on the same tools fails the same way later, a hundred times.
+
+## Stage 6: names
+
+```
+python tools/show.py --modules               # how much is named
+python tools/show.py --unnamed <module>      # most-called first
+python tools/show.py C0:1234                 # a routine, its callers and callees
+python tools/show.py 7E:0123                 # everything that reads or writes this address
+python tools/dis/relayout.py                 # cut the source into files by subsystem
+```
+
+Names, comments, record layouts and register contexts go in `db/`; the source is generated from it. Work from the leaves up: a routine is much easier to name when
+what it calls has names. Good anchors: hardware registers, tables of a known shape, joypad reads, constants that are screen
+sizes.
+
+For each routine write what it does, what it takes and gives (registers, flags, widths, direct page, data bank), and what a
+caller must know. **The bar:** a reader with only the routine and its header can see why the name is right.
+
+**Read every use before you trust a name or a comment**, including your own from last week. A variable named from
+one routine is a guess about all the others. `show.py <address>` lists them all, it takes a minute.
+
+**Check with fresh eyes.** Give a sample of finished routines to somebody who gets the code *without* the names and headers and writes down what each does;
+then compare. In game A the first such check found 10 wrong headers in 198. Correct, and take a new sample, until one comes back clean.
+
+**Finished when** each routine is named or has a line saying why not; a fresh sample shows no wrong header; the
+build matches and lint is clean.
+
+**Traps**
+
+- *Names that say where, not what* (`Menu_Helper3`). If "called from the menu" is all you know, leave the automatic name.
+- *Two meanings of one address.* The low direct page is scratch space, with another meaning in each routine: name it per
+  routine or family (`scope=`, `in=`), never once for the whole game.
+- *Wiki names and labels in the game* are hints. The item a guide calls X may be used by the code for Y.
+- *Several people at once:* one owner per module, builds in separate directories, and changes to the shared files
+  (`modules.txt`, `seeds.txt`, `global/`) on their own.
+- *Do not cut the source into files too early.* Boundaries follow the subsystems, and those are known when most routines have names. The cut is a table,
+  and can be made again.
+
+## Stage 7: data formats
+
+Everything that is not code is `.incbin` until a **codec** turns it into something editable: a program of
+your game that decodes the ROM range into a file and builds the same bytes back from it ([profile.md](profile.md#plug-ins)). The package has the general parts: tiles, palettes, PNG,
+BRR samples, a sound CPU assembler and disassembler.
+
+**Finished when**, for each codec: decode then encode gives the ROM's bytes; `python tools/build.py --strict-assets` uses
+every range from the built files; an edited, longer file works in the game; and the format has a page.
+
+**Traps**
+
+- *A round trip that copies the original* when it cannot encode. It must fail instead. That is what `--strict-assets` is for.
+- *Compression is not unique.* To get the same bytes you must make the same choices as the original
+  packer: find its rule (longest match, earliest or latest one, lazy or not). Do not store the choices, unless nothing else works.
+- *Pointers inside formats.* The check of moved ROMs cannot see an address in the middle of a packed
+  or typed block; the codec has to report it (`pointer_fields`). One missed is a crash in the ROM of whoever edits a text.
+- *Formats read with code you have not read.* A field whose reader is unknown is called `unknown_05`, not
+  what its values look like.
+- *A changed codec and somebody's edited files.* The build keeps a record of what was extracted, and refuses to overwrite an edit.
+
+## Stage 8: prove the relocation
+
+```
+python tools/emu/jobcmp.py lint lists/all.jsonl
+make sample                                              # everyday
+python tools/emu/movedcheck.py build/x --list lists/all.jsonl      # at a milestone
+```
+
+**A relocation is proved only for code that a moved ROM has run.** The static check covers what the database knows; an address that is computed, or
+that looks like a number, is found by the ROM that uses it. So the list of jobs grows until the moved ROMs have run what the original has.
+
+`jobcmp.py` plays every job on the original and on each moved ROM and compares picture, sound commands, sound memory, place and video
+memory frame by frame. A difference is either a fault, to be fixed in `db/`, or it is proved harmless (timing, a stray read of the original
+that shows other bytes now) and goes in the table of expected results with its reason in the documents.
+
+**Finished when** both moved ROMs give the expected result in every job; each expected difference has its reason; and the code
+that no moved ROM has run is listed by name.
+
+**Traps**
+
+- *A summary must fail on missing results.* A job that crashed, was never run, was run from
+  an older definition or on another ROM must be an error, not a shorter table. `summary` compares with the wanted list, not with what it finds.
+- *Start states cannot be carried over.* A save state holds return addresses and pointers of the ROM it was made on.
+  Make it on each ROM by the same steps (`mkstate.py`).
+- *A crash can look identical*, when both ROMs crash, or the screen is black in both. The `require` list catches it.
+- *An expected difference can hide a new one.* The expected table therefore holds the exact frames and channels, not "differs".
+- *For each fault keep the smallest case that shows it*, as a job. It costs seconds in every later run.
+- *Original bugs* appear here: reads past the end of a table, which now find another neighbour. Keep the bytes, document the bug.
+
+## Stage 9: say what is not proved
+
+Write two pages and keep them true:
+
+- **Dead code**: what cannot run in this cartridge, with the evidence for each group (nothing refers to it; only dead code does; an opcode
+  no script uses). Whoever ports the game can leave it out. "No run has reached it" is *not* evidence.
+- **Not proved**: code that can run and no comparison has run; branches never taken; fields no layout changed; differences not
+  explained; everything with a pinned address and why.
+
+Every number stands next to the command that prints it. A number without a command is wrong after the next change.
+
+**Finished when** a stranger can clone the repository, add the ROM, and get the same numbers.
+
+## Everyday work and milestones
+
+| | Run | Time in game A |
+|---|---|---|
+| after each edit of `db/` | `python tools/build.py --build-dir build/x`, `python tools/lint.py` | seconds |
+| before each commit | `make check` | under a minute |
+| after a change that can touch an address | `make sample` | @SAMPLETIME@ |
+| at a milestone, or after a change of the tools | the full job lists, a fresh clone, a copy without `.git` | @FULLTIME@ |
+
+- **Use a sample every day.** Most of the time spent on a finished disassembly is emulator time. `jobcmp.py sample` picks
+  the jobs that together hold every kind of action, requirement, start state and known difference, then
+  fills up with those that run the most new code. Its output says it is a sample. It is not the proof.
+- **Play the original once.** Its results are stored under a key made of everything they depend on, so
+  only the moved ROMs are played.
+- **Use the machine.** Jobs are handed out one at a time, the longest first, to as many processes as there are processors less two. Each needs about
+  200 MB. Start full runs when nobody waits for them, and work on in another directory: a
+  run stops when the harness changes under it.
+- **Give each piece of work its own build directory.** Two builds in one directory spoil each other.
+
+## What the kit does not support
+
+- **Coprocessors**: SA-1, SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
+- **LoROM has never been tried on a real game.** Tracing, building and moving a made-up LoROM program is tested, and the map is tested
+  at its boundaries. Expect faults, first in the rules that find pointers. The same holds for ExHiROM, with less tested.
+- **`--move` is not a proof.** Moving a file into a new bank changes every address in it that the database knows. Bank numbers
+  that are computed or stand in data are not found. The build says `NOT PROVED`; test it in the emulator.
+- **The emulator part runs on Windows only** (it loads the library of a pinned Mesen version). Building, tracing and checking do not need it.
+- **The static check is blind to what nobody told it.** See stage 3.
+- **Sound driver, scripts, packings, text:** every game has its own. The kit has a frame for them, not the codecs.
+- **Compiled games.** Nothing here matches C.

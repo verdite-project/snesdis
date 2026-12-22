@@ -1,0 +1,50 @@
+"""The codecs of the game, as the generic tools see them.
+
+A codec turns ROM ranges into editable files under assets/<codec>/ and back; db/assets/<codec>.txt
+lists its ranges and its build command. The profile names a module ([plugins] codecs) with
+
+    CODECS = an instance of a subclass of Codecs
+
+Without one, a game has no codecs: every data range comes from the database or from the ROM.
+"""
+from snesdis.cli import command
+from snesdis import profile as gameprofile
+
+
+class Codecs:
+    names = ()              # the codecs: each has a directory in the asset tree
+    sources = ()            # files and directories (relative to the game root) whose content can change
+    #                         what a codec extracts: the codecs, and any code they share
+    whole = ()              # codecs whose ranges are one object each: the start of a changed range
+    #                         stays its start, whatever its first bytes are
+    labels_command = ""     # what rewrites db/assets/labels/*/labels.txt
+
+    def extract_command(self, codec):
+        """Command line that extracts `codec` into the asset tree (run in the game root)."""
+        raise NotImplementedError
+
+    def padding(self, codec):
+        """Byte that may follow a built file shorter than its range in a modified build, or None."""
+        return None
+
+    def renames(self):
+        """{codec: {old text label: new text label}} for edited files without an extraction record."""
+        return {}
+
+    def pointer_fields(self, rom):
+        """[(ROM address, target address, evidence)]: 16-bit words inside codec ranges that the codec
+        writes from labels, so they must follow the link."""
+        return []
+
+    def label_files(self, database):
+        """({codec: text of db/assets/labels/<codec>/labels.txt}, [messages about labels left out])."""
+        return {}, []
+
+    def text_labels(self, codec, rom, tree=None):
+        """{text label: address} of the codec's texts, from the ROM or from the asset tree `tree`."""
+        return {}
+
+
+def current():
+    mod = gameprofile.current().plugin("codecs")
+    return Codecs() if mod is None else mod.CODECS
