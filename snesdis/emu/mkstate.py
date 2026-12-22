@@ -62,6 +62,30 @@ def made_from(rom, shift_map):
             "recipes": json.loads(json.dumps(GAME.recipes)), "confirm": list(GAME.confirm)}
 
 
+def remove(path):
+    if os.path.exists(path):
+        os.remove(path)
+
+
+def up_to_date(rom, states, shift_map=None):
+    """The number of start states in the directory when all are there and made from what is there now, else 0."""
+    from snesdis.emu import jobcmp
+    try:
+        with open(os.path.join(states, "made.json"), encoding="utf-8") as f:
+            have = json.load(f)
+        ok = have["from"] == made_from(rom, shift_map) and all(jobcmp._sha(os.path.join(states, n)) == h for n, h in have["states"].items())
+        return len(have["states"]) if ok else 0
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def clear(states):
+    """Remove the start states: an old one must not be taken for the new one (jobcmp.py --wait-states)."""
+    remove(os.path.join(states, "made.json"))
+    for n in [n for _, names in boot_scripts() for n in names or ()] + [name for name, _, _ in GAME.recipes]:
+        remove(os.path.join(states, n + ".mss"))
+
+
 def build_recipes(rom, states, shift_map=None, force=False):
     """Make every start state in the directory `states`, unless they are there."""
     from snesdis.emu import jobcmp
@@ -69,19 +93,13 @@ def build_recipes(rom, states, shift_map=None, force=False):
     os.makedirs(states, exist_ok=True)
     note = os.path.join(states, "made.json")
     want = made_from(rom, shift_map)
-    if not force:
-        try:
-            with open(note, encoding="utf-8") as f:
-                have = json.load(f)
-            if have["from"] == want and all(jobcmp._sha(os.path.join(states, n)) == h for n, h in have["states"].items()):
-                print("%s: %d state(s), up to date" % (states, len(have["states"])))
-                return
-        except (OSError, ValueError, KeyError):
-            pass
+    n = 0 if force else up_to_date(rom, states, shift_map)
+    if n:
+        print("%s: %d state(s), up to date" % (states, n))
+        return
     if not boot_scripts():
         raise SystemExit("no start states: neither the plug-in (EmuGame.boot) nor the profile ([emulator] boot) names an input script")
-    if os.path.exists(note):
-        os.remove(note)
+    clear(states)
     made = []
     for path, names in boot_scripts():
         stem = os.path.splitext(os.path.basename(path))[0]
@@ -92,7 +110,8 @@ def build_recipes(rom, states, shift_map=None, force=False):
         if rc:
             raise SystemExit("run.py %s failed" % path)
         for n in names or sorted(os.path.splitext(f)[0] for f in os.listdir(os.path.join(out, "states")) if f.endswith(".mss")):
-            shutil.copyfile(os.path.join(out, "states", n + ".mss"), os.path.join(states, n + ".mss"))
+            shutil.copyfile(os.path.join(out, "states", n + ".mss"), os.path.join(states, n + ".part"))
+            os.replace(os.path.join(states, n + ".part"), os.path.join(states, n + ".mss"))
             made.append(n)
     for name, src, steps in GAME.recipes:
         argv = ["--rom", rom, "--from", os.path.join(states, src + ".mss"),
@@ -210,7 +229,8 @@ def main(argv=None):
         log.append("%s fired=%s frames=%d %s room=%03X" % (step, st["fired"], n, "idle" if st["idle"] >= 30 else "TIMEOUT",
                                                        GAME.room(m.wram())))
         print(log[-1], flush=True)
-    m.save_state(out)
+    m.save_state(out + ".part")             # it is there when it is whole
+    os.replace(out + ".part", out)
     with open(os.path.splitext(out)[0] + ".json", "w", encoding="utf-8") as f:
         json.dump({"from": args.src, "steps": log, "set": "forced" if forced else "legit"}, f, indent=1)
     m.close()

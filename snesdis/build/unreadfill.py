@@ -36,7 +36,7 @@ from snesdis.c816 import fa, canon, to_off, parse_addr
 
 ROOT = gameprofile.current().root
 
-PATH = os.path.join(ROOT, "db", "unread_fill.txt")
+PATH = os.path.join(gameprofile.current().db_dir, "unread_fill.txt")
 
 HEADER = """\
 # Fill runs a padded shifted build may take room from only with the emulator's evidence

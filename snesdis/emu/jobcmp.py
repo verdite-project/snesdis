@@ -60,12 +60,14 @@ Everything goes to OUT:
                                 ID.npy (frames x 11: video, apu, apu count, spc, map, ppu, CPU
                                 cycles, SPC cycles, K:PC, SPC RAM, DSP registers) and ID.spcio.txt
     cdl_base_<i>.bin            the emulator's code/data log of ROM A over the jobs, OR-ed
-    claims/                     which worker has taken which job, while a run is on
+                                (one line per ROM B; they are put together when read)
+    claims/, original/          which worker has taken which job on which ROM, and what the original
+                                did, while a run is on
     manifest.json               what the results were made from (below)
 
-The workers (--workers, default: processors - 2, one emulator each, no window, no sound) take the jobs
-one by one, the longest first, so none is idle while jobs are left. Each makes one 300-frame warm-up
-run of its first job on every ROM.
+The workers (--workers, default: processors - 2, one emulator each, no window, no sound) take one job on
+one ROM at a time, the longest first, so none is idle while there is something to play, and a long job is
+played on all moved ROMs at once. Each makes one 300-frame warm-up run first.
 
 Runs are resumable (jobs with a result in any results file are skipped; a job that raised a
 Python error is recorded as {"id", "error"} and run again by the next run); OUT/STOP ends them
@@ -393,7 +395,8 @@ def job_sha(job):
     return hashlib.sha1(json.dumps(j, sort_keys=True).encode()).hexdigest()
 
 
-def make_manifest(roms, js, states):
+def make_manifest(roms, js, states, wait=False):
+    """wait: a start state of a moved ROM that is not there yet is left out (add_states puts it in)."""
     from snesdis.emu import jobs
     from snesdis.emu import mesen
     m = {"roms": {}, "emulator": _sha(mesen.DLL_PATH), "harness": harness_shas(), "jobs": {}, "states": {}}
@@ -403,6 +406,8 @@ def make_manifest(roms, js, states):
         for fn in sorted({os.path.basename(j["state"]) for j in js if j.get("state") and not j.get("sram")}):
             p = os.path.join(states, name, fn)
             if not os.path.exists(p):
+                if wait and name != "base":
+                    continue
                 raise SystemExit("no state %s (mkstate.py --rom %s --states %s)" % (p, rom, os.path.join(states, name)))
             m["states"]["%s/%s" % (name, fn)] = _sha(p)
     for j in js:
@@ -438,6 +443,21 @@ def load_manifest(out):
         return None
     with open(p, encoding="utf-8") as f:
         return json.load(f)
+
+
+def write_manifest(out, m):
+    tmp = os.path.join(out, "manifest.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(m, f, indent=1, sort_keys=True)
+    os.replace(tmp, os.path.join(out, "manifest.json"))
+
+
+def add_states(out, roms, js, states):
+    """After a run with --wait-states: the start states made while it was on go into the manifest."""
+    m = load_manifest(out)
+    for k, v in make_manifest(roms, js, states, True)["states"].items():
+        m["states"].setdefault(k, v)
+    write_manifest(out, m)
 
 
 def drop_records(out, ids):
@@ -487,10 +507,7 @@ def settle_manifest(out, new, adopt=(), redo=False):
             print("%d job(s) defined anew, their old records removed: %s" % (len(again), ", ".join(sorted(again))), flush=True)
         old["jobs"].update(new["jobs"])
         old["states"].update(new["states"])
-    tmp = os.path.join(out, "manifest.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(old, f, indent=1, sort_keys=True)
-    os.replace(tmp, os.path.join(out, "manifest.json"))
+    write_manifest(out, old)
 
 
 def load_list(path):
@@ -638,6 +655,21 @@ def parse_b(specs):
     return out
 
 
+def join_parts(xs):
+    """The records of one job, those of single ROMs ("part") put together. Two of the same ROM, or two that
+    say different things of the original, stay apart: more than one record."""
+    out = []
+    for x in xs:
+        same = lambda y: {k: v for k, v in y["a"].items() if k != "wall"}
+        y = next((y for y in out if "part" in x and "part" in y and not set(x["part"]) & set(y["part"]) and same(x) == same(y)), None)
+        if y is None:
+            out.append(dict(x))
+        else:
+            y.update({k: v for k, v in x.items() if k in x["part"] or k == "store_differs"},
+                     part=sorted(y["part"] + x["part"]), wall=round(y["wall"] + x["wall"], 1))
+    return out
+
+
 def results(out):
     """{job id: [its records without an error, its records with one]} over every results file of OUT."""
     recs = {}
@@ -652,7 +684,13 @@ def results(out):
                             print("%s: a line that is not a record was skipped" % fn)
                             continue
                         recs.setdefault(x["id"], ([], []))[1 if "error" in x else 0].append(x)
-    return recs
+    return {i: (join_parts(good), errs) for i, (good, errs) in recs.items()}
+
+
+def missing(recs, jid, names):
+    """The ROMs of names a job has no result for yet (without names: ["base"] when it has none at all)."""
+    good = recs.get(jid, ([], []))[0]
+    return [n for n in names if not any(n in x for x in good)] if names else [] if good else ["base"]
 
 
 def append_record(path, rec):
@@ -675,11 +713,10 @@ def _test_hook(var):
     return False
 
 
-def claim(out, jid, me):
-    """Take a job for worker `me`; False when another worker has it. The workers take the jobs of the
-    list in one order, the longest first, each the next that is free: none is idle while jobs are left."""
+def claim(out, what, me):
+    """Take a run, JOB@ROM, for worker `me`; False when another worker has it."""
     try:
-        fd = os.open(os.path.join(out, "claims", jid), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(os.path.join(out, "claims", what), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
     os.write(fd, str(me).encode())
@@ -691,15 +728,20 @@ def free_claims(out, me):
     """Give back what the ended worker `me` had taken and not finished."""
     recs = results(out)
     d = os.path.join(out, "claims")
-    for jid in os.listdir(d):
-        p = os.path.join(d, jid)
+    for what in os.listdir(d):
+        p = os.path.join(d, what)
+        jid, _, rom = what.rpartition("@")
         with open(p, encoding="utf-8") as f:
-            if f.read() == str(me) and not recs.get(jid, ([], []))[0]:
-                f.close()
-                os.remove(p)
+            mine = f.read() == str(me)
+        if mine and (not os.path.exists(os.path.join(out, "original", jid + ".how")) if rom == "base" else missing(recs, jid, [rom])):
+            os.remove(p)
+            if rom == "base" and os.path.exists(os.path.join(out, "original", jid + ".failed")):
+                os.remove(os.path.join(out, "original", jid + ".failed"))
 
 
 def worker(a):
+    """Plays one job on one ROM at a time, the longest first. The original comes before the moved ROMs of the
+    same job, unless its result is stored; whoever plays it leaves it in OUT/original/ for the others."""
     import numpy as np
     from snesdis.emu import mesen
     faulthandler.enable()               # a crash in the emulator core leaves the Python stack in the log
@@ -715,82 +757,140 @@ def worker(a):
         return STALE
     js.sort(key=lambda j: -j["frames"])
     out = a.out
+    names_b = [n for n in roms if n != "base"]
     for name in roms:
         os.makedirs(os.path.join(out, name), exist_ok=True)
     resf = os.path.join(out, "results_%d.jsonl" % a.worker)
-    done = {i for i, (good, _) in results(out).items() if good}
-    js = [j for j in js if j["id"] not in done]
-    store = None if a.no_store else BaseStore(store_dir(), man["roms"]["base"]["rom"], man["emulator"], man["harness"])
+    with open(os.path.join(out, "play_base.json"), encoding="utf-8") as f:
+        play_base = set(json.load(f))   # the jobs whose original this run plays
+    common = (man["roms"]["base"]["rom"], man["emulator"], man["harness"])
+    here = BaseStore(os.path.join(out, "original"), *common)
+    store = None if a.no_store else BaseStore(store_dir(), *common)
+    recs = results(out)
+    units = []
+    for j in js:
+        left = missing(recs, j["id"], names_b)
+        if left:
+            units += [(j, n) for n in ((["base"] if j["id"] in play_base else []) + left if names_b else left)]
     cdlp = os.path.join(out, "cdl_base_%d.bin" % a.worker)
-    names_b = [n for n in roms if n != "base"]
+    note = lambda j, end: os.path.join(out, "original", j["id"] + end)
     m = r = cdl_acc = None
     rc = 0
-    try:
-        for j in js:
-            if os.path.exists(os.path.join(out, "STOP")):
-                break
-            if not claim(out, j["id"], a.worker):
-                continue
-            t0 = time.time()
-            key = found = None
-            if store:
-                key = store.key(j, man["states"].get("base/" + os.path.basename(j["state"])) if j.get("state") and not j.get("sram") else None)
-                found = store.get(key)
-            if m is None:
-                m = mesen.Mesen(os.path.join(out, "home_%d" % a.worker))
-                r = Runner(m, roms, a.states)
-                if not a.no_warm:
-                    w = dict(j, frames=min(300, j["frames"]), id="warmup")
-                    for name in roms:
-                        r.run_one(name, w)
-            try:
-                if _test_hook("JOBCMP_TEST_RAISE"):
-                    raise RuntimeError("test hook JOBCMP_TEST_RAISE")
-                played = found is None or a.fresh_base
-                base = r.run_one("base", j) if played else found
-                outs = {name: r.run_one(name, j) for name in names_b}
-            except Exception as e:      # noqa: BLE001  one failed job must not end the list
-                append_record(resf, {"id": j["id"], "error": repr(e)[:300]})
-                print("ERROR", j["id"], repr(e)[:200], flush=True)
-                if isinstance(e, RuntimeError) and "timeout" in str(e):
-                    break
-                continue
-            rec = {"id": j["id"], "a": base[0], "base": "played" if played else "stored"}
-            if played and found is not None:
-                d = result_diff(found, base)
-                rec["base"] = "played, as stored" if not d else "played"
-                if d:                   # the store must never give another result than the ROM does
-                    rec["store_differs"] = d
-                    print("%s base: PLAYED AGAIN AND NOT AS STORED: %s" % (j["id"], ", ".join(d)), flush=True)
-            if played and store and (found is None or "store_differs" in rec):
-                store.put(key, base)
-            keep = a.keep_frames
-            for name, x in [("base", base)] + list(outs.items()):
-                if x[0].get("unmet"):
-                    print("%s %s FAILED: %s" % (j["id"], name, "; ".join(x[0]["unmet"])), flush=True)
-            for name in names_b:
-                b = outs[name]
-                c = compare(base[1], b[1], base[2], b[2])
-                rec[name] = dict(c, b=b[0])
-                if differs(c) or a.keep_frames:
-                    keep = True
-                    keep_frames(out, name, j["id"], b)
-                print("%s %s %s" % (j["id"], name, line(c)), flush=True)
-            if keep:
+
+    def key_of(j):
+        return here.key(j, man["states"].get("base/" + os.path.basename(j["state"])) if j.get("state") and not j.get("sram") else None)
+
+    def ready(j, name):
+        """True, False (not yet) or None (never in this run)."""
+        if name != "base" and names_b and j["id"] in play_base and not os.path.exists(note(j, ".how")):
+            return None if os.path.exists(note(j, ".failed")) else False
+        return bool(name == "base" or not j.get("state") or j.get("sram") or
+                    os.path.exists(os.path.join(a.states, name, os.path.basename(j["state"]))) or not a.wait_states)
+
+    def play(name, j):
+        nonlocal m, r
+        if m is None:
+            m = mesen.Mesen(os.path.join(out, "home_%d" % a.worker))
+            r = Runner(m, roms, a.states)
+            if not a.no_warm:
+                r.run_one(name, dict(j, frames=min(300, j["frames"]), id="warmup"))
+        if _test_hook("JOBCMP_TEST_RAISE"):
+            raise RuntimeError("test hook JOBCMP_TEST_RAISE")
+        return r.run_one(name, j)
+
+    def log_code(base):
+        nonlocal cdl_acc
+        cdl = np.frombuffer(base[3], dtype=np.uint8)
+        if cdl_acc is None:
+            cdl_acc = np.fromfile(cdlp, dtype=np.uint8) if os.path.exists(cdlp) else np.zeros(len(cdl), dtype=np.uint8)
+        cdl_acc |= cdl
+        cdl_acc.tofile(cdlp)
+
+    def one(j, name):
+        """Play a unit; its record, or None for the original of a job with moved ROMs."""
+        t0 = time.time()
+        key = key_of(j)
+        if name == "base":
+            found = store.get(key) if store else None
+            if found is not None and not a.fresh_base:      # only without moved ROMs: nothing to play
+                base, how, d = found, "stored", []
+            else:
+                base = play("base", j)
+                d = result_diff(found, base) if found is not None else []
+                how = "played, as stored" if found is not None and not d else "played"
+                if store and (found is None or d):
+                    store.put(key, base)
+            if base[0].get("unmet"):
+                print("%s base FAILED: %s" % (j["id"], "; ".join(base[0]["unmet"])), flush=True)
+            if d:                       # the store must never give another result than the ROM does
+                print("%s base: PLAYED AGAIN AND NOT AS STORED: %s" % (j["id"], ", ".join(d)), flush=True)
+            log_code(base)
+            if names_b:
+                here.put(key, base)
+                with open(note(j, ".tmp"), "w", encoding="utf-8") as f:
+                    json.dump({"base": how, **({"store_differs": d} if d else {})}, f)
+                os.replace(note(j, ".tmp"), note(j, ".how"))
+                return None
+            if a.keep_frames:
                 keep_frames(out, "base", j["id"], base)
-            cdl = np.frombuffer(base[3], dtype=np.uint8)
-            if cdl_acc is None:
-                cdl_acc = np.fromfile(cdlp, dtype=np.uint8) if os.path.exists(cdlp) else np.zeros(len(cdl), dtype=np.uint8)
-            cdl_acc |= cdl
-            cdl_acc.tofile(cdlp)
-            rec["wall"] = round(time.time() - t0, 1)
-            append_record(resf, rec)
-            if _test_hook("JOBCMP_TEST_EXIT"):
-                # end the process with a non-zero status after this job, as a crash would. The
-                # emulator is closed first: a process that exits with the core still open
-                # (os._exit, TerminateProcess) can be left hanging in its termination on Windows.
-                rc = 3
+            return {"id": j["id"], "a": base[0], "base": how, **({"store_differs": d} if d else {}), "wall": round(time.time() - t0, 1)}
+        if j["id"] in play_base:
+            base = here.get(key)
+            with open(note(j, ".how"), encoding="utf-8") as f:
+                how = json.load(f)
+        else:
+            base, how = store.get(key) if store else None, {"base": "stored"}
+            if name == next(n for n in names_b if n in missing(recs, j["id"], names_b)) and base is not None:
+                log_code(base)
+        if base is None:                # the stored result was damaged
+            base, how = play("base", j), {"base": "played"}
+            log_code(base)
+            if store:
+                store.put(key, base)
+        b = play(name, j)
+        if b[0].get("unmet"):
+            print("%s %s FAILED: %s" % (j["id"], name, "; ".join(b[0]["unmet"])), flush=True)
+        c = compare(base[1], b[1], base[2], b[2])
+        if differs(c) or a.keep_frames:
+            keep_frames(out, name, j["id"], b)
+            keep_frames(out, "base", j["id"], base)
+        print("%s %s %s" % (j["id"], name, line(c)), flush=True)
+        return {"id": j["id"], "a": base[0], **how, "part": [name], name: dict(c, b=b[0]), "wall": round(time.time() - t0, 1)}
+    try:
+        while units and not os.path.exists(os.path.join(out, "STOP")):
+            later, took = [], False
+            for i, (j, name) in enumerate(units):
+                ok = ready(j, name)
+                if ok is None:
+                    continue
+                if not ok:
+                    later.append((j, name))
+                    continue
+                if not claim(out, "%s@%s" % (j["id"], name), a.worker):
+                    continue
+                took = True
+                try:
+                    rec = one(j, name)
+                except Exception as e:      # noqa: BLE001  one failed job must not end the list
+                    append_record(resf, {"id": j["id"], "error": repr(e)[:300]})
+                    if name == "base":
+                        open(note(j, ".failed"), "w").close()
+                    print("ERROR", j["id"], repr(e)[:200], flush=True)
+                    if isinstance(e, RuntimeError) and "timeout" in str(e):
+                        return rc
+                    rec = None
+                if rec:
+                    append_record(resf, rec)
+                    if _test_hook("JOBCMP_TEST_EXIT"):
+                        # end the process with a non-zero status after this job, as a crash would. The
+                        # emulator is closed first: a process that exits with the core still open
+                        # (os._exit, TerminateProcess) can be left hanging in its termination on Windows.
+                        return 3
+                later += units[i + 1:]      # from the start again: a longer job may be ready by now
                 break
+            units = later
+            if units and not took:
+                time.sleep(0.3)
     finally:
         if m is not None:
             m.close()
@@ -799,9 +899,16 @@ def worker(a):
 
 def keep_frames(out, name, jid, result):
     import numpy as np
-    np.save(os.path.join(out, name, jid + ".npy"), result[1])
-    with open(os.path.join(out, name, jid + ".spcio.txt"), "w", encoding="utf-8") as f:
+    p = os.path.join(out, name, jid)
+    tmp = "%s.%d" % (p, os.getpid())            # two workers may keep the original's frames of a job at once
+    np.save(tmp + ".npy", result[1])
+    with open(tmp + ".spcio.txt", "w", encoding="utf-8") as f:
         f.write(result[2])
+    for ext in (".npy", ".spcio.txt"):
+        try:
+            os.replace(tmp + ext, p + ext)
+        except PermissionError:                 # the other one is writing the same bytes just now
+            os.remove(tmp + ext)
 
 
 def line(c):
@@ -830,9 +937,9 @@ def run(a):
     js = load_list(a.list)
     if a.ids:
         want = want_ids(a.ids)
-        missing = want - {j["id"] for j in js}
-        if missing:
-            raise SystemExit("not in %s: %s" % (a.list, ", ".join(sorted(missing))))
+        unknown = want - {j["id"] for j in js}
+        if unknown:
+            raise SystemExit("not in %s: %s" % (a.list, ", ".join(sorted(unknown))))
         js = [j for j in js if j["id"] in want]
     roms = {"base": a.a, **parse_b(a.b)}
     with open(a.a, "rb") as f:
@@ -843,22 +950,35 @@ def run(a):
         if j.get("port2", "none") not in mesen.PORT2_KINDS:
             raise SystemExit("job %s: port2 %r" % (j["id"], j["port2"]))
     os.makedirs(a.out, exist_ok=True)
-    settle_manifest(a.out, make_manifest(roms, js, a.states),
+    settle_manifest(a.out, make_manifest(roms, js, a.states, a.wait_states),
                     [x for x in (a.adopt or "").split(",") if x], a.redo)
     claims = os.path.join(a.out, "claims")          # of a run that has ended
     shutil.rmtree(claims, ignore_errors=True)
     os.makedirs(claims, exist_ok=True)
     recs = results(a.out)
-    todo = [j for j in js if not recs.get(j["id"], ([], []))[0]]
+    names_b = [n for n in roms if n != "base"]
+    left_of = {j["id"]: missing(recs, j["id"], names_b) for j in js}
+    todo = [j for j in js if left_of[j["id"]]]
+    # the original is played for the jobs it has no stored result of
+    man = load_manifest(a.out)
+    st = None if a.no_store else BaseStore(store_dir(), man["roms"]["base"]["rom"], man["emulator"], man["harness"])
+    base_state = lambda j: man["states"].get("base/" + os.path.basename(j["state"])) if j.get("state") and not j.get("sram") else None
+    play_base = [j["id"] for j in todo if st is None or a.fresh_base or not os.path.exists(st.path(st.key(j, base_state(j))))]
+    with open(os.path.join(a.out, "play_base.json"), "w", encoding="utf-8") as f:
+        json.dump(play_base, f)
+    shutil.rmtree(os.path.join(a.out, "original"), ignore_errors=True)
+    os.makedirs(os.path.join(a.out, "original"))
     t0 = time.time()
     base = command("emu jobcmp", "worker", a.list, a.out, "--states", a.states, "--a", a.a)
     for s in a.b:
         base += ["--b", s]
-    for flag, on in (("--keep-frames", a.keep_frames), ("--no-warm", a.no_warm), ("--fresh-base", a.fresh_base), ("--no-store", a.no_store)):
+    for flag, on in (("--keep-frames", a.keep_frames), ("--no-warm", a.no_warm), ("--fresh-base", a.fresh_base), ("--no-store", a.no_store),
+                     ("--wait-states", a.wait_states)):
         base += [flag] if on else []
     if a.ids:
         base += ["--ids", a.ids]
-    tasks = list(range(min(a.workers or default_workers(), len(todo))))
+    units = sum(len(v) for v in left_of.values()) + (len(play_base) if names_b else 0)
+    tasks = list(range(min(a.workers or default_workers(), units)))
     if tasks:
         print("%d job(s), %d frames per ROM, %d worker(s)" % (len(todo), sum(j["frames"] for j in todo), len(tasks)), flush=True)
     running, rc, respawned = {}, 0, {}
@@ -886,18 +1006,21 @@ def run(a):
                 else:
                     print("worker %d: gave up after %d restart(s)" % (i, n), flush=True)
                     rc = rc or p.returncode
+    shutil.rmtree(os.path.join(a.out, "original"), ignore_errors=True)
+    if a.wait_states:
+        add_states(a.out, roms, js, a.states)
     if respawned:
         print("restarted: %s" % ", ".join("worker %d %dx" % kv for kv in respawned.items()), flush=True)
-    a.expect, a.partial, a.other_rom = None, False, False
+    a.expect, a.partial, a.other_rom, a.write_expect = None, False, False, None
     srec = summary(a)
     recs = results(a.out)
     new = [recs[j["id"]][0][-1] for j in todo if recs.get(j["id"], ([], []))[0]]
     if new:
-        n = sum(sum(x[k]["len_b"] for k in roms if k != "base") + (0 if x["base"] == "stored" else x_frames(x, js)) for x in new)
+        n = sum(sum(x[k]["len_b"] for k in left_of[x["id"]] if k != "base" and k in x) + (0 if x["base"] == "stored" else x_frames(x, js)) for x in new)
         wall = time.time() - t0
         print("%d job(s) in %.0f s: %d frames played, %.0f per second; the original's result was stored for %d of them"
               % (len(new), wall, n, n / wall, sum(x["base"] == "stored" for x in new)), flush=True)
-    left = [j["id"] for j in js if not recs.get(j["id"], ([], []))[0]]
+    left = [j["id"] for j in js if missing(recs, j["id"], names_b)]
     if left:
         # a job that raised a Python error, or those of a worker that gave up: the same command
         # runs them, as jobs with a result are skipped
@@ -1037,6 +1160,13 @@ def summary(a):
     wrong("the original's stored result was not what it did when played again", [i for i in order for x in recs.get(i, ([],))[0] if x.get("store_differs")])
     for fn, *_ in (man or {}).get("adopted", ()):
         print("note: %s changed while this folder was filled, and was adopted (--adopt)" % fn)
+    if a.write_expect and not bad:
+        if len(names) != 1:
+            raise SystemExit("summary --write-expect: give --b NAME")
+        with open(a.write_expect, "w", encoding="utf-8", newline="\n") as f:
+            f.write("# rom %s\n# id\t%s\n" % (man["roms"][names[0]]["rom"], "\t".join(["frames"] + [k for k, _ in CHANNELS] + ["spcio"])))
+            f.writelines("\t".join([i] + list(result_row(recs[i][0][0][names[0]]))) + "\n" for i in order)
+        print("%s: %d row(s) written" % (a.write_expect, len(order)))
     for w, ids in bad:
         print("PROBLEM: %s%s" % (w, ": %d job(s): %s" % (len(ids), ", ".join(ids)) if ids else ""))
     if sample:
@@ -1104,7 +1234,7 @@ def diff(a):
     def strip(x):
         """A record without its times and without where the original's result came from."""
         if isinstance(x, dict):
-            return {k: strip(v) for k, v in x.items() if k not in ("wall", "base")}
+            return {k: strip(v) for k, v in x.items() if k not in ("wall", "base", "part")}
         return x
     both = sorted(set(ra) & set(rb))
     bad = [i for i in both if [strip(x) for x in ra[i][0]] != [strip(x) for x in rb[i][0]]]
@@ -1231,6 +1361,8 @@ def main(argv=None):
         p.add_argument("--fresh-base", action="store_true", help="play the original too, although its results are stored, and "
                        "fail when they are not the stored ones")
         p.add_argument("--no-store", action="store_true", help="neither use nor write stored results of the original")
+        p.add_argument("--wait-states", action="store_true", help="the start states of the moved ROMs are being made: play a "
+                       "job when its state is there (OUT/STOP ends the wait)")
         if cmd == "run":
             p.add_argument("--sample", action="store_true", help="the jobs of the profile's sample ([emulator] sample)")
             p.add_argument("--workers", type=int, help="emulator processes at once (about 200 MB each; default: processors - 2)")
@@ -1249,6 +1381,8 @@ def main(argv=None):
     p.add_argument("--b", action="append", default=[], help="only this ROM name")
     p.add_argument("--expect", help="expected-results file (one ROM B: give --b NAME when there are several), or `auto`: "
                    "LIST_NAME.tsv beside the list, or beside every list a sample is taken from")
+    p.add_argument("--write-expect", metavar="FILE", help="write the rows as an expected-results file (one ROM B; look at every "
+                   "row that is not all `=` first). Nothing is written when anything is wrong")
     p.add_argument("--other-rom", action="store_true", help="allow --expect rows recorded on another build of the moved ROM: "
                    "a changed row then needs a look, not always a fix")
     p.add_argument("--ids", help="check only these jobs (comma-separated, or @FILE); the output says PARTIAL")
