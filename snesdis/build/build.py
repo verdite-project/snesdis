@@ -33,6 +33,10 @@
                       map (tools/dis/shiftcheck.py), writes <build>/shift-report.txt,
                       <build>/shift-map.tsv and <build>/shift-fields.tsv, and fails on anything
                       it cannot explain.
+                      shuffle=SEED puts the blocks of every area (routines, typed tables, codec ranges) in another
+                      order, given by the number SEED. It adds no byte, so it needs no free space, and it parts
+                      neighbours as padding does (snesdis/build/shuffle.py). With it: keep=N, every byte moves by a
+                      multiple of N; labels, also cut at each name in untyped data.
                       areas=A+B limits the changes to the named memory areas (BANK_C1+BANK_C6);
                       at=DF:6000+DF:67A0 limits padding to items starting at those addresses.
                       A fill run that ends an object is taken only when db/unread_fill.txt marks
@@ -40,7 +44,8 @@
                       code/data log of the original instead, cdl=none takes no such run.
     --moved [NAME=SPEC ...]
                       several shifted ROMs side by side, by default rot=rotate and pad=pad=16,data=16, in
-                      <build-dir>-NAME; the last line speaks for all of them
+                      <build-dir>-NAME; the last line speaks for all of them. When the default pad moves nothing
+                      (no bank has free space), shuffle=1 is built in its place, in <build-dir>-shuffle
     --mod             modified build (docs/database.md): take the asset tree as it is, accept codec
                       ranges that differ from the ROM in content and size (what follows moves, the
                       references follow the link), fix the header checksum, print a report of what
@@ -89,6 +94,7 @@ from snesdis.model import analysis
 from snesdis.source import gen
 from snesdis.build import overlays
 from snesdis.build import shiftcheck
+from snesdis.build import shuffle
 from snesdis.build import unreadfill
 from snesdis.build import modbuild
 from snesdis.build import assettree
@@ -808,6 +814,14 @@ def parse_shift(spec):
             out["rotate"] = int(part[7:], 0)
             if out["rotate"] < 2:
                 raise SystemExit("--shift: rotate=N moves by multiples of N, 2 or more (256 keeps the low byte of every address)")
+        elif part.startswith("shuffle="):
+            out["shuffle"] = int(part[8:], 0)
+        elif part.startswith("keep="):
+            out["keep"] = int(part[5:], 0)
+            if out["keep"] < 2:
+                raise SystemExit("--shift: keep=N moves by multiples of N, 2 or more")
+        elif part == "labels":
+            out["labels"] = True
         elif part.startswith("at="):
             out["at"] = set(c816.parse_addr(x) for x in part[3:].split("+"))
         elif part == "cdl=none":
@@ -822,9 +836,14 @@ def parse_shift(spec):
             k, v = part.split("=", 1)
             out[k] = int(v, 0)
         elif part:
-            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, areas=A+B, at=ADDR+ADDR, cdl=FILE)" % part)
+            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, shuffle=SEED, keep=N, labels, areas=A+B, "
+                             "at=ADDR+ADDR, cdl=FILE)" % part)
     if out.get("rotate", True) is not True and (out.get("pad") or out.get("data")):
         raise SystemExit("--shift: rotate=N does not go with pad or data, which move by other distances")
+    if "shuffle" in out and any(k in out for k in ("rotate", "pad", "data", "at")):
+        raise SystemExit("--shift: shuffle is a layout of its own; it goes with keep=N, labels and areas=, not with rotate, pad, data or at")
+    if "shuffle" not in out and ("keep" in out or "labels" in out):
+        raise SystemExit("--shift: keep=N and labels go with shuffle=SEED")
     if "cdl_bytes" not in out and not out.pop("cdl_none", False):
         # the fill runs that end an object and the comparison runs never read (tools/dis/unreadfill.py)
         out["unread"] = unreadfill.unread_set()
@@ -857,6 +876,8 @@ def shift_report(prog, g, built, build_dir, quiet):
         else:
             lines.append("  %-10s %-11s %s" % (area, what, ("%d byte(s) moved %s" % (
                 n, "to the end" if g.shift.get("rotate") is True else "behind the piece that followed them")) if n else ""))
+    if g.shuffled:
+        lines += shuffle.report(g)
     lost = getattr(g, "pads_lost", [])
     if lost:
         lines.append("  padding planned at %d offset(s) where no item starts (left out): %s" % (
@@ -909,13 +930,14 @@ def shift_report(prog, g, built, build_dir, quiet):
                   " ".join(fa(a) for a in edge_open[:8]), " and %d more" % (len(edge_open) - 8) if len(edge_open) > 8 else ""))
     for l in lines if not quiet or not ok else lines[first_check:first_check + 1]:
         print(l)
-    idle = ok and not res.count["moved"] and any((g.shift or {}).get(k) for k in ("pad", "data", "rotate"))
+    idle = ok and not res.count["moved"] and (g.shuffled or any((g.shift or {}).get(k) for k in ("pad", "data", "rotate")))
     print("SHIFTED BUILD %s: %s (%d bytes moved; details in %s)" % (
         "NOT SHIFTED" if idle else "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc") if ok and not idle else unchecked(output("sfc"))), ROOT).replace("\\", "/"),
         res.count["moved"], os.path.relpath(os.path.join(build_dir, "shift-report.txt"), ROOT).replace("\\", "/")))
     tight = [a for (a, what, _n, _need, _room) in g.shift_report if what == "no room"]
     if tight:
-        print("not shifted for want of room: %s (a `filler <range>` line in db/seeds.txt names unused space)" % " ".join(tight))
+        print("not shifted for want of room: %s (a `filler <range>` line in db/seeds.txt names unused space; "
+              "--shift shuffle=1 needs none)" % " ".join(tight))
     if by is not True:
         code = {a[0] for a in g.areas if any(g._reg_has_code[r.off] and not getattr(r, "fixed", False) for r in a[5])}
         stuck = [a for (a, what, _n, _need, _room) in g.shift_report if what == "not rotated"]
@@ -923,7 +945,7 @@ def shift_report(prog, g, built, build_dir, quiet):
             print("not moved, for want of free space or of three places to cut a multiple of %d apart: %s%d area(s) without code" % (
                 by, "".join(a + " " for a in stuck if a in code) + ("and " if code & set(stuck) else ""), len(set(stuck) - code)))
     if idle:
-        print("NOTHING MOVED: this ROM has the layout of the original, so it proves nothing about relocation")
+        print(NOTHING + "this ROM has the layout of the original, so it proves nothing about relocation")
         print(NOTHING_MOVED)
         return 1
     if ok and not res.count["moved"]:
@@ -937,13 +959,16 @@ def shift_report(prog, g, built, build_dir, quiet):
     return 0 if ok else 1
 
 
-NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding needs free space in the bank (--shift rotate needs none), "
-                 "and a `unit` or `fixed` line keeps its bytes together")
+NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding needs free space in the bank (--shift rotate and shuffle=1 need "
+                 "none), and a `unit` or `fixed` line keeps its bytes together")
+NOTHING = "NOTHING MOVED: "
+MOVED = {"rot": "rotate", "pad": "pad=16,data=16"}              # the moved ROMs that are built when none are named
+INSTEAD = {"pad": ("shuffle", "shuffle=1")}                     # and what takes the place of one of them that moves nothing
 
 
 def moved(args):
     """The builds of --moved, each a process of its own; their output one after the other, and a line for all."""
-    kinds = dict(x.split("=", 1) for x in args.moved) or {"rot": "rotate", "pad": "pad=16,data=16"}
+    kinds = dict(x.split("=", 1) for x in args.moved) or dict(MOVED)
     more = ["--jobs", str(max(1, args.jobs // len(kinds)))]
     for flag, on in (("--strict-assets", args.strict_assets), ("--no-assets", args.no_assets), ("--clean", args.clean), ("--map", args.map), ("-q", args.q)):
         more += [flag] if on else []
@@ -952,15 +977,27 @@ def moved(args):
     for m in args.move:
         more += ["--move", m]
 
-    def one(name):
-        return subprocess.run(command("build", "--build-dir", "%s-%s" % (args.build_dir, name), "--shift", kinds[name], *more),
+    def run(name, spec):
+        return subprocess.run(command("build", "--build-dir", "%s-%s" % (args.build_dir, name), "--shift", spec, *more),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+
+    def one(name):
+        r = run(name, kinds[name])
+        if args.moved or name not in INSTEAD or not r.returncode or NOTHING not in r.stdout:
+            return name, kinds[name], r, None
+        return (*INSTEAD[name], run(*INSTEAD[name]), name)
     with ThreadPoolExecutor(len(kinds)) as pool:
-        done = dict(zip(kinds, pool.map(one, kinds)))
-    for name, r in done.items():
-        print("== %s (%s)\n%s" % (name, kinds[name], r.stdout.rstrip()))
+        built = list(pool.map(one, kinds))
+    done = {name: r for name, _spec, r, _for in built}
+    swapped = []
+    for name, spec, r, instead_of in built:
+        print("== %s (%s)\n%s" % (name, spec, r.stdout.rstrip()))
+        if instead_of:
+            swapped.append("%s (%s) moves nothing, for no bank has free space: %s-%s (%s) was built in its place" % (
+                instead_of, kinds[instead_of], os.path.relpath(args.build_dir, ROOT).replace("\\", "/"), name, spec))
+    print("".join("note: %s\n" % s for s in swapped), end="")
     bad = [n for n, r in done.items() if r.returncode]
-    good = [n for n in kinds if n not in bad]
+    good = [n for n in done if n not in bad]
     print("MOVED BUILDS %s" % ("OK: " + ", ".join(good) if not bad else "FAILED: " + ", ".join(bad) + (" (OK: %s)" % ", ".join(good) if good else "")))
     return 1 if bad else 0
 
