@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-test of the shifted-build check (tools/dis/shiftcheck.py) on a small made-up program.
 
-    python tools/snesdis/build/shiftcheck_test.py        (or: shiftcheck.py selftest)     needs no ROM
+    python toolkit/snesdis/build/shiftcheck_test.py        (or: shiftcheck.py selftest)     needs no ROM
 
 The program: three pieces of bank C1 (code A, table B, code C), a codec range in bank C2, and a
 program for RAM that is stored compressed in bank C3. The layout moves A behind C. The expected new

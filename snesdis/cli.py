@@ -12,10 +12,20 @@ import sys
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
 PARENT = os.path.dirname(PACKAGE)
 
+
+def game():
+    """Root of the game these tools work for, None in a checkout of the toolkit alone. The package is in <root>/toolkit/, or
+    anywhere when the game's tools/snesdis.py was told so; that file names the root."""
+    for d in (os.environ.get("SNESDIS_GAME"), os.path.dirname(PARENT)):
+        if d and os.path.isfile(os.path.join(d, "game.toml")):
+            return os.path.abspath(d)
+    return None
+
+
 # command -> (module, thin file under tools/, what it does)
 COMMANDS = {
     "new": ("kit.new", None, "start a game: read the ROM's header, write the profile, the first db/ and a Makefile"),
-    "kit": ("kit.vendor", "kit.py", "the copy of this package in a game: verify, sync"),
+    "kit": ("kit.link", "kit.py", "the toolkit as a submodule of a game: verify, sync, link"),
     "setup": ("toolchain", "setup.py", "fetch and build the pinned assembler and linker"),
     "trace": ("trace.run", "dis/trace.py", "find the code from the seeds, with register widths"),
     "dispatch": ("trace.dispatch", "dis/dispatch.py", "jumps with unknown targets, lines for them, and how much code is not traced"),
@@ -60,7 +70,7 @@ COMMANDS = {
 
 WRAPPER = '''"""Thin command: %s.
 
-The same as `python -m snesdis %s` (the code: tools/snesdis/%s)."""
+The same as `python -m snesdis %s` (the code: toolkit/snesdis/%s)."""
 import os
 import sys
 
@@ -71,6 +81,32 @@ from snesdis import cli           # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(cli.run("%s", sys.argv[1:]))
+'''
+
+
+# tools/snesdis.py of a game: with a __path__ this file is the package, for the thin commands and for the game's own scripts
+LINK = '''"""The package `snesdis` for everything in tools/: it lies in toolkit/, a git submodule with
+https://github.com/verdite-project/snesdis at a fixed commit.
+
+`python tools/snesdis.py` lists its commands. For work on the toolkit itself, SNESDIS_TOOLKIT=<folder of
+a checkout> takes the package from there instead."""
+import os
+import sys
+
+GAME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOLKIT = os.path.abspath(os.environ.get("SNESDIS_TOOLKIT") or os.path.join(GAME, "toolkit"))
+if not os.path.isfile(os.path.join(TOOLKIT, "snesdis", "cli.py")):
+    if os.environ.get("SNESDIS_TOOLKIT"):
+        raise SystemExit("SNESDIS_TOOLKIT: no checkout of the toolkit in %s" % TOOLKIT)
+    if not os.path.exists(os.path.join(GAME, ".git")):
+        raise SystemExit("toolkit/ is empty: a downloaded ZIP does not hold it. Use: git clone --recursive")
+    raise SystemExit("toolkit/ is empty. Run: git submodule update --init")
+os.environ["SNESDIS_GAME"] = GAME
+__path__ = [os.path.join(TOOLKIT, "snesdis")]
+
+if __name__ == "__main__":
+    from snesdis import cli
+    sys.exit(cli.main(sys.argv[1:]))
 '''
 
 
@@ -85,7 +121,7 @@ def wrapper(name):
 
 def wrappers():
     """{path under tools/: text}"""
-    return {path: wrapper(name) for name, (_, path, _w) in COMMANDS.items() if path}
+    return {"snesdis.py": LINK, **{path: wrapper(name) for name, (_, path, _w) in COMMANDS.items() if path}}
 
 
 def command(name, *args):

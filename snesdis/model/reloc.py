@@ -15,7 +15,7 @@ Output : db/modules/<module>/context.auto.txt -- D and DB per run of instruction
 
 Run it after the code map or the entry contexts change (trace.py, new `entry` lines, a context.txt
 entry at a routine start). The propagation crosses modules, so it always rewrites every module.
-See tools/snesdis/model/regs.py for the method.
+See toolkit/snesdis/model/regs.py for the method.
 """
 import os
 import re
@@ -40,9 +40,9 @@ ROOT = dbmod.ROOT
 AUTO_CTX = "context.auto.txt"
 AUTO_OPS = "operands.auto.txt"
 AUTO_DATA = "data.auto.txt"
-HEAD_DATA = ("# Pointer fields derived by tools/dis/reloc.py (tools/snesdis/model/ptrs.py) -- do not edit.\n"
+HEAD_DATA = ("# Pointer fields derived by tools/dis/reloc.py (toolkit/snesdis/model/ptrs.py) -- do not edit.\n"
              "# Words/longs inside data or codec ranges that the generator writes as label references.\n")
-HEAD_OPS = ("# Operand expressions derived by tools/dis/reloc.py (tools/snesdis/model/ptrs.py) -- do not edit.\n"
+HEAD_OPS = ("# Operand expressions derived by tools/dis/reloc.py (toolkit/snesdis/model/ptrs.py) -- do not edit.\n"
             "# A hand-written operands.txt line for the same address always wins. After `#`: the evidence.\n")
 HEAD = ("# Register contexts derived by tools/dis/reloc.py -- do not edit; generated from the code map.\n"
         "# Hand-written context.txt in this directory always wins over these lines.\n"

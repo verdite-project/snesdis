@@ -27,8 +27,8 @@ CC65_SHA256 = "157b8051aed7f534e5093471e734e7a95e509c577324099c3c81324ed9d0de77"
 CC65_ROOT = "cc65-2.19"                       # top directory inside the archive
 PROGRAMS = ("ca65", "ld65")
 
-# where the assembler and the emulator are put: ext/ beside the package (tools/ext in a game), or $SNESDIS_EXT
-EXT_ROOT = os.path.abspath(os.environ.get("SNESDIS_EXT") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ext"))
+# where the assembler and the emulator are put: tools/ext of the game, ext/ of a checkout of the toolkit alone, or $SNESDIS_EXT
+EXT_ROOT = os.path.abspath(os.environ.get("SNESDIS_EXT") or os.path.join(*((cli.game(), "tools") if cli.game() else (cli.PARENT,)), "ext"))
 EXT = os.path.join(EXT_ROOT, "cc65")
 EXE = ".exe" if os.name == "nt" else ""
 

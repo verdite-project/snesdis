@@ -8,7 +8,7 @@ from snesdis import cli
 from snesdis.tests import toyrom
 
 SUBCOMMANDS = {
-    "kit": ("sync", "verify"),
+    "kit": ("sync", "verify", "commands", "link"),
     "shiftcheck": ("coverage", "selftest"),
     "emu coverage": ("merge", "sync", "show", "report"),
     "emu inputs": ("compact", "frames"),

@@ -41,6 +41,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from snesdis import cli
 from snesdis.cli import command
 from snesdis.codec import registry as codecreg
 from snesdis import profile as gameprofile
@@ -69,12 +70,14 @@ def tools_stamp():
     h.update(b"record %d\n" % RECORD_VERSION)
 
     def add(p):
-        h.update(os.path.relpath(p, ROOT).replace("\\", "/").encode() + b"\n")
+        h.update((src + p[len(top):]).replace("\\", "/").encode() + b"\n")
         with open(p, "rb") as fh:
             h.update(fh.read().replace(b"\r\n", b"\n"))
 
     for src in codecreg.current().sources:
         top = os.path.join(ROOT, *src.split("/"))
+        if src.startswith("toolkit/"):                      # the toolkit in use, which SNESDIS_TOOLKIT may have moved
+            top = os.path.join(cli.PARENT, *src.split("/")[1:])
         if os.path.isfile(top):
             add(top)
         elif not os.path.isdir(top):

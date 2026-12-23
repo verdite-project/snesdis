@@ -8,4 +8,6 @@ if sys.path and os.path.abspath(sys.path[0] or ".") == HERE:
 
 if __name__ == "__main__":
     from snesdis import cli
+    if cli.game():                              # a plug-in of the game may import what lies in tools/
+        sys.path.insert(1, os.path.join(cli.game(), "tools"))
     sys.exit(cli.main(sys.argv[1:]))
