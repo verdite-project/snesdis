@@ -17,6 +17,7 @@ A source is relocatable when code and data can move and every address follows. T
 python tools/build.py --build-dir build/rot --shift rotate              # the first file of each bank goes to its end
 python tools/build.py --build-dir build/pad --shift pad=16,data=16      # 16 bytes before routines and data, where there is room
 python tools/build.py --build-dir build/x --moved                      # both at once, in build/x-rot and build/x-pad; one last line for both
+python tools/build.py --build-dir build/shf --shift shuffle=1           # routines and tables of each bank in another order: needs no room
 python tools/build.py --build-dir build/one --shift rotate,areas=BANK_C1     # one bank: to narrow a fault down
 python tools/build.py --build-dir build/at  --shift pad=16,at=C6:4000        # one place
 python tools/build.py --build-dir build/r256 --shift rotate=256              # everything moves by a multiple of 256: see "Fault or timing?"
@@ -26,7 +27,7 @@ python tools/dis/shiftcheck.py coverage build/rot build/pad             # addres
 `shift-report.txt` in the build directory has the areas, what moved, the fields by kind, and the plain numbers that look like addresses
 (`raw`): read it, not only the last line. `SHIFTED BUILD OK` says that every original byte is placed or is
 filler, every changed byte lies in an address field, and every address field, changed or not, holds the new place of what the original value
-meant. With `WARNING: nothing moved` it says nothing at all: a full ROM has no room for padding, and only `rotate` tests it. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
+meant. With `WARNING: nothing moved` it says nothing at all: a full ROM has no room for padding, and only `rotate` and `shuffle` test it. That expected value is computed from the original bytes and the layout map, not from the source. A value it cannot resolve is a failure.
 
 **Room for padding** is the free end of a bank (16 or more equal `$00`/`$FF` bytes), then runs of 32 or more inside it. Such bytes can also be the end of a table, and nothing in the
 ROM tells the two apart. So each run is judged, and the first line that fits decides:
@@ -50,7 +51,31 @@ alone, and any build that parts the halves is an error. Without the line the bui
 
 A bank without room does not move, and a bank that is one file does not rotate. The build says `not shifted for want of room` for the first,
 and fails with `NOTHING MOVED` when no byte moved at all, but **read how many bytes moved, and in which banks**, before you call a comparison a proof.
-Do both builds: a table cut in two wrongly by the database can stay together in one and fall apart in the other.
+Do both builds: a table cut in two wrongly by the database can stay together in one and fall apart in the other. In a full ROM `shuffle` takes the place of the padded one.
+
+**Another order: `shuffle=SEED`.** It cuts each bank into blocks and puts them in another order. SEED is any number and decides the order: the same number gives the same ROM, another number another
+one, and no block follows the one it followed before. No byte is added, so a full bank moves like any other. A block starts at a routine, at a typed table, a jump table or a codec range (the places where
+padding goes in, and every routine besides), and at named data behind code. These stay in one block:
+
+- code that runs on into what follows, and everything between a short branch and its target, so no branch gets out of reach;
+- a `unit`, the parameters of a service call, a pointer, and what an operand line calls `Label+N`;
+- bytes that nothing names, with what is in front of them: untyped data, filler, code without a label.
+
+These do not move: a `fixed` file; a block that goes on over the end of its file area, whether a `unit` line, running code or untyped data without a name says so; free space at the end of a bank. Under HiROM
+no block goes from one half of a bank to the other, and the one over the middle stays, because the banks `$00-$3F` and `$80-$BF` show only the upper half.
+The addresses change by any distance, odd ones too, so a test of low address bits shows. `align` lines are kept: the build either cuts such a bank only where every distance is a multiple of the number, or leaves the aligned blocks
+where they are, whichever moves more.
+
+| With it | |
+|---|---|
+| `shuffle=1,keep=16` | every byte moves by a multiple of 16 (or another number). Fewer places to cut are left, about one in 16 |
+| `shuffle=1,labels` | cuts also at every name in untyped data. Strict: a table whose second column has a name of its own (`lda Table+2,x`) is parted too, and wants a `unit` line. Use it when the other builds are clean, for banks of data that `data.txt` does not describe yet |
+| `shuffle=1,areas=BANK_C1` | one bank |
+
+`shift-report.txt` says for each bank how many bytes moved, how many blocks there are, and which is the largest. A bank that is one block did not move: name and type what is in it.
+
+`--moved` builds `rot` and `pad`. When `pad` moves nothing at all, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same. When padding moves only some of the banks
+it stays as it is: build `shuffle=1` besides, by hand.
 
 A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM and is not a ROM address. In the banks where that is so
 (`$00-$3F`, `$80-$BF`), operands from `$FF00` with a 16-bit index are taken as such and listed as `neg-index` in the report. For a real table there, write a line in `data.txt`.
@@ -102,6 +127,8 @@ a little before it. Look in A, X and Y for a value that is the *same* address in
 | a jump table that is read past its known end | `tablelen` |
 | a pushed address and `rts` into the middle of something | an operand `.loword(label-1)` and a seed |
 | a base and a computed offset | `unit`, or `fixed` |
+| two typed ranges that are one record or one table, read through one address | `unit` over both |
+| an address one less than a routine, pushed for `rts` (it names the last byte of the code in front of it) | `codetable ... minus1`, not `ptrfield` |
 | a header in front of code, which the loader steps over | `unit` from the header into the code |
 | a test of low address bits | `align` |
 | the processor stopped, or runs in data | go to an earlier frame; `diverge.py` does it by itself |
