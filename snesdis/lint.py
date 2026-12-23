@@ -28,7 +28,7 @@ from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.db import Problem, ROOT
 from snesdis.trace import run as tracemod
-from snesdis.model import analysis
+from snesdis.model import analysis, services
 from snesdis.source import gen
 
 ROUTINE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$")
@@ -37,7 +37,6 @@ LOCAL_RE = re.compile(r"^[a-z][A-Za-z0-9_]*$")
 CAMEL_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
 PASCAL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 CONST_RE = re.compile(r"^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$")
-PLAIN_TYPES = ("bytes", "words", "longs", "text", "fill")      # data types that print numbers
 
 
 def style_checks(database, prog, out):
@@ -78,6 +77,9 @@ def style_checks(database, prog, out):
     for c in database.consts.values():
         if not CONST_RE.match(c.name):
             warn(c, "constant %s: want UPPER_SNAKE" % c.name)
+    for fs in database.forms.values():
+        if not CONST_RE.match(fs[0].name):
+            warn(fs[0], "service %s: want UPPER_SNAKE" % fs[0].name)
 
 
 def misfiled(database, out):
@@ -174,23 +176,6 @@ def align_checks(database, prog, g, out):
             out.append(Problem("warning", f, l, "align %s-%s: the file is `fixed` and never moves" % (fa(s), fa(e))))
 
 
-def dead_ptrfields(database, prog, out):
-    """`ptrfield` lines on bytes that data.txt types as plain numbers: the type wins and the field stays a number,
-    so the address in it does not follow a move."""
-    said = set()
-    for (a, _size, _bank, file, line, _lin) in database.ptrfield_seeds:
-        o = to_off(a)
-        if o is None or o in prog.ptr_fields or (file, line) in said:
-            continue
-        for d in prog.datadefs:
-            if d.args["_off"] <= o < d.args["_end"] and d.type in PLAIN_TYPES:
-                said.add((file, line))
-                out.append(Problem("warning", file, line, "ptrfield %s has no effect: %s:%d types %s-%s as %s; split "
-                                   "that range around the pointer" % (fa(a), os.path.basename(d.file), d.line,
-                                                                      fa(d.start), fa(d.end), d.type)))
-                break
-
-
 def half_banks(prog, g, out):
     """Data in the upper half of a bank that is reached through a mirror which shows only that half ($00-$3F, $80-$BF),
     in a file that a moved or modified build may put into the lower half: one warning for each file and mirror."""
@@ -244,9 +229,9 @@ def main(argv=None):
         context_checks(database, prog, g, style)
     code_overlaps(database, extra)
     align_checks(database, prog, g, extra)
-    dead_ptrfields(database, prog, extra)
     half_banks(prog, g, extra)
     codec_labels_fresh(database, extra)
+    extra += [Problem(*x) for x in services.lint(prog)]
     from snesdis import unrefcheck
     unref_notes = unrefcheck.check(prog, extra, Problem)
     problems = database.problems + prog.problems + extra + style

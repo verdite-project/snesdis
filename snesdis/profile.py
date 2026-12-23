@@ -33,7 +33,7 @@ KEYS = {
     "sram": {"size": (int, 0), "bank": (int, None)},
     "trace": {"trap": (list, []), "max_drop": (float, 1.0)},
     "pointers": {"ffff_is_end": (bool, False), "bank_without_base": (bool, False)},
-    "output": {"expand": (int, 0)},
+    "output": {"expand": (int, 0), "numbers": (int, 0)},
     "plugins": {"codecs": (str, None), "overlays": (str, None), "emulator": (str, None)},
     "emulator": {"boot": (list, []), "wram_exclude": (str, None), "sample": (str, None)},
 }
@@ -89,6 +89,7 @@ class Profile:
         self.ffff_is_end = val["pointers", "ffff_is_end"]
         self.bank_without_base = val["pointers", "bank_without_base"]
         self.expand = val["output", "expand"]
+        self.numbers = val["output", "numbers"]
         self.plugin_files = {k: val["plugins", k] for k in KEYS["plugins"]}
         self.boot, self.wram_exclude, self.sample = (val["emulator", k] for k in ("boot", "wram_exclude", "sample"))
         self._plugins = {}

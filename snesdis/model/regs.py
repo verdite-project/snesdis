@@ -383,7 +383,7 @@ class RegContexts:
             size, bank, code = p.db.copargs.get(canon(off), (0, 0, []))
             after = self._call_state(st, (), off, calls)
             to = [] if size is None else [nxt + size]
-            for (a, n) in code:
+            for (a, n, bank) in code:
                 o = to_off(a)
                 v = int.from_bytes(p.img[o:o + n], "little")
                 to.append(to_off(v if n == 3 else bank << 16 | v))

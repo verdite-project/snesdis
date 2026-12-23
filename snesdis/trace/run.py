@@ -469,12 +469,17 @@ def render(t, img, database):
             lines.setdefault(reg.module, []).append((cs, "immptr %s %s%s%s" % (
                 fa(cs), fa(canon(to_off(target))), "" if slot is None else " slot=$%04X" % slot,
                 "" if img[site + 1] | img[site + 2] << 8 == target & 0xFFFF else " minus1")))
-    for off, (size, code, data, returns) in sorted(t.copargs.items()):
+    for off, (size, code, data, returns, banks) in sorted(t.copargs.items()):
         cs = canon(off)
         reg = database.region_at(cs)
         if (size or not returns) and reg is not None:
-            fields = "".join(" %s%d=%s" % (kind, 8 * w, ",".join(str(at) for (at, n) in fs if n == w))
-                             for kind, fs in (("code", code), ("ptr", data)) for w in (2, 3) if any(n == w for (_at, n) in fs))
+            kinds = {}                          # those of another bank than that of the program: code16@C1=
+            for kind, fs in (("code", code), ("ptr", data)):
+                for w in (2, 3):
+                    for (at, n) in fs:
+                        if n == w:
+                            kinds.setdefault("%s%d%s" % (kind, 8 * w, "@%02X" % banks[at] if at in banks else ""), []).append(str(at))
+            fields = "".join(" %s=%s" % (k, ",".join(v)) for k, v in kinds.items())
             lines.setdefault(reg.module, []).append((cs, "copargs %s +%d bank=%02X%s%s" % (
                 fa(cs), size, t.ibank.get(off, cs >> 16), fields, "" if returns else " end")))
     for mod in database.module_names():

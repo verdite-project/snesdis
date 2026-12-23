@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -89,9 +90,34 @@ def build(force=False):
     cc = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
     if not cc:
         raise SystemExit("no C compiler (gcc / cc / clang) on PATH")
-    if os.path.isdir(EXT):
-        shutil.rmtree(EXT)
-    work = os.path.join(EXT, "build")
+    # in a folder of its own, put in place when it is complete: several builds may start at once in a fresh tree
+    os.makedirs(EXT_ROOT, exist_ok=True)
+    new = tempfile.mkdtemp(prefix="cc65.", dir=EXT_ROOT)
+    try:
+        banner = _build_in(new, cc)
+        _install(new, force)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+    print("built:", banner)
+    print("installed in", EXT)
+
+
+def _install(new, force):
+    """Make the complete folder `new` the toolchain, unless another build was faster."""
+    if is_ready() and not force:
+        return
+    try:
+        if os.path.isdir(EXT):
+            shutil.rmtree(EXT)
+        os.rename(new, EXT)
+    except OSError:
+        if not is_ready():
+            raise
+
+
+def _build_in(ext, cc):
+    """Fetch and compile the programs into the folder ext. Returns what the assembler says of itself."""
+    work = os.path.join(ext, "build")
     os.makedirs(work)
     archive = os.path.join(work, "cc65-%s.tar.gz" % CC65_TAG)
     _download(archive)
@@ -113,20 +139,20 @@ def build(force=False):
     print("compiling %d files with %s" % (len(jobs), cc))
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
         list(ex.map(lambda j: _compile(*j), jobs))
-    os.makedirs(os.path.join(EXT, "bin"))
+    exe = {p: os.path.join(ext, "bin", p + EXE) for p in PROGRAMS}
+    os.makedirs(os.path.join(ext, "bin"))
     for p in PROGRAMS:
-        r = subprocess.run([cc, "-O2", "-o", tool(p)] + objs[p] + objs["common"], capture_output=True, text=True)
+        r = subprocess.run([cc, "-O2", "-o", exe[p]] + objs[p] + objs["common"], capture_output=True, text=True)
         if r.returncode != 0:
             raise SystemExit("link failed: %s\n%s" % (p, r.stderr))
-    shutil.copyfile(os.path.join(srcroot, "LICENSE"), os.path.join(EXT, "LICENSE"))
-    ver = subprocess.run([tool("ca65"), "--version"], capture_output=True, text=True)
+    shutil.copyfile(os.path.join(srcroot, "LICENSE"), os.path.join(ext, "LICENSE"))
+    ver = subprocess.run([exe["ca65"], "--version"], capture_output=True, text=True)
     banner = (ver.stdout + ver.stderr).strip()
-    with open(os.path.join(EXT, "VERSION"), "w") as f:
+    with open(os.path.join(ext, "VERSION"), "w") as f:
         f.write("cc65 %s\nsource %s\nsha256 %s\nbuilt-with %s\n%s\n" % (CC65_TAG, CC65_URL, CC65_SHA256,
                                                                     os.path.basename(cc), banner))
     shutil.rmtree(work)
-    print("built:", banner)
-    print("installed in", EXT)
+    return banner
 
 
 def main(argv=None):

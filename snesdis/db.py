@@ -5,13 +5,14 @@ The loader never raises on bad content: a line it cannot use is skipped and reco
 prints the problems.
 """
 import bisect
-import collections
 import glob
 import os
 import re
 
 from snesdis import profile as gameprofile
 from snesdis.c816 import SOFT_INTERRUPTS, TRAPS, parse_addr, parse_end, parse_num, parse_range, fa, to_off
+from snesdis.model import services
+from snesdis.model.services import Service
 
 ROOT = gameprofile.current().root
 DBDIR = gameprofile.current().db_dir            # <NAME>_DB in the environment: try changes on a copy
@@ -24,11 +25,6 @@ IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # hand-written files of a module directory, in load order
 MODULE_FILES = ("trace.txt", "labels.txt", "comments.txt", "data.txt", "operands.txt", "context.txt",
                 "ram.txt", "structs.txt", "consts.txt", "frames.txt")
-
-
-# one `cop` or `brk` line: parameter bytes; [(offset, size)] of the code and of the data addresses among them; does the program go
-# on behind them; mask of a list in front of them, or 0; None or (1|2, value of the first byte or word); None or the kind of table=
-Service = collections.namedtuple("Service", "size code data returns mask when table")
 
 
 class Problem:
@@ -196,8 +192,11 @@ class DB:
         self.notcode = []           # (start, end)
         self.anybank = []           # (start, end): code that runs in more than one bank
         self.services = {}          # (opcode of COP or BRK, its second byte or None for any) -> [Service]: `cop` and `brk` lines
+        self.service_lines = {}     # (such a key, condition) -> (file, line)
+        self.forms = {}             # (opcode of COP or BRK, its second byte) -> [services.Form]: db/services.txt
         self.copargs = {}           # address of a COP or BRK -> (parameter bytes, None when it does not come back behind them;
-                                    # program bank; [(address, size)] of the code addresses among them): code.txt
+                                    # program bank; [(address, size, bank of a word)] of the code addresses among them): code.txt
+        self.param_ranges = []      # [(start, end)] of the parameter bytes behind them
         self.immslots = []          # (start, end, operand, m, x, minus1): stores of code addresses
         self.ptrfield_seeds = []    # (addr, size, bank, file, line, base bank of a packed pointer (model/packed.py) or None) from `ptrfield`
         self.fillers = []           # (start, end, file, line): unused space, whatever its bytes look like
@@ -229,6 +228,7 @@ class DB:
         self.assets = []
         self.asset_cmds = []        # (codec, command, file, line)
         self._load_modules()
+        self._load_services(os.path.join(dbdir, "services.txt"))
         self._load_trace_file(os.path.join(dbdir, "seeds.txt"), None)
         loaders = {"trace.txt": self._load_trace_file, "labels.txt": self._load_labels,
                    "comments.txt": self._load_comments, "data.txt": self._load_data,
@@ -252,6 +252,7 @@ class DB:
                         xpath, self.dir).replace("\\", "/"))
                     continue
                 loaders[os.path.basename(xpath)](xpath, mod)
+        services.merge(self)
         for mod in self.extra:
             if mod not in self.module_names():
                 self.problem("error", self.extra[mod][0][1], self.extra[mod][0][2], "extra: no module %r" % mod)
@@ -292,6 +293,10 @@ class DB:
         self._load_ram(os.path.join(g, "ram.txt"), None)
         self._load_structs(os.path.join(g, "structs.txt"), None)
         self._load_consts(os.path.join(g, "consts.txt"), None)
+        for f in (f for fs in self.forms.values() for f in fs[:1] if f.name in self.consts):
+            c = self.consts[f.name]
+            if c.value != f.n:
+                self.problem("error", c.file, c.line, "constant %s: services.txt:%d gives this name to number $%02X" % (f.name, f.line, f.n))
         for st in self.structs.values():         # resolve include=Struct
             if isinstance(st.include, str):
                 inc = self.structs.get(st.include)
@@ -483,9 +488,14 @@ class DB:
                     lists = {k: [int(v) for v in kv.get(k, "").split(",") if v] for k in ("code16", "code24", "ptr16", "ptr24")}
                     mask = parse_num(kv.pop("list", "0"))
                     table = kv.pop("table", None)
-                    when = [(n_, parse_num(kv.pop(k))) for k, n_ in (("when8", 1), ("when16", 2)) if k in kv]
+                    when = []
+                    for k in [k for k in kv if k.startswith("when")]:
+                        m_ = re.match(r"^when(8|16)(?:@(\d+))?$", k)
+                        when.append((int(m_[1]) // 8, parse_num(kv.pop(k)), int(m_[2] or 0)) if m_ else (0, 0, 0))
+                    partial = "partial" in pos
+                    pos = [w for w in pos if w != "partial"]
                     ok = pos[2:] in ([], ["end"]) and not set(kv) - set(lists) and table in (None, *lists) and len(when) <= 1 and size is not None and size >= (
-                        2 if table else 0) and all(0 <= v < 1 << 8 * n_ and size >= n_ for n_, v in when) and 0 <= mask <= 0xFFFF and (sig is None or 0 <= sig <= 0xFF) and size is not None and 0 <= size <= 0xFF and all(
+                        2 if table else 0) and all(n_ and 0 <= v < 1 << 8 * n_ and (o_ or size >= n_) for n_, v, o_ in when) and 0 <= mask <= 0xFFFF and (sig is None or 0 <= sig <= 0xFF) and size is not None and 0 <= size <= 0xFF and all(
                         0 <= at <= size - (3 if "24" in k else 2) for k, v in lists.items() for at in v)
                 except ValueError:
                     ok = False
@@ -493,11 +503,12 @@ class DB:
                 if not ok or key[0] in TRAPS or any(s.when == when for s in self.services.get(key, ())):
                     self.problem("error", path, n, "want, once for each number and condition, and not for a [trace] trap: cop|brk <n>|any <parameter bytes> "
                                                    "[code16=<offsets>] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=code16|code24|ptr16|ptr24] "
-                                                   "[when8=<first byte>|when16=<first word>] [end]")
+                                                   "[when8=<first byte>|when16=<first word>] [end] [partial]")
                     continue
                 self.services.setdefault(key, []).append(Service(
                     size, [(at, 2) for at in lists["code16"]] + [(at, 3) for at in lists["code24"]],
-                    [(at, 2) for at in lists["ptr16"]] + [(at, 3) for at in lists["ptr24"]], "end" not in pos, mask, when, table))
+                    [(at, 2) for at in lists["ptr16"]] + [(at, 3) for at in lists["ptr24"]], "end" not in pos, mask, when, table, partial=partial))
+                self.service_lines[key, when] = path, n
             elif cmd == "anybank" and len(t) >= 2:
                 # anybank <range>: this code runs in more than one bank that shows it
                 rg = self._range(t[1], path, n, t[2] if len(t) > 2 else None)
@@ -529,18 +540,20 @@ class DB:
                 size = 2 if pos[0] == "ptr16" else 3
                 for i in range(count):
                     self.ptrfield_seeds.append((a + i * (stride or size), size, bank, path, n, lin))
-            elif cmd == "unit" and len(t) >= 2:
+            elif cmd in ("unit", "filler") and (len(t) == 1 or len(t) > 2 + (len(t) > 2 and t[2].startswith("+"))):
+                self.problem("error", path, n, "want: %s <range>" % cmd)
+            elif cmd == "unit":
                 # unit <range>: data addressed as its start + a computed offset (a tile pool): it must
                 # stay in one piece -- the generator never inserts anything inside it
-                rg = self._range(t[1], path, n)
+                rg = self._range(t[1], path, n, *t[2:])
                 if rg is not None:
                     # across a bank edge: the two ends of the banks lie side by side in the ROM, not in the addresses
                     a, b = to_off(rg[0]), to_off(rg[1] - 1)
                     self.units.append((rg[0], rg[0] + b + 1 - a if None not in (a, b) and b >= a else rg[1], path, n))
-            elif cmd == "filler" and len(t) >= 2:
+            elif cmd == "filler":
                 # filler <range>: unused space nothing reads, also when it is not one run of one byte
                 # (stripes of $00 and $FF with stray bits): a padded shifted build may take room there
-                rg = self._range(t[1], path, n)
+                rg = self._range(t[1], path, n, *t[2:])
                 if rg is not None:
                     self.fillers.append((rg[0], rg[1], path, n))
             elif cmd == "align":
@@ -805,16 +818,41 @@ class DB:
                 pos, kv = _kv(t[2:])
                 try:
                     size, bank = int(pos[0]), int(kv.pop("bank"), 16)
-                    fields = [(a + 2 + int(v), 3 if k.endswith("24") else 2, k) for k, vs in kv.items() for v in vs.split(",")]
+                    fields = [(a + 2 + int(v), 3 if k.partition("@")[0].endswith("24") else 2, k, int(k.partition("@")[2] or "%X" % bank, 16))
+                              for k, vs in kv.items() for v in vs.split(",")]
                 except (ValueError, KeyError):
                     self.problem("error", path, n, "bad copargs line")
                     continue
                 # the parameters stay behind their COP or BRK, and the code that is resumed behind them
                 self.units.append((a, a + 2 + size + ("end" not in pos), path, n))
-                self.copargs[a] = (None if "end" in pos else size, bank, [f[:2] for f in fields if f[2].startswith("code")])
-                self.copfields += [(o, o + s_, s_, bank if s_ == 2 else None, path, n, None) for (o, s_, _k) in fields]
+                self.param_ranges.append((a + 2, a + 2 + size))
+                self.copargs[a] = (None if "end" in pos else size, bank, [(o, s_, b_) for (o, s_, k, b_) in fields if k.startswith("code")])
+                self.copfields += [(o, o + s_, s_, b_ if s_ == 2 else None, path, n, None) for (o, s_, _k, b_) in fields]
             else:
                 self.problem("error", path, n, "unknown code line %r" % s)
+
+    def _load_services(self, path):
+        """db/services.txt: the numbers of COP and BRK that call a service of the game, with names and parameters
+        (docs/database.md, "Service calls"; model/services.py)."""
+        named = {}
+        for n, s in _lines(path):
+            t = s.split()
+            try:
+                f = services.Form(t, path, n)
+                if len(t) < 3 or f.op in TRAPS:
+                    raise ValueError("a [trace] trap is no service")
+            except (ValueError, KeyError, IndexError) as e:
+                self.problem("error", path, n, "%s; %s" % (e, services.WANT))
+                continue
+            key = f.op, f.n
+            old = self.forms.setdefault(key, [])
+            if old and old[0].name != f.name or named.setdefault(f.name, key) != key:
+                self.problem("error", path, n, "%s: a number has one name, and a name one number" % f.name)
+            elif any(o.when == f.when for o in old):
+                self.problem("error", path, n, "%s: a second line for the same number and condition" % f.name)
+            else:
+                old.append(f)
+        self.forms = {k: v for k, v in self.forms.items() if v}
 
     def _load_labels(self, path, mod):
         for n, s in _lines(path):
