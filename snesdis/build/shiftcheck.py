@@ -101,10 +101,12 @@ CONST = "constant"          # RAM, hardware register, record offset, constant: n
 class Field:
     """One value in the original image: `n` bytes at image offset `off` that encode
     part(address of `target` + bias), or for a packed pointer (model/packed.py) its value from the bank `part`. `addr` is the full address the original value names (with the
-    mirror bank it is written with); `anchor` the label the database names in an operand override."""
-    __slots__ = ("site", "off", "n", "kind", "target", "addr", "part", "bias", "anchor")
+    mirror bank it is written with); `anchor` the label the database names in an operand override; `jump` the instruction
+    that goes to the target in its own program bank."""
+    __slots__ = ("site", "off", "n", "kind", "target", "addr", "part", "bias", "anchor", "jump")
 
-    def __init__(self, site, off, n, kind, target, addr, part, bias=0, anchor=None):
+    def __init__(self, site, off, n, kind, target, addr, part, bias=0, anchor=None, jump=None):
+        self.jump = site if kind in ("jump16", "jumptab") else jump
         self.site, self.off, self.n, self.kind = site, off, n, kind
         self.target, self.addr, self.part, self.bias, self.anchor = target, addr, part, bias, anchor
 
@@ -305,7 +307,7 @@ def symbolic_fields(prog, g):
             starts.append(off)                          # lda $0000,y: the register holds the address
             continue
         fields.append(Field(off, off + 1, ins.ln - 1, "number", t, c[0], "rel" if mode in ("r", "rl") else "addr"))
-    banks = {}
+    banks, jumps = {}, {}
     for d in prog.datadefs:
         if d.args.get("_ents") is not None:
             b = int(d.args["bank"], 16) if "bank" in d.args else prog.run_bank(d.args["_off"])
@@ -314,6 +316,9 @@ def symbolic_fields(prog, g):
     for o, tb in prog.table_at.items():
         for i in range(o, o + (tb.end - tb.start), tb.size):
             banks[i] = ("jumptable-1" if tb.minus1 else "jumptable", tb.size, tb.bank)
+            at = to_off(tb.site) if tb.site is not None and tb.size == 2 else None
+            if at in prog.insn and prog.insn[at].op in (0x6C, 0x7C, 0xFC, 0x60):    # not RTL, which takes the bank from the stack
+                jumps[i] = at
     for off in sorted(g.sym_data):
         if off in banks:
             kind, n, bank = banks[off]
@@ -336,7 +341,7 @@ def symbolic_fields(prog, g):
         t = to_off(a)
         if t is None and n == 3 and gameprofile.current().bank_without_base:
             t = to_off(M.with_base(a))                  # stored without the $C0 bits
-        fields.append(Field(off, off, n, kind, t, a, "addr", bias))
+        fields.append(Field(off, off, n, kind, t, a, "addr", bias, jump=jumps.get(off)))
         if off in g.bank_at:
             fields.append(Field(g.bank_at[off], g.bank_at[off], 1, "call-bank", t, a, "bank"))
     return fields, problems, pinned, starts
@@ -437,7 +442,10 @@ def expected(f, lay, res=None):
         if f.n == 1 and not -lim <= disp < lim:
             return "branch target out of reach"
         return disp & mask
-    if f.part == "addr" and f.n == 2 and (new >> 16) != (addr >> 16):
+    own = f.jump is not None and lay.value(f.jump) >> 16 == addr >> 16      # reached in the program bank of the jump
+    if own and lay.new(f.jump) is not None and lay.new(f.jump) >> 16 != new >> 16:
+        return "the jump at %s runs in bank $%02X now, and its target is in bank $%02X" % (fa(canon(f.jump)), lay.new(f.jump) >> 16, new >> 16)
+    if f.part == "addr" and f.n == 2 and (new >> 16) != (addr >> 16) and not own:
         if res is not None and f.off in res.paired:
             res.far_pairs += 1
             return (new + bias) & mask
@@ -632,10 +640,29 @@ def raw_banks(prog, g):
     """Instructions that load, as a plain number, the bank that a moved file left: perhaps the bank byte
     of a pointer to it, which then still names the old bank.
     Only the bank itself is looked for, not its number in a mirror or its place in a table. -> [(offset, bank)]"""
-    left = {r.start >> 16 for r in prog.regions if r.path in g.moves}
+    left = {b for r in prog.regions if r.path in g.moves for b in (r.start >> 16, r.run)}
     return [(o, prog.insn[o].val) for o in prog.insn_offs
             if prog.insn[o].op in (0xA9, 0xA2, 0xA0) and prog.insn[o].val in left
             and o not in g.sym_sites]
+
+
+def stayed_behind(prog, g):
+    """Operands in a moved file that reach data in a file that stayed, or came to another bank, where the code says that the data
+    bank is the bank it runs in: `PHK : PLB` gives the new one now. -> [(offset, address)]"""
+    out = []
+    lay = Layout(g.pieces, prog.value)
+    for r in prog.regions:
+        if r.path in g.moves:
+            i = bisect.bisect_left(prog.insn_offs, r.off)
+            while i < len(prog.insn_offs) and prog.insn_offs[i] < r.offend:
+                o = prog.insn_offs[i]
+                i += 1
+                c = cpu_target(prog, prog.insn[o])
+                t = to_off(c[0]) if c is not None and c[1] == "abs" else None
+                if t is not None and t < M.size and c[0] >> 16 == r.run and o in g.sym_sites and lay.new(t) is not None and \
+                        lay.new(t) >> 16 != lay.new(o) >> 16:
+                    out.append((o, c[0]))
+    return out
 
 
 def far_references(prog, g):

@@ -360,7 +360,7 @@ python tools/build.py --build-dir build/x
 | `--mod [--assets DIR]` | a changed game |
 | `--shift SPEC` | moved code and data ([relocation.md](relocation.md)) |
 | `--moved [NAME=SPEC ...]` | several such ROMs side by side in `<build-dir>-NAME`, by default `rot=rotate` and `pad=pad=16,data=16`, or `shuffle=shuffle=1` for the second when padding moves no code for want of room; the last line, `MOVED BUILDS OK` or `FAILED`, and the exit status speak for all of them (`make moved`) |
-| `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. **Not a proof:** bank numbers that are computed or stand in data are not found |
+| `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. A file with `run=` runs in the same mirror of the new bank (`run=8C` for bank `$CC` gives `$B0` for bank `$F0`), in its upper half, if that mirror shows no more. A `JSR` or `JMP` between a file that moves and one that stays is an error. **Not a proof:** bank numbers that are computed or stand in data are not found |
 
 A build first removes the ROM, the shift map and the reports of the one before. A moved or modified ROM is called `<name>.unchecked.sfc` until its build has passed, and keeps that name
 (as the map does, `shift-map.unchecked.tsv`) when it has not: no comparison takes it by mistake.

@@ -760,7 +760,10 @@ def move_warnings(prog, g):
     """--move: numbers that may be the bank a moved file left. The check of the addresses cannot tell."""
     return ["%s loads #$%02X, the bank a moved file left, as a number: if it is the bank of a pointer into "
             "that file, write it as ^Label (operands.txt)" % (describe_offset(prog, o), b)
-            for (o, b) in shiftcheck.raw_banks(prog, g)] if g.moves else []
+            for (o, b) in shiftcheck.raw_banks(prog, g)] + [
+            "%s reads %s, which did not move with it, in the data bank $%02X, the one the code ran in: wrong if the bank comes from "
+            "PHK, right if it is a number" % (describe_offset(prog, o), fa(a), a >> 16)
+            for (o, a) in shiftcheck.stayed_behind(prog, g)] if g.moves else []
 
 
 def mod_finish(prog, g, plan, built, build_dir, notes, quiet):
@@ -958,7 +961,7 @@ def shift_report(prog, g, built, build_dir, quiet):
     if g.moves:
         print(MOVE_NOTE)
     if raw:
-        print("NOT PROVED: %d number(s) above may still name the old bank of a moved file" % len(raw))
+        print("NOT PROVED: %d place(s) above may still use the old bank of a moved file" % len(raw))
     return 0 if ok else 1
 
 

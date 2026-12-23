@@ -169,10 +169,7 @@ class Generator:
     def _expand(self):
         """Areas for the banks the output has and the original has not, and the files that move there."""
         size = self.out.bank_size
-        new = {}
-        for off in range(M.size, self.out.size, size):
-            a = self.out.canon(off)
-            new[a >> 16] = ["BANK_%02X" % (a >> 16), a, min(size, self.out.size - off), "rom", 0xFF, []]
+        new = {self.out.canon(off) >> 16: (off, {}) for off in range(M.size, self.out.size, size)}     # {bank: (offset, {run bank: [region]})}
         by_path = {r.path: r for r in self.p.regions}
         for path, bank in self.moves.items():
             r = by_path.get(path)
@@ -183,17 +180,34 @@ class Generator:
                     path, bank, " ".join("%02X" % b for b in new)))
             if getattr(r, "fixed", False) or r.image != "rom":
                 raise MoveError("%s cannot move: it is %s" % (path, "`fixed`" if r.image == "rom" else "no part of the ROM"))
-            if r.run != r.start >> 16:
-                raise MoveError("%s cannot move: it runs in bank $%02X, a mirror of its own; only files that are "
-                                "assembled at their canonical address can" % (path, r.run))
-            area = next(a for a in self.areas if r in a[5])
-            area[5].remove(r)
-            to = new[bank]
-            to[5].append(r)
-            r.segment = to[0]
-            if sum(x.offend - x.off for x in to[5]) > to[2]:
-                raise MoveError("%s does not fit into bank $%02X any more" % (path, bank))
-        self.all_areas += new.values()
+            # code that runs in a mirror of its bank keeps the distance: $8C for bank $CC is $B0 for bank $F0
+            run = bank ^ (r.start >> 16) ^ r.run
+            if self.out.rom_off(run << 16 | 0x8000) != self.out.rom_off(bank << 16 | 0x8000):
+                raise MoveError("%s cannot move: it runs in bank $%02X, and $%02X would be no mirror of bank $%02X" % (path, r.run, run, bank))
+            next(a for a in self.areas if r in a[5])[5].remove(r)
+            new[bank][1].setdefault(run, []).append(r)
+        names = {a[0] for a in self.areas}
+        for bank, (off, files) in new.items():
+            # an area for each half of a bank where files run in a mirror that shows the upper half alone
+            room = min(size, self.out.size - off)
+            whole = [run for run in files if self.out.whole_bank(run)] or [bank]
+            half = [run for run in files if not self.out.whole_bank(run)]
+            if len(whole) > 1 or len(half) > 1:
+                raise MoveError("bank $%02X: %s run in different mirrors of it (%s); give each its own bank" % (
+                    bank, " and ".join(rs[0].path for rs in files.values()), " ".join("$%02X" % run for run in files)))
+            for run, at, end in ([(whole[0], 0, 0x8000), (half[0], 0x8000, room)] if half else [(whole[0], 0, room)]):
+                name = "BANK_%02X" % run
+                while name in names:
+                    name += "_new"
+                names.add(name)
+                regs = files.get(run, [])
+                area = [name, run << 16 | (0x8000 if size == 0x8000 else at), end - at, "rom", 0xFF, regs]
+                for i, r in enumerate(regs):
+                    r.segment = name
+                    if sum(x.offend - x.off for x in regs[:i + 1]) > area[2]:
+                        raise MoveError("%s does not fit into bank $%02X any more%s" % (r.path, bank, ": code that runs in bank $%02X has only the "
+                                        "upper half" % half[0] if half else ""))
+                self.all_areas.append(area)
         self.areas = [a for a in self.all_areas if a[5]]
 
     def end_room(self, area):
