@@ -74,7 +74,7 @@ class Tracer:
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
         self.services = {}                    # (opcode of COP or BRK, second byte or None for any) -> [db.Service]: `cop` and `brk` lines
         self.anybank = set()                  # offsets of code that is known to run in more than one bank
-        self.copargs = {}                     # offset of a COP or BRK -> (parameter bytes, code, data, returns?)
+        self.copargs = {}                     # offset of a COP or BRK -> what service() says
         self.params = set()                   # offsets of the parameter bytes: neither code nor free data
 
     def bad_op(self, off):
@@ -84,7 +84,8 @@ class Tracer:
 
     def service(self, off):
         """The parameters of the COP or BRK at off when a line makes it a call of the game's handler: (bytes, code addresses,
-        data addresses, returns?), the addresses as [(offset, size)]. None without a line for its number, or when none of
+        data addresses, returns?, {offset: bank}), the addresses as [(offset, size)]; those with an entry in the last item are not in
+        the bank of the program. None without a line for its number, or when none of
         them fits the parameters: a line with a condition goes before the one without."""
         op = self.rom[off]
         lines = self.services.get((op, self.rom[off + 1])) or self.services.get((op, None)) or ()
@@ -103,9 +104,13 @@ class Tracer:
                 n += 2
             n += 2
         head = self.rom[at + n:at + n + 2]
-        if s.when and int.from_bytes(head[:s.when[0]], "little") != s.when[1]:
+        if s.when and int.from_bytes(self.rom[at + n + s.when[2]:at + n + s.when[2] + s.when[0]], "little") != s.when[1]:
             return None
-        size, code, data = n + s.size, [(o + n, k) for o, k in s.code], [(o + n, k) for o, k in s.data]
+
+        def address(o, k):                      # not one of the values that none= calls no address
+            v = int.from_bytes(self.rom[at + n + o:at + n + o + k], "little")
+            return not any(lo <= v <= hi for lo, hi in s.none.get(o, ()))
+        size, code, data = n + s.size, [(o + n, k) for o, k in s.code if address(o, k)], [(o + n, k) for o, k in s.data if address(o, k)]
         if s.table:
             if len(head) < 2 or head[1] < head[0]:
                 return None
@@ -116,15 +121,17 @@ class Tracer:
                 code += entries
             else:
                 data += entries
-        return size, code, data, s.returns
+        banks = {o + n: self.rom[at + n + b[1]] if isinstance(b, tuple) else b for o, b in s.banks.items()}
+        return size, code, data, s.returns, banks
 
     def cop_targets(self, pc):
         """Code addresses among the parameters of the COP or BRK at pc: a word is in the bank of the program."""
         off = to_off(pc)
         out = []
-        for (at, size) in self.service(off)[1]:
+        _size, code, _data, _returns, banks = self.service(off)
+        for (at, size) in code:
             v = int.from_bytes(self.rom[off + 2 + at:off + 2 + at + size], "little")
-            out.append(v if size == 3 else (pc & 0xFF0000) | v)
+            out.append(v if size == 3 else banks.get(at, pc >> 16) << 16 | v)
         return [t for t in out if to_off(t) is not None]                  # a service may take 0 for "none"
 
     # ------------------------------------------------------------------
@@ -209,7 +216,7 @@ class Tracer:
                 if op in (0x60, 0x6B, 0x40, 0x6C, 0x7C, 0xDC) or op in TRAPS:
                     break
                 if op in (0x00, 0x02):
-                    size, _code, _data, returns = self.service(off)
+                    size, _code, _data, returns, _banks = self.service(off)
                     stack += [(t, m, x) for t in self.cop_targets(pc)]
                     if not returns:
                         break
@@ -425,7 +432,7 @@ class Tracer:
                     break
                 if op in (0x00, 0x02) and self.service(off):
                     # a service of the game: parameters follow, and the code goes on behind them
-                    size, _code, _data, returns = self.copargs[off] = self.service(off)
+                    size, _code, _data, returns, _banks = self.copargs[off] = self.service(off)
                     self.params.update(range(off + 2, off + 2 + size))
                     if any(kind[off + 2:off + 2 + size]):
                         self.diag["overlap"].append((pc, m, x))

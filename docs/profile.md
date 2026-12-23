@@ -26,6 +26,7 @@ The tools need Python 3.11 or newer (`tomllib`).
 | `[pointers]` | `ffff_is_end` | a `$FFFF` word in a pointer table is an end marker, not a pointer (default `false`) |
 | | `bank_without_base` | tables may hold a bank byte without the bits of the first canonical bank, which the code adds (default `false`) |
 | `[output]` | `expand` | size of a larger output ROM for `build.py --move` when `--expand` is not given |
+| | `numbers` | data that no codec describes is written as numbers when a piece of it (up to the next label or pointer) has at most so many bytes, in every file (default 0: only tables beside code, up to 16 bytes untyped and 256 typed; the rest is an `.incbin` of the ROM). Leave it out when the generated source is kept in git |
 | `[plugins]` | `codecs`, `overlays`, `emulator` | Python files of the game, relative to the game root (see below) |
 | `[emulator]` | `boot` | steps of `mkstate.py` that lead from power-on to a playable state; `mkstate.py --states` saves it as `boot.mss` (a game with an `emulator` plug-in names its states there instead) |
 | | `wram_exclude` | file of RAM ranges that hold addresses of the code and so differ between two layouts; `run.py` leaves them out of the RAM hash |

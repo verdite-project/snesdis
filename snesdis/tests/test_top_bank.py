@@ -152,7 +152,7 @@ class Align(unittest.TestCase):
 class FreeSpace(unittest.TestCase):
     def test_a_unit_keeps_its_end(self):
         img = bytes(range(1, 33)) + b"\xFF" * 96
-        p = SimpleNamespace(img=img, n=len(img), kind=bytes(len(img)), labels={})
+        p = SimpleNamespace(img=img, n=len(img), kind=bytes(len(img)), labels={}, service_calls={})
         g = Generator.__new__(Generator)
         g.p, g.shift, g.fill_seen, g.end_runs, g._special, g._special_offs = p, {}, {}, {}, {}, []
         g.db = SimpleNamespace(units=[], fillers=[])

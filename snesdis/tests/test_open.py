@@ -117,7 +117,7 @@ class Builds(unittest.TestCase):
         """The same run of filler: behind code, behind data, with a name, with evidence, with a `filler` line."""
         from snesdis.source import gen
         img = b"\x60" + bytes(40) + b"\x01" + b"\xFF" * 40 + b"\x02" + bytes(40)
-        prog = mock.Mock(labels={}, kind=bytearray(len(img)), img=img, n=len(img))
+        prog = mock.Mock(labels={}, service_calls={}, kind=bytearray(len(img)), img=img, n=len(img))
         prog.kind[0] = 1
         g = gen.Generator.__new__(gen.Generator)
         g.p, g.shift, g.fill_seen, g._special, g._special_offs = prog, {}, {}, {}, []

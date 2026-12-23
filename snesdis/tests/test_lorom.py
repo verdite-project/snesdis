@@ -122,12 +122,32 @@ class LoRom(unittest.TestCase):
             self.assertRegex(f.read(), r"(?m)^82:8000\t83:0000\t828000$")
         self.assertNotIn("nothing moved", out)
 
+    def test_start_and_length_of_a_unit(self):
+        """`unit <start> +<n>` is a range as in every other line, not its first byte; more words behind it are an error."""
+        g = self.prepare(seeds=["unit 82:FF00 +$100"])
+        self.build("pad", "SHIFTED BUILD OK", "--shift", "pad=16,data=16")
+        with open(os.path.join(g.root, "build", "pad", "shift-report.txt"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"BANK_82 +no room")
+        for line in ("unit 82:FF00 $100", "filler 82:FF00 +$80 +$80", "unit"):
+            g.write("db/seeds.txt", "\n".join([*SEEDS, line, ""]))
+            code, out = g.run("lint")
+            self.assertNotEqual(code, 0)
+            self.assertIn("want: %s <range>" % line.split()[0], out)
+
     def test_a_pointer_line_without_effect_is_said(self):
-        """A pointer inside bytes typed as numbers stays a number: lint names both lines."""
+        """A pointer inside bytes typed as numbers stays a number, right in its place and wrong when it moves: lint names both
+        lines, and no build passes."""
         g = self.prepare(seeds=["ptrfield 82:8004 ptr16 bank=82"])
         self.assertNotIn("has no effect", g.run("lint")[1])
-        g.write("db/modules/data/data.txt", "82:8000-82:8010 bytes\n")
-        self.assertIn("ptrfield 82:8004 has no effect: data.txt:1 types", g.run("lint")[1])
+        for typed in ("82:8000-82:8010 bytes", "82:8004 +2 words cols=1"):
+            g.write("db/modules/data/data.txt", typed + "\n")
+            code, out = g.run("lint")
+            self.assertEqual(code, 1, out)
+            self.assertRegex(out, r"db/seeds\.txt:\d+: error: ptrfield 82:8004 has no effect: data\.txt:1 types")
+            for args in ((), ("--shift", "rotate")):
+                code, out = g.run("build", "--build-dir", "build/dead", *args)
+                self.assertEqual(code, 1, out)
+                self.assertIn("NOT OK", out)
 
     def test_nothing_moved_is_said(self):
         self.prepare()

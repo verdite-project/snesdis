@@ -5,12 +5,15 @@
         A code address or routine name: the whole routine around it, with callers and callees.
         A data label / ROM data address: the data from there, with who references it.
         A RAM or hardware address or name ($1D01, 7E:A170, textPtr, INIDISP): who reads/writes it.
+        A service of the game or its number (COP_WAIT, cop:C1, brk:03): its parameters and every call.
+        A constant, or a number of a constant group (FLAG_X, StoryFlag=$1A2): the calls and operands that use it.
     python tools/show.py <address> --at         start exactly at the address, not at the routine start
     python tools/show.py --list <module>        routines of a module: address, size, callers, name
     python tools/show.py --modules              modules with their ranges and counts
     python tools/show.py --dp 12 [--module M]   instructions with direct-page operand $12
     python tools/show.py --refs <address|name>  only the cross-references
-    python tools/show.py --unnamed <module>     routines still carrying an automatic name, most-called first
+    python tools/show.py --unnamed <module>     routines still carrying an automatic name, most-called first, and
+                                                numbers in service calls that could have a constant
     python tools/show.py --frame <routine>      stack-frame layout: prologue, offsets, names, uses (frames.txt)
     python tools/show.py --frames <module>      routines with frame operands: named / total, unnamed offsets
     python tools/show.py <address> --ram        an address of a program that runs from RAM (`overlay` in
@@ -25,6 +28,7 @@ bits, the bytes. Addresses are canonical ROM addresses (C0-DF), the keys the dat
 import argparse
 import bisect
 import os
+import re
 import sys
 
 
@@ -33,7 +37,7 @@ from snesdis.c816 import OPS, fa, canon, to_off, parse_addr
 from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.trace import run as tracemod
-from snesdis.model import analysis
+from snesdis.model import analysis, services
 from snesdis.source import gen
 from snesdis.build import overlays
 from snesdis import hardware
@@ -78,6 +82,9 @@ def margin(prog, off, text, first):
         ins = prog.insn[off]
         tier = "?" * (ins.tier - 1) if ins.tier > 1 else ""
         raw = prog.img[off:off + ins.ln].hex().upper()
+        call = prog.service_calls.get(off)
+        if call is not None and call.end > off + 2:
+            raw += "+%d" % (call.end - off - 2)
         return "%s%-2s %2d/%-2d %-8s  %s" % (fa(canon(off)), tier, 8 if ins.m else 16, 8 if ins.x else 16, raw, text)
     return "%s%-2s %-5s %-8s  %s" % (fa(canon(off)), "", "", "", text)
 
@@ -118,6 +125,16 @@ def listing(prog, g, start, end, maxlines):
     return out
 
 
+def call_with(prog, site):
+    """The service call that has the byte at `site` among its parameters, or None."""
+    starts = getattr(prog, "_call_starts", None)
+    if starts is None:
+        starts = prog._call_starts = sorted(prog.service_calls)
+    i = bisect.bisect_right(starts, site) - 1
+    c = prog.service_calls[starts[i]] if i >= 0 else None
+    return c if c is not None and c.off + 2 <= site < c.end else None
+
+
 def xrefs_rom(prog, off):
     """Who references image offset `off` (and the bytes of the same item)."""
     out = []
@@ -130,7 +147,8 @@ def xrefs_rom(prog, off):
                 ins = prog.insn[s]
                 out.append((s, kind, OPS[ins.op][0].lower()))
             else:
-                out.append((site, kind, "pointer"))
+                c = call_with(prog, site)
+                out.append((site, kind, "pointer") if c is None else (c.off, kind, c.form.name))
     for site in prog.override_refs().get(off, ()):
         if site in prog.insn:
             out.append((site, "operand", OPS[prog.insn[site].op][0].lower()))
@@ -169,7 +187,13 @@ def ram_xrefs(prog, key, size, is_hw):
         mn = OPS[ins.op][0]
         acc = "read" if mn in READS else "write" if mn in WRITES else "modify" if mn in MODIFIES else "other"
         out.append((off, acc, assumed, k - key))
-    return out
+    for c in [] if is_hw else prog.service_calls.values():      # an address among the parameters of a service
+        for q, o in c.fields:
+            a = services.address(prog, q, c, o) if q.addr and (q.size == 3 or q.bank is not None) and prog.param_target(o) is None else None
+            k = prog.ram_key(a) if a is not None else None
+            if k is not None and key <= k < key + size:
+                out.append((c.off, "param", False, k - key))
+    return sorted(out)
 
 
 def show_ram(prog, g, key, size, name, is_hw, limit):
@@ -185,6 +209,63 @@ def show_ram(prog, g, key, size, name, is_hw, limit):
                                          "" if delta == 0 else "   (+%d)" % delta))
     if len(refs) > limit:
         print("... %d more (-n to see more)" % (len(refs) - limit))
+
+
+def show_service(prog, g, forms, limit):
+    """A service: what it takes and who calls it."""
+    calls = [c for c in prog.service_calls.values() if (c.form.op, c.form.n) == (forms[0].op, forms[0].n)]
+    print("; %s: %s, %d call(s)" % (forms[0].text, forms[0].name, len(calls)))
+    for f in forms:
+        print(";   " + services.signature(f))
+    print_calls(prog, g, calls, limit)
+
+
+def print_calls(prog, g, calls, limit):
+    for c in calls[:limit]:
+        print("%s  %s in %s%s" % (fa(canon(c.off)), "%-60s" % g.insn_text(prog.insn[c.off]), routine_label(prog, c.off),
+                                  "   ; written as bytes: " + c.why if c.why else ""))
+    if len(calls) > limit:
+        print("... %d more (-n to see more)" % (len(calls) - limit))
+
+
+def show_value(prog, g, group, value, name, limit):
+    """A value of a constant group: the service calls that have it, and the operands that name its constant."""
+    names = [c.name for c in prog.db.consts.values() if c.group == group and c.value == value]
+    calls = services.uses_of(prog, group, value)
+    print("; %s: $%X of %s, %d service call(s)" % (name or ", ".join(names) or "no constant", value, group, len(calls)))
+    count = {}
+    for c in calls:
+        count[c.form.name] = count.get(c.form.name, 0) + 1
+    if count:
+        print(";   " + ", ".join("%s %d" % kv for kv in sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))))
+    print_calls(prog, g, calls, limit)
+    if names:
+        word = re.compile(r"(?<![\w@:])(?:%s)(?!\w)" % "|".join(map(re.escape, names)))
+        ops = [(o, t) for o, t in ((o, g.insn_text(prog.insn[o])) for o in prog.insn_offs if o not in prog.service_calls) if word.search(t)]
+        if ops:
+            print("; %d other operand(s) with its name:" % len(ops))
+        for (o, t) in ops[:limit]:
+            print("%s  %-60s in %s" % (fa(canon(o)), t, routine_label(prog, o)))
+
+
+def resolve_service(prog, text):
+    """-> ('service', [Form]) | ('value', group, value, name) | None."""
+    forms = prog.db.forms
+    m = re.match(r"(?i)^(cop|brk)[:\s]\s*#?\$?([0-9a-f]{1,2})$", text)
+    if m:
+        fs = forms.get((c816.SOFT_INTERRUPTS[m[1].lower()], int(m[2], 16)))
+        return ("service", fs) if fs else None
+    fs = next((fs for fs in forms.values() if fs[0].name == text), None)
+    if fs:
+        return "service", fs
+    m = re.match(r"^([A-Za-z_]\w*)=(\$?[0-9A-Fa-f]+)$", text)
+    if m and m[1] in {c.group for c in prog.db.consts.values()} | {q[0] for fs in forms.values() for f in fs for p in f.params for q in p.groups}:
+        try:
+            return "value", m[1], c816.parse_num(m[2]), None
+        except ValueError:
+            return None
+    c = prog.db.consts.get(text)
+    return ("value", c.group, c.value, c.name) if c is not None else None
 
 
 def show_routine(prog, g, off, maxlines, exact):
@@ -314,6 +395,17 @@ def list_module(prog, module, unnamed_only):
         print("%s  %6d  %6d  %3d   %s" % (fa(canon(r)), size, callers, tier, name))
 
 
+def list_values(prog, module):
+    """Numbers in the calls of a module that have a constant group with constants, but no constant."""
+    has = {c.group for c in prog.db.consts.values()}
+    calls = [c for c in prog.service_calls.values() if prog.region_of(c.off).module == module]
+    rows = [(k, cs) for k, cs in services.unnamed_values(prog, calls).items() if k[0] in has]
+    if rows:
+        print("; %d value(s) in service calls without a constant (python tools/show.py <group>=<value>):" % len(rows))
+    for (group, value, fmt), cs in sorted(rows, key=lambda r: (r[0][0], -len(r[1]), r[0][1])):
+        print("%-16s %-8s %4d  %s" % (group, services.number(value, fmt), len(cs), ", ".join(fa(canon(c.off)) for c in cs[:4]) + (" ..." if len(cs) > 4 else "")))
+
+
 def list_modules(prog):
     mods = {}
     for reg in prog.regions:
@@ -368,6 +460,8 @@ def main(argv=None):
         return 0
     if args.list or args.unnamed:
         list_module(prog, args.list or args.unnamed, bool(args.unnamed))
+        if args.unnamed:
+            list_values(prog, args.unnamed)
         return 0
     if args.dp:
         v = int(args.dp.lstrip("$"), 16)
@@ -387,6 +481,10 @@ def main(argv=None):
         ap.print_help()
         return 1
     r = resolve(prog, args.target, True if args.ram else (False if args.program else None))
+    s = resolve_service(prog, args.target) if r is None or ":" in args.target else None
+    if s is not None:
+        show_service(prog, g, s[1], args.n) if s[0] == "service" else show_value(prog, g, *s[1:], args.n)
+        return 0
     if r is None:
         print("cannot resolve %r (want an address like C0:012C or $1D01, or a name)" % args.target)
         return 1

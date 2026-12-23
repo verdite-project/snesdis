@@ -32,12 +32,18 @@ def value(a24, base):
     return bank - base << 15 | low & 0x7FFF
 
 
-def statement(E, V, a24, base):
-    """The line of source for a pointer to a24, which the label expression E (value V) names, perhaps in
-    another bank that shows the same bytes. None when E is not that place."""
+def target(E, V, a24):
+    """An expression for a24, which the label expression E (value V) names, perhaps in another bank that shows the same
+    bytes. None when E is not that place."""
     d = a24 - V
     if d & 0xFFFF:
         return None
     if d:
         E = "%s %s $%06X" % (E, "+" if d > 0 else "-", abs(d))
-    return "packedptr %s, $%02X" % (E, base)
+    return E
+
+
+def statement(E, V, a24, base):
+    """The line of source for a packed pointer to a24 (target())."""
+    E = target(E, V, a24)
+    return E and "packedptr %s, $%02X" % (E, base)
