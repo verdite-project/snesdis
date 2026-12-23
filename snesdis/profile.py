@@ -8,6 +8,7 @@ GAME_PROFILE, else beside the directory they are in.
     P = gameprofile.current()        # loads the profile and sets up mapping.M on the first call
     P.root, P.name, P.sha1, P.env("DB"), P.output("sfc"), P.read_rom()
 """
+import importlib.machinery
 import importlib.util
 import os
 import re
@@ -38,6 +39,15 @@ KEYS = {
     "emulator": {"boot": (list, []), "wram_exclude": (str, None), "sample": (str, None)},
 }
 TRAP_OPS = {"BRK": 0x00, "COP": 0x02, "WDM": 0x42, "STP": 0xDB}
+
+
+class _FromSource(importlib.machinery.SourceFileLoader):
+    """Loads a plug-in from its source, never from __pycache__. Python takes a cached file for current when the time of
+    the source (in whole seconds) and its size are the same, so an edit of the same length within a second is not seen."""
+
+    def get_code(self, fullname):
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
 
 
 class ProfileError(SystemExit):
@@ -156,7 +166,7 @@ class Profile:
                 path = self.at(*rel.split("/"))
                 if not os.path.isfile(path):
                     raise ProfileError("%s: [plugins] %s = %s: no such file" % (self.path, kind, rel))
-                spec = importlib.util.spec_from_file_location("game_" + kind, path)
+                spec = importlib.util.spec_from_file_location("game_" + kind, path, loader=_FromSource("game_" + kind, path))
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
             self._plugins[kind] = mod

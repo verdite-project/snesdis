@@ -147,7 +147,8 @@ class SnesCpuState(C.Structure):
                 ("_rest", C.c_uint8 * 64)]
 
 
-NOTIFY_CB = C.WINFUNCTYPE(None, C.c_int, C.c_void_p)
+# only Windows has WINFUNCTYPE. The core runs nowhere else, but --help and the tests import this file everywhere
+NOTIFY_CB = getattr(C, "WINFUNCTYPE", C.CFUNCTYPE)(None, C.c_int, C.c_void_p)
 
 _redirected = False
 
