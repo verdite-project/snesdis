@@ -74,7 +74,7 @@ where they are, whichever moves more.
 
 `shift-report.txt` says for each bank how many bytes moved, how many blocks there are, and which is the largest. A bank that is one block did not move: name and type what is in it.
 
-`--moved` builds `rot` and `pad`. When `pad` moves nothing at all, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same. When padding moves only some of the banks
+`--moved` builds `rot` and `pad`. When `pad` moves no code, because only banks of data have free space or none has, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same. When padding moves the code of only some banks
 it stays as it is: build `shuffle=1` besides, by hand.
 
 A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM and is not a ROM address. In the banks where that is so

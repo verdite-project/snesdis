@@ -44,8 +44,8 @@
                       code/data log of the original instead, cdl=none takes no such run.
     --moved [NAME=SPEC ...]
                       several shifted ROMs side by side, by default rot=rotate and pad=pad=16,data=16, in
-                      <build-dir>-NAME; the last line speaks for all of them. When the default pad moves nothing
-                      (no bank has free space), shuffle=1 is built in its place, in <build-dir>-shuffle
+                      <build-dir>-NAME; the last line speaks for all of them. When the default pad moves no code
+                      (no bank with code has free space), shuffle=1 is built in its place, in <build-dir>-shuffle
     --mod             modified build (docs/database.md): take the asset tree as it is, accept codec
                       ranges that differ from the ROM in content and size (what follows moves, the
                       references follow the link), fix the header checksum, print a report of what
@@ -71,6 +71,7 @@ comparison finds them. Exit status 0 only on MATCH (MOD BUILD OK, SHIFTED BUILD 
 without errors: a line with an error is left out of the build, so the result does not speak for it.
 """
 import argparse
+import bisect
 import hashlib
 import os
 import re
@@ -950,6 +951,8 @@ def shift_report(prog, g, built, build_dir, quiet):
         return 1
     if ok and not res.count["moved"]:
         print(NOTHING_MOVED)
+    elif ok and any((g.shift or {}).get(k) for k in ("pad", "data")) and "areas" not in g.shift and code_stays(prog, g):
+        print(NO_CODE + "no bank with code has free space, so of the program this build tests nothing; --shift rotate and shuffle=1 need none")
     elif ok and not quiet:
         print("note: this checks the addresses the database knows. What the running game uses beside them: tools/emu/audit.py")
     if g.moves:
@@ -962,8 +965,29 @@ def shift_report(prog, g, built, build_dir, quiet):
 NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding needs free space in the bank (--shift rotate and shuffle=1 need "
                  "none), and a `unit` or `fixed` line keeps its bytes together")
 NOTHING = "NOTHING MOVED: "
+NO_CODE = "NO CODE MOVED: "
 MOVED = {"rot": "rotate", "pad": "pad=16,data=16"}              # the moved ROMs that are built when none are named
-INSTEAD = {"pad": ("shuffle", "shuffle=1")}                     # and what takes the place of one of them that moves nothing
+INSTEAD = {"pad": ("shuffle", "shuffle=1")}                     # and what takes the place of one of them that moves no code
+
+
+def code_stays(prog, g):
+    """Does every instruction outside the fixed files lie where the original has it, although there are some?"""
+    movable = 0
+    for a, b, cur in g.pieces:
+        reg = prog.region_of(a)
+        n = bisect.bisect_left(prog.insn_offs, b) - bisect.bisect_left(prog.insn_offs, a)
+        if n and not getattr(reg, "fixed", False):
+            if cur != prog.value(a):
+                return False
+            movable += n
+    return movable > 0
+
+
+def instead(name, out):
+    """(NAME, SPEC, why) of the ROM that is built in the place of the default one `name`, whose build said `out`; or None."""
+    if name not in INSTEAD or NOTHING not in out and NO_CODE not in out:
+        return None
+    return (*INSTEAD[name], "moves nothing, for no bank has free space" if NOTHING in out else "moves no code, for no bank with code has free space")
 
 
 def moved(args):
@@ -983,9 +1007,10 @@ def moved(args):
 
     def one(name):
         r = run(name, kinds[name])
-        if args.moved or name not in INSTEAD or not r.returncode or NOTHING not in r.stdout:
+        other = None if args.moved else instead(name, r.stdout)
+        if other is None:
             return name, kinds[name], r, None
-        return (*INSTEAD[name], run(*INSTEAD[name]), name)
+        return (*other[:2], run(*other[:2]), (name, other[2]))
     with ThreadPoolExecutor(len(kinds)) as pool:
         built = list(pool.map(one, kinds))
     done = {name: r for name, _spec, r, _for in built}
@@ -993,8 +1018,8 @@ def moved(args):
     for name, spec, r, instead_of in built:
         print("== %s (%s)\n%s" % (name, spec, r.stdout.rstrip()))
         if instead_of:
-            swapped.append("%s (%s) moves nothing, for no bank has free space: %s-%s (%s) was built in its place" % (
-                instead_of, kinds[instead_of], os.path.relpath(args.build_dir, ROOT).replace("\\", "/"), name, spec))
+            swapped.append("%s (%s) %s: %s-%s (%s) was built in its place" % (
+                instead_of[0], kinds[instead_of[0]], instead_of[1], os.path.relpath(args.build_dir, ROOT).replace("\\", "/"), name, spec))
     print("".join("note: %s\n" % s for s in swapped), end="")
     bad = [n for n, r in done.items() if r.returncode]
     good = [n for n in done if n not in bad]
