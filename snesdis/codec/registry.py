@@ -34,7 +34,7 @@ class Codecs:
     def pointer_fields(self, rom):
         """[(ROM address, target address, evidence)]: 16-bit words inside codec ranges that the codec
         writes from labels, so they must follow the link. A fourth item names another form, written as in a
-        `ptrfield` line: "ptr24", or "ptr24 lin=86" for a packed pointer (snesdis.model.packed: value() gives
+        `ptrfield` line: "ptr24", "ptr24 lin=86" for a packed pointer, "ptr24 base=D9 flags=$800000" (snesdis.model.packed: value() gives
         what the codec has to write, or None for an address the form cannot name)."""
         return []
 

@@ -60,11 +60,11 @@ def long_form(E, V, P):
     return None
 
 
-def far_statement(base, E, V, a24):
-    """The line for a 24-bit pointer field that names a24, by the label expression E (value V); or None. base: that of a
-    packed pointer (model/packed.py), or None."""
-    if base is not None:
-        s = packed.statement(E, V, a24, base)
+def far_statement(form, E, V, a24, old=0):
+    """The line for a 24-bit pointer field that names a24, by the label expression E (value V); or None. form: that of a
+    pointer that does not hold the address itself (model/packed.py), or None; old: its value, for the flags."""
+    if form is not None:
+        s = packed.statement(E, V, a24, form, old)
         return s and "    " + s
     f = long_form(E, V, a24)
     return f and "    .faraddr " + f
@@ -1917,7 +1917,7 @@ class Generator:
             if size == 2 and (V & 0xFFFF) == (a24 & 0xFFFF):
                 text = "    .addr .loword(%s)" % E
             elif size == 3:
-                text = far_statement(self.p.packed.get(o), E, V, a24)
+                text = far_statement(self.p.packed.get(o), E, V, a24, int.from_bytes(self.p.img[o:o + 3], "little"))
         if text is None:
             img = self.p.img
             text = "    .byte " + ", ".join("$%02X" % b for b in img[o:o + size])
@@ -2143,7 +2143,7 @@ class Generator:
             "; Shared macros.",
             ";",
             *MIRROR_NOTE[M.mode],
-            *([""] + packed.MACRO if self.p.packed or any(q.lin is not None for fs in self.db.forms.values() for f in fs for q in f.params) else []),
+            *packed.macros(set(self.p.packed.values()) | {q.lin for fs in self.db.forms.values() for f in fs for q in f.params if q.lin is not None}),
             ""])
         if self.db.forms:
             longest = {}

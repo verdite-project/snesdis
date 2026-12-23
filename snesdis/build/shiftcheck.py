@@ -90,7 +90,7 @@ KINDS = collections.OrderedDict((
     ("ptr24", ("24-bit entry of a typed pointer table", "in the field")),
     ("codec16", ("16-bit pointer field in codec or untyped data", "database")),
     ("codec24", ("24-bit pointer field in codec or untyped data", "in the field")),
-    ("packed24", ("24-bit pointer field that counts 32 KB banks", "database")),
+    ("packed24", ("24-bit pointer field with lin=, base= or flags=", "database")),
     ("call-bank", ("bank byte of an address among the parameters of a service", "in the field")),
     ("number", ("operand left as a number with a ROM target by the CPU's rules", "register context")),
 ))
@@ -100,7 +100,7 @@ CONST = "constant"          # RAM, hardware register, record offset, constant: n
 
 class Field:
     """One value in the original image: `n` bytes at image offset `off` that encode
-    part(address of `target` + bias), or for a packed pointer (model/packed.py) its value from the bank `part`. `addr` is the full address the original value names (with the
+    part(address of `target` + bias), or for a packed pointer (model/packed.py) its value in the form `part`: (packed.Form, the original value, whose flags stay). `addr` is the full address the original value names (with the
     mirror bank it is written with); `anchor` the label the database names in an operand override; `jump` the instruction
     that goes to the target in its own program bank."""
     __slots__ = ("site", "off", "n", "kind", "target", "addr", "part", "bias", "anchor", "jump")
@@ -323,9 +323,9 @@ def symbolic_fields(prog, g):
         if off in banks:
             kind, n, bank = banks[off]
         elif off in prog.packed:
-            base = prog.packed[off]
-            a = packed.address(int.from_bytes(prog.img[off:off + 3], "little"), base)
-            fields.append(Field(off, off, 3, "packed24", to_off(a), a, base))
+            v = int.from_bytes(prog.img[off:off + 3], "little")
+            a = packed.address(v, prog.packed[off])
+            fields.append(Field(off, off, 3, "packed24", to_off(a), a, (prog.packed[off], v)))
             continue
         elif off in prog.ptr_fields:
             n, _t, a24 = prog.ptr_fields[off]
@@ -431,8 +431,8 @@ def expected(f, lay, res=None):
     mask = (1 << (8 * f.n)) - 1
     new = addr + d
     if f.kind == "packed24":
-        v = packed.value(new, f.part)
-        return "its target moved to %s, which a pointer that counts 32 KB banks from $%02X cannot name" % (fa(new), f.part) if v is None else v
+        v = packed.value(new, *f.part)
+        return "its target moved to %s, which a pointer with %s cannot name" % (fa(new), packed.describe(f.part[0])) if v is None else v
     if f.part == "rel":
         pc = lay.new(f.site)
         if pc is None or (pc >> 16) != (new >> 16):

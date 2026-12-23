@@ -306,6 +306,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
+| `ptrfield <address> ptr24 [base=BB\|lin=BB] [flags=$800000] [stride=N count=K]` | `base`: the third byte is the bank minus `BB`. `flags`: these bits of the value are no part of the address (below) |
 | `notptr <range>` | `reloc.py` finds tables by the code that reads them, and takes as many words as look like addresses. Nothing in this range is one: for numbers behind a table, also inside a range that a codec rebuilds. A `ptrfield` line or a codec that reports a pointer there is an error |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` (also `<start> +<length>`) | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
@@ -317,6 +318,14 @@ and sets bit 15 of the address, except from bank `$C0` on. `BB` is mostly the ba
 This form names the upper half of a bank below `$C0` and the lower half of a bank from `$C0` on, and nothing before bank `BB`. When a moved or modified build puts the target
 somewhere else, the build stops at the link and says which line of the source it is; `run=` for the file of the target keeps it in its half. A codec reports such a field with a fourth item, `"ptr24 lin=86"`
 ([profile.md](profile.md)), and gets the value to write from `snesdis.model.packed.value(address, BB)`.
+
+**A bank counted from another one, and flags.** `base=D9`: the reader adds `$D9` to the third byte. `flags=$800000`: it takes the high bit for something else, "this picture is packed", and clears
+it before it uses the rest as an address; `lin=C0 flags=$800000` and `base=D9 flags=$800000` say both. Each pointer keeps the flags it has. In the source they are
+`bankptr Label, $D9, $800000, $000000` (and `packedptr` with the same two): the mask, and the flags of this one. An address that is before bank `BB` or needs one of these bits stops the build at the link. For
+a codec: `packed.value(address, "ptr24 base=D9 flags=$800000", flags)`.
+
+**Distances.** A value that is the distance from the field, or from the start of a table, has no form here. Where both ends lie in the same codec range or `unit`, it does not change when they move. Where they do
+not, the bank edges between them, the sign and the size are different in every game: let the codec build the value of an edit, and put both ends in one `unit`.
 
 A block of data that crosses a bank edge is written as two lines in `data.txt`, one for each bank: a source file ends with its bank (on LoROM every 32 KB).
 Add one `unit` line over the whole block, `unit 82:FF00-83:8100`: it keeps the halves together, and a build that parts them is an error.

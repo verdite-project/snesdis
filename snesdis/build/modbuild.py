@@ -282,8 +282,8 @@ class ModAsset:
             if tn is None or tn >= p.n or p.region_of(tn) is None or (size == 2 and v == 0xFFFF):
                 self.fields.append((np_, x, "raw", newv))
                 if newv != oldv and x in p.packed:
-                    errors.append("%s: the edited pointer at %s, $%06X, names nothing in the ROM when 32 KB banks are counted from $%02X" % (
-                        self.where(), snes(x), v, p.packed[x]))
+                    errors.append("%s: the edited pointer at %s, $%06X, names nothing in the ROM with %s" % (
+                        self.where(), snes(x), v, packed.describe(p.packed[x])))
                 elif newv != oldv:
                     self.raw_edited.append(x)
                 continue
@@ -318,7 +318,7 @@ class ModAsset:
             tb.corr[t - tb.o] = n
 
     def told_fields(self, plan, errors):
-        """The fields as the codec gives them. Kind "told": (size, base of a packed pointer, address the new bytes
+        """The fields as the codec gives them. Kind "told": (size, packed.Form or None, address the new bytes
         name, (start, offset in the new bytes) or None for a place of the original)."""
         p = self.p
         taken = {}
@@ -327,11 +327,11 @@ class ModAsset:
         for (at, target, *form) in sorted(self.told, key=lambda f: f[0]):
             form = form[0] if form else "ptr16"
             what = "%s: the codec %s names a pointer (%s) at +$%X" % (self.where(), self.man.codec, form, at)
-            m = re.fullmatch(r"ptr16|ptr24(?: lin=([0-9A-Fa-f]{2}))?", form)
-            if m is None:
-                errors.append("%s: unknown form (want ptr16, ptr24 or ptr24 lin=BB)" % what)
+            try:
+                size, base = packed.read(form)
+            except ValueError:
+                errors.append("%s: unknown form (want %s)" % (what, packed.WANT))
                 continue
-            size, base = 2 if form == "ptr16" else 3, int(m[1], 16) if m[1] else None
             if not 0 <= at <= len(self.new) - size or any(i in taken for i in range(at, at + size)):
                 errors.append("%s, which is outside its %d bytes or inside another pointer" % (what, len(self.new)))
                 continue
@@ -729,7 +729,7 @@ class ModPlan:
                     if size == 2:
                         text = "    .addr .loword(%s)" % E
                     else:
-                        text = far_statement(p.packed.get(x), E, p.value(bo) + nrel, a24n)
+                        text = far_statement(p.packed.get(x), E, p.value(bo) + nrel, a24n, int.from_bytes(a.new[pos:pos + size], "little"))
             elif kind == "sym":
                 tn, a24n = val
                 rt = p.ref_text(tn, x)
@@ -738,7 +738,7 @@ class ModPlan:
                     if size == 2 and (V & 0xFFFF) == (a24n & 0xFFFF):
                         text = "    .addr .loword(%s)" % E
                     elif size == 3:
-                        text = far_statement(p.packed.get(x), E, V, a24n)
+                        text = far_statement(p.packed.get(x), E, V, a24n, int.from_bytes(a.new[pos:pos + size], "little"))
             if text is None:
                 raw = a.new[pos:pos + size]
                 if kind != "raw":
@@ -770,7 +770,7 @@ class ModPlan:
                 n = self.remap(to, o_lab, n, "the pointer at +$%X of %s" % (pos, a.name)) or 0
         if lab is not None:
             E = lab.text if n == 0 else "%s+%d" % (lab.text, n)
-            text = "    .addr .loword(%s)" % E if size == 2 else far_statement(base, E, V, named)
+            text = "    .addr .loword(%s)" % E if size == 2 else far_statement(base, E, V, named, int.from_bytes(a.new[pos:pos + size], "little"))
         if text is None:
             self.errors.append("%s: the pointer at +$%X goes to %s, where the source has no label: give that place a line in labels.txt" % (
                 a.where(), pos, fa(named)))

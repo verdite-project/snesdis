@@ -12,6 +12,7 @@ import re
 
 from snesdis.c816 import OPS, SOFT_INTERRUPTS, canon, fa, parse_num, to_off
 from snesdis.mapping import M
+from snesdis.model import packed
 
 TYPES = {"byte": (1, False), "word": (2, False), "long": (3, False), "sbyte": (1, True), "sword": (2, True),
          "code16": (2, False), "code24": (3, False), "ptr16": (2, False), "ptr24": (3, False)}
@@ -32,7 +33,7 @@ Service = collections.namedtuple("Service", "size code data returns mask when ta
 
 class Param:
     """name, type, size, signed. addr: an address (code: of code). bank: None = that of the program, a number, or the name of the
-    parameter that holds it. lin: base bank of a packed pointer (packed.py). mask: a list that ends with the first word without
+    parameter that holds it. lin: form of a packed pointer (packed.Form). mask: a list that ends with the first word without
     these bits. table: one address for each number from the first to the second byte. groups: [(constant group, mask or None, bits?)].
     fmt: (base, digits). none: [(low, high)] values that are no address. page: high byte of the register this is the low byte of."""
     __slots__ = ("name", "type", "size", "signed", "addr", "code", "bank", "lin", "mask", "table", "groups", "fmt", "none", "page", "cache",
@@ -64,7 +65,7 @@ class Param:
             elif k == "bankat" and self.addr and self.size == 2 and IDENT.match(v):
                 self.bank = v
             elif k == "lin" and t == "ptr24" and re.match(r"^[0-9A-Fa-f]{2}$", v):
-                self.lin = int(v, 16)
+                self.lin = packed.Form(int(v, 16))
             elif k == "none" and self.addr and v:
                 lo, _, hi = v.partition("-")
                 self.none.append((parse_num(lo), parse_num(hi or lo)))
@@ -329,7 +330,7 @@ def _row(p, arg):
     if p.holds:
         return "    .byte ^(%s)" % arg
     if p.lin is not None:
-        return "    packedptr %s, $%02X" % (arg, p.lin)
+        return "    packedptr %s, $%02X" % (arg, p.lin.base)
     if p.size == 1:
         return "    .byte .lobyte(%s)" % arg if p.signed else "    .byte %s" % arg
     if p.size == 2:
