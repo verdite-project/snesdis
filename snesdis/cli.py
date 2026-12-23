@@ -29,6 +29,7 @@ COMMANDS = {
     "lint": ("lint", "lint.py", "problems in the database"),
     "unrefcheck": ("unrefcheck", "unrefcheck.py", "labels nothing refers to: gaps in the relocation, or dead"),
     "show": ("show", "show.py", "a routine, its callers, the uses of an address"),
+    "export snesrecomp": ("export.snesrecomp", "export/snesrecomp.py", "code map, names and jump targets for the recompiler SNESRecomp"),
     "relayout": ("source.relayout", "dis/relayout.py", "cut the source into other files and modules"),
     "relayout_text": ("source.relayout_text", "dis/relayout_text.py", "old module names in the documents after that"),
     "relayout_verify": ("source.relayout_verify", "dis/relayout_verify.py", "nothing was lost by that"),

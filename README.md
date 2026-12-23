@@ -27,6 +27,7 @@ You need your own copy of the game. This repository holds no game, and what it m
 | [docs/database.md](docs/database.md) | the files in `db/`: seeds, labels, comments, RAM, records, types |
 | [docs/relocation.md](docs/relocation.md) | moved ROMs: what the check proves and how to find a fault |
 | [docs/emulator.md](docs/emulator.md) | runs, comparisons, coverage, jobs, the sample, faults put back |
+| [docs/export.md](docs/export.md) | the code map as input for the recompiler SNESRecomp |
 
 `python -m snesdis` lists all commands, `python -m snesdis COMMAND -h` explains one.
 
