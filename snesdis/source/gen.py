@@ -18,6 +18,7 @@ from snesdis.c816 import OPS, to_off, canon, fa
 from snesdis.mapping import M
 from snesdis.model import analysis
 from snesdis.model.analysis import DP_MODES, ABS_MODES, LONG_MODES, AUTO_TOKEN_RE
+from snesdis.build import shuffle
 from snesdis import expr as exprmod
 from snesdis import hardware
 
@@ -97,6 +98,9 @@ class MoveError(Exception):
 
 
 class Generator:
+    block_starts = frozenset()               # offsets where a block of --shift shuffle starts
+    _raw_cuts = None                         # sorted offsets where a piece of untyped data starts
+
     def __init__(self, prog, asset_files=None, shift=None, mod=None, out=None, moves=None):
         """asset_files: {(start off, end off): include path} for asset ranges whose built file
         is usable; ranges missing from it fall back to the ROM slice. None = trust every manifest.
@@ -123,6 +127,8 @@ class Generator:
         self.fill_seen = unreadfill.load()   # {(start off, end off): True when the original never read it}
         self._emitted = set()
         self._frame_defs_done = set()        # offsets whose frame-name definitions are written
+        self.block_starts = set()            # --shift shuffle: offsets where a block starts
+        self.reach = None                    # (shuffle.py)
         self.sym_sites = set()               # instructions whose operand was written as an expression
         self.sym_data = set()                # offsets of pointer-table entries written as label references
         self.sym_data_size = {}              # their sizes where not 3
@@ -382,6 +388,8 @@ class Generator:
         self.rot_cut = {}         # region off -> offset from which the region continues in the main segment
         self.rot_three = {}       # area name -> (b0, b1, b2): b1..b2 goes in front of b0..b1 (rotate=N)
         self.rot_whole = set()    # region offs emitted entirely into the area's _ROT segment
+        self.shuffled = {}        # area name -> what shuffle.plan() says about it
+        self.block_starts = set() # offsets where one of its blocks starts
         self.shift_report = []
         for area in self.areas:
             regs = area[5]
@@ -394,6 +402,11 @@ class Generator:
             if area[3] != "rom":
                 continue
             if shift.get("areas") and area[0] not in shift["areas"]:
+                continue
+            if shift.get("shuffle") is not None:
+                parts = self.shuffled[area[0]] = shuffle.plan(self, area, shift)
+                self.block_starts.update(o for x in parts for o in (x.starts if isinstance(x, shuffle.Run) else [x.off]))
+                self._note_end(area, False, any(isinstance(x, shuffle.Run) and x.movable() for x in parts))
                 continue
             # padding
             want = []
@@ -772,6 +785,11 @@ class Generator:
         for area in self.areas:
             cur = area[1]
             tail = []
+            if area[0] in self.shuffled:
+                for (a, b) in shuffle.layout(self, self.shuffled[area[0]], self.shift["shuffle"]):
+                    cur = self._walk(a, b, [], cur)
+                self.area_end[area[0]] = cur
+                continue
             if area[0] in self.rot_three:
                 b0, b1, b2 = self.rot_three[area[0]]
                 for (lo, hi) in ((0, b0), (b1, b2), (b0, b1), (b2, float("inf"))):
@@ -1617,13 +1635,15 @@ class Generator:
         o = reg.off
         end = self.stop.get(reg.off, reg.offend)
         self._frame_defs_done = set()
+        if o in self.block_starts:
+            out.append((o, shuffle.BLOCK))
         lab0 = p.labels.get(o)
         if lab0 is None or lab0.cheap:
             self._frame_defs(o, out)            # a scope that starts with the file, not at a label
         while o < end:
             if kind[o] == 1:
                 ins = p.insn[o]
-                self._item_start(o, out)
+                self._item_start(o, out, state)
                 self._label_lines(o, out, state)
                 # .a8/.a16/.i8/.i16 are written where the width matters (before an immediate
                 # operand) and right after the REP/SEP that changes it
@@ -1699,7 +1719,7 @@ class Generator:
         for (ms, me, what, obj) in marks:
             if ms > o:
                 self._emit_raw(reg, o, ms, out, state)
-            self._item_start(ms, out)
+            self._item_start(ms, out, state)
             if what == "table":
                 self._emit_table(ms, me, obj.entries, obj.size, out, state, jump=True, minus1=obj.minus1)
             elif what == "asset":
@@ -1924,10 +1944,12 @@ class Generator:
                 self.slices[name] = (rs, re_ - rs)
 
     def _cut_at_aligns(self, segs):
-        """An `align` line can name a label in the middle of untyped data: a piece starts there, so that padding fits in front."""
+        """An `align` line can name a label in the middle of untyped data: a piece starts there, so that padding fits in front.
+        A block of --shift shuffle can start there too."""
         out = []
+        cuts = sorted(self._align_starts) if self._raw_cuts is None else self._raw_cuts
         for (a, b, fill) in segs:
-            for c in sorted(o for o in self._align_starts if a < o < b):
+            for c in cuts[bisect.bisect_right(cuts, a):bisect.bisect_left(cuts, b)]:
                 out.append((a, c, fill))
                 a = c
             out.append((a, b, fill))
@@ -1953,7 +1975,7 @@ class Generator:
         i = bisect.bisect_right(self._param_starts, s) - 1
         if i >= 0 and s < self._param_ends[i]:              # parameters of a COP or BRK that is not written as a call
             stop = min(e, self._param_ends[i])
-            self._item_start(s, out)
+            self._item_start(s, out, state)
             self._emit_bytes(s, stop, out, state)
             if stop == e:
                 return
@@ -1978,7 +2000,7 @@ class Generator:
         if nf < e:
             segs.append((nf, e, False))
         for (a, b, fill) in self._cut_at_aligns(segs):
-            self._item_start(a, out)
+            self._item_start(a, out, state)
             if fill:
                 self._emit_fill(a, b, out, state)
             elif has_code and e - s <= RAW_INLINE_MAX:
@@ -2023,12 +2045,16 @@ class Generator:
                     self.grow[ce] = self.grow.get(ce, 0) + ch.delta
         self._keep_alignment()
         self._align_starts = set(to_off(s) for (s, _e, _n, _f, _l) in self.db.aligns)
+        self._raw_cuts = sorted(self._align_starts | self.block_starts)
         self.item_starts = set()
         self._align_done = set()
 
-    def _item_start(self, o, out):
-        """Hooks before the item at `o`: padding of a shifted build, and the switch back to the main
-        segment where the moved piece of a rotated area ends."""
+    def _item_start(self, o, out, state):
+        """Hooks before the item at `o`: padding of a shifted build, the switch back to the main
+        segment where the moved piece of a rotated area ends, and the start of a block that shuffle puts elsewhere."""
+        if o in self.block_starts and o != self.p.region_of(o).off:      # (emit_region writes that one)
+            out.append((o, shuffle.BLOCK))
+            state[0] = state[1] = None           # other code may come before it: say the register widths again
         reg_cut = self._cut_at.get(o)
         if reg_cut is not None:
             out.append((None, ""))
@@ -2048,12 +2074,13 @@ class Generator:
             name = self.align_marker_name(o)
             out.append((None, "    .export %s\n%s = *" % (name, name)))
 
-    def source(self, reg, body=None):
+    def source(self, reg, body=None, regs=None):
+        """regs: all the files whose lines `body` holds (a shuffled area is one file)."""
         if body is None:
             body = self.emit_region(reg)
         p = self.p
-        exports = [p.labels[o].name for o in self.lab_offs[bisect.bisect_left(self.lab_offs, reg.off):
-                                                             bisect.bisect_left(self.lab_offs, reg.offend)]
+        exports = [p.labels[o].name for r in regs or (reg,)
+                   for o in self.lab_offs[bisect.bisect_left(self.lab_offs, r.off):bisect.bisect_left(self.lab_offs, r.offend)]
                    if p.labels[o].exported]
         out = ["; %s" % reg.path,
                "; %s-%s%s" % (fa(reg.start), fa(reg.end),
@@ -2245,10 +2272,25 @@ class Generator:
         """-> {path relative to the output directory: text}."""
         self._prepare()
         files = {}
+        mixed = {r.off for a in self.areas if a[0] in self.shuffled for r in a[5]}
+        bodies = {}
         for reg in self.p.regions:
             if only is not None and reg.path not in only:
                 continue
+            if reg.off in mixed:
+                bodies[reg.off] = self.emit_region(reg)
+                continue
             files["src/" + reg.path] = self.source(reg)
+        for area in self.areas:
+            if area[0] in self.shuffled:
+                first = area[5][0]
+                files.update(("src/" + r.path, "; %s: its blocks are in %s, shuffled with those of the other files of the area\n" % (r.path, first.path))
+                             for r in area[5][1:])
+                files["src/" + first.path] = self.source(first, [(None, t) for t in shuffle.assemble(self, area, bodies)], area[5])
+        if mixed:
+            self._pieces()                       # a planned place at which no line starts was taken back
+            if hasattr(self, "_piece_starts"):
+                del self._piece_starts
         if only is None:
             for o in self.lab_offs:
                 if o not in self._emitted:
