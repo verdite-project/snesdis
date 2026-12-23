@@ -12,7 +12,7 @@ import os
 import re
 
 from snesdis import c816
-from snesdis.model import packed
+from snesdis.model import packed, services
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, to_off, canon, fa
 from snesdis.mapping import M
@@ -126,8 +126,10 @@ class Generator:
         self.sym_sites = set()               # instructions whose operand was written as an expression
         self.sym_data = set()                # offsets of pointer-table entries written as label references
         self.sym_data_size = {}              # their sizes where not 3
+        self.numbers = gameprofile.current().numbers
+        self.bank_at = {}                    # offset of a 16-bit one among parameters -> offset of the byte with its bank
         self.stats = {"insn_bytes": 0, "insn": 0, "table_bytes": 0, "typed_bytes": 0, "inline_bytes": 0,
-                      "fill_bytes": 0, "incbin_bytes": 0, "asset_bytes": 0, "sym_operands": 0}
+                      "fill_bytes": 0, "incbin_bytes": 0, "asset_bytes": 0, "sym_operands": 0, "param_bytes": 0}
         self._segments()
 
     # ------------------------------------------------------------------ layout
@@ -193,14 +195,32 @@ class Generator:
         last = area[5][-1]
         return area[2] - sum(r.offend - r.off for r in area[5]) + last.offend - self.stop.get(last.off, last.offend)
 
+    def _unit_list(self):
+        """The `unit` lines, and every call of a service with its parameters: [(start offset, end offset, file, line)], by start."""
+        if getattr(self, "_units_of", None) is not self.db.units or self._units_count != len(self.db.units):
+            self._units_of, self._units_count = self.db.units, len(self.db.units)
+            self._edges = None
+            us = [(to_off(s), e - s, f, l) for (s, e, f, l) in self.db.units]
+            us = [(o, o + n, f, l) for (o, n, f, l) in us if o is not None]
+            have = {(o, e) for (o, e, _f, _l) in us} | {(o, e - 1) for (o, e, _f, _l) in us}
+            us += [(c.off, c.end, None, 0) for c in self.p.service_calls.values() if c.end > c.off + 2 and (c.off, c.end) not in have]
+            self._units = sorted(us, key=lambda u: u[:2])
+            self._unit_starts = [u[0] for u in self._units]
+            self._unit_ends = set(u[1] for u in self._units)
+            self._unit_longest = max((e - o for (o, e, _f, _l) in self._units if e - o <= 0x400), default=0)
+            self._unit_big = [u for u in self._units if u[1] - u[0] > 0x400]
+        return self._units
+
+    def _units_near(self, lo, hi):
+        """The units that overlap lo..hi (and perhaps some more)."""
+        us = self._unit_list()
+        i = bisect.bisect_left(self._unit_starts, lo - self._unit_longest)
+        return us[i:bisect.bisect_left(self._unit_starts, hi, i)] + [u for u in self._unit_big if u[0] < lo - self._unit_longest and u[1] > lo]
+
     def _in_unit(self, fo, fe):
         """True when the fill run fo..fe overlaps a `unit` (db/seeds.txt): a unit moves only as one
         piece, so no byte inside it may be left out either."""
-        for (us, ue, _f, _l) in self.db.units:
-            uo = to_off(us)
-            if uo is not None and fo < uo + (ue - us) and fe > uo:
-                return True
-        return False
+        return any(fo < ue and fe > uo for (uo, ue, _f, _l) in self._units_near(fo, fe))
 
     def _judge(self, o, e, start):
         """Is the run o..e of one $00/$FF byte unused space, or the end of a table (which looks the same)?
@@ -225,7 +245,7 @@ class Generator:
             return "label"
         i = bisect.bisect_right(self._special_offs, o - 1) - 1
         if o and (p.kind[o - 1] != 0 or (i >= 0 and self._special[self._special_offs[i]][1] == o) or
-                  any(to_off(us) is not None and to_off(us) + (ue - us) == o for (us, ue, _f, _l) in self.db.units)):
+                  self._unit_list() and o in self._unit_ends):
             return "behind"
         return "guess" if p.img[o] == 0xFF else "zeros"
 
@@ -251,10 +271,9 @@ class Generator:
             if self._special[ss][1] > e - 1:
                 return e
         # the zeroes at the end of a `unit` belong to it: a table may end in them
-        for (us, ue, _f, _l) in self.db.units:
-            uo = to_off(us)
-            if uo is not None and uo < e and uo + (ue - us) > lim:
-                lim = min(e, uo + (ue - us))
+        for (uo, ue, _f, _l) in self._units_near(lim, e):
+            if uo < e and ue > lim:
+                lim = min(e, ue)
         o = e
         while o > lim and p.kind[o - 1] == 0 and p.img[o - 1] == b and (o - 1) not in p.labels:
             o -= 1
@@ -279,12 +298,10 @@ class Generator:
 
     def _edge_units(self):
         """`unit` lines that cross a bank edge: [(start offset, end offset, file, line)]."""
-        out = []
-        for (us, ue, f, l) in self.db.units:
-            o = to_off(us)
-            if o is not None and o // M.bank_size != (o + ue - us - 1) // M.bank_size and o + ue - us <= M.size:
-                out.append((o, o + ue - us, f, l))
-        return out
+        self._unit_list()
+        if self._edges is None:
+            self._edges = [u for u in self._units if u[0] // M.bank_size != (u[1] - 1) // M.bank_size and u[1] <= M.size and u[2] is not None]
+        return self._edges
 
     def edge_check(self):
         """Data that goes on in the next bank must stay in one piece in the ROM: the first half at the end of its
@@ -397,11 +414,8 @@ class Generator:
             if shift.get("at"):
                 want = [(o, n) for (o, n) in want if canon(o) in shift["at"]]
             fixed_regs = [(r.off, r.offend) for r in regs if getattr(r, "fixed", False)]
-            for (us, ue, _f, _l) in self.db.units:
-                uo = to_off(us)
-                if uo is not None:
-                    fixed_regs.append((uo + 1, uo + (ue - us)))     # padding before the unit is fine
-            want = [(o, n) for (o, n) in want if not any(a <= o < e for (a, e) in fixed_regs)]
+            want = [(o, n) for (o, n) in want if not any(a <= o < e for (a, e) in fixed_regs) and
+                    not any(uo < o < ue for (uo, ue, _f, _l) in self._units_near(o, o + 1))]     # padding before a unit is fine
             # nothing inside the span of a short branch (code with data between the branch and its target)
             spans = self._branch_spans(regs)
             want = [(o, n) for (o, n) in want if not any(a < o <= e for (a, e) in spans)]
@@ -483,8 +497,7 @@ class Generator:
                 cut = self._rotation_cut(rregs, rules) if rregs else None
                 # a unit moves only as one piece: moving whole files keeps it intact, a cut must not split it
                 if cut is not None and cut[1] is not None and any(
-                        to_off(us) is not None and to_off(us) < cut[1] < to_off(us) + (ue - us)
-                        for (us, ue, _f, _l) in self.db.units):
+                        uo < cut[1] < ue for (uo, ue, _f, _l) in self._units_near(cut[1], cut[1] + 1)):
                     cut = None
                 if across:
                     cut = None
@@ -556,7 +569,7 @@ class Generator:
             ins = p.insn[o]
             if OPS[ins.op][1] in ("r", "rl") and ins.tgt is not None and ins.tgt < p.n:
                 spans.append((min(o, ins.tgt), max(o, ins.tgt)))
-        spans += [(to_off(us), to_off(us) + (ue - us) - 1) for (us, ue, _f, _l) in self.db.units if to_off(us) is not None]
+        spans += [(uo, ue - 1) for (uo, ue, _f, _l) in self._units_near(low, high)]
         spans.sort()
         good, far, k = [], -1, 0
         for b in sorted(cuts):
@@ -715,9 +728,7 @@ class Generator:
         if rules:
             for k in range(2, len(regs)):
                 b = regs[k - 1].offend
-                if self._crosses(b, regs[0].off, regs[k].offend) or any(
-                        to_off(us) is not None and to_off(us) < b < to_off(us) + (ue - us)
-                        for (us, ue, _f, _l) in self.db.units):
+                if self._crosses(b, regs[0].off, regs[k].offend) or any(uo < b < ue for (uo, ue, _f, _l) in self._units_near(b, b + 1)):
                     continue
                 cands.append((regs[0], None, regs[:k]))
         for c in cands:
@@ -1029,11 +1040,10 @@ class Generator:
         return "\n".join(out)
 
     # ------------------------------------------------------------------ operands
-    def _check_override(self, ins, mode, text):
-        """Return the override expression if it evaluates to the operand in the ROM, else None."""
+    def _names_at(self, off):
+        """For an operand override at off: the value of a name there, and what an automatic name (AUTO_TOKEN_RE) is called now."""
         p = self.p
-        addr = canon(ins.off)
-        ent = self.db.operands[addr]
+        scope = p.scope_of(off)
 
         def retarget(m):
             if m.group(1) == "ram":
@@ -1041,19 +1051,26 @@ class Generator:
             o = to_off(int(m.group(2), 16))
             lab = p.labels.get(o) if o is not None else None
             if lab is not None and lab.cheap:
-                rt = p.ref_text(o, ins.off)              # a local label: usable from its own scope
+                rt = p.ref_text(o, off)                  # a local label: usable from its own scope
                 return rt[0] if rt is not None else m.group(0)
             return lab.name if lab is not None else m.group(0)
-
-        auto = addr in self.db.operands_auto
-        text = AUTO_TOKEN_RE.sub(retarget, text)
-        scope = p.scope_of(ins.off)
 
         def lookup(name):                                # @name: a cheap local of this scope
             if name.startswith("@"):
                 o = p.cheap_names.get((scope, name[1:]))
                 return p.value(o) if o is not None else None
             return p.lookup(name)
+        return lookup, retarget
+
+    def _check_override(self, ins, mode, text):
+        """Return the override expression if it evaluates to the operand in the ROM, else None."""
+        p = self.p
+        addr = canon(ins.off)
+        ent = self.db.operands[addr]
+
+        lookup, retarget = self._names_at(ins.off)
+        auto = addr in self.db.operands_auto
+        text = AUTO_TOKEN_RE.sub(retarget, text)
         if mode == "bm":
             # `src,dst`: each a full address of which ca65 uses the bank byte
             parts = text.split(",")
@@ -1112,6 +1129,141 @@ class Generator:
             # expression that starts with a parenthesis is written `0+(X)+1`
             text = "0+" + text.lstrip()
         return text
+
+    # ------------------------------------------------------------------ calls of services
+    def _call_text(self, c):
+        """`COP_NAME a, b, c`: the call of a declared service as a macro (services.inc)."""
+        args = [self._arg(c, q, o) for q, o in c.args]
+        addr = canon(c.off)
+        if addr in self.db.operands:
+            self.used_operands.add(addr)
+            args = self._call_override(c, args, self.db.operands[addr])
+        return c.form.name + (" " + ", ".join(args) if args else "")
+
+    def _arg(self, c, q, o):
+        p = self.p
+        v = int.from_bytes(p.img[o:o + q.size], "little")
+        size, bank = q.size, isinstance(q.bank, str) and next(at for r, at in c.fields if r.name == q.bank)
+        if bank:                                            # its bank is another parameter: one address for both
+            v |= p.img[bank] << 16
+            size = 3
+        t = p.param_target(o)
+        if t is not None:
+            width, target, a24, less, lin = t
+            rt = p.ref_text(target, o)
+            text = None
+            if rt is not None:
+                E, V = rt
+                if size == 2:
+                    if V - less & 0xFFFF == v:
+                        text = E + ("-1" if less else "")
+                        text = text if q.addr else ".loword(%s)" % text
+                elif bank and less:
+                    pass
+                elif lin is not None:
+                    text = packed.target(E, V, a24)
+                else:
+                    text = long_form(E, V, v + less)
+                    if text is not None and less:
+                        text = "(%s)-1" % text if " " in text else text + "-1"
+            if text is not None:
+                self.sym_data.add(o)
+                self.sym_data_size[o] = width
+                if bank:
+                    self.bank_at[o] = bank
+                return text
+        elif q.addr and not q.is_none(v & 0xFFFF if bank else v):
+            a = services.address(p, q, c, o)
+            text = self._ram_text(a, v, size, c.off) if a is not None and (q.size == 3 or q.bank is not None) else None
+            if text is not None:
+                return text
+        if bank:
+            return "$%06X" % v
+        if q.page is not None and q.page << 8 | v in hardware.REGS:
+            return "<" + hardware.REGS[q.page << 8 | v]
+        text = q.cache.get(v)
+        if text is None:
+            if not hasattr(self, "_groups"):
+                self._groups = services.group_table(self.db)
+            text = q.cache[v] = "0" if q.addr and not v and not q.groups else services.value_text(v, q, self._groups)
+        return text
+
+    def _ram_text(self, a, v, size, off):
+        """The name of the RAM at the address a, for a parameter with the value v; None when it has none."""
+        p = self.p
+        key = p.ram_key(a)
+        hit = p.ram_lookup(key, p.ctx["scope"].get(off)) if key is not None else None
+        if hit is None:
+            return None
+        sym, k = hit
+        E = sym.name + ("+$%X" % k if k else "")
+        st = self.db.structs.get(sym.args.get("of", "")) if sym.args else None
+        if st is not None and st.size:
+            n, r = divmod(k, st.size)
+            f = self._field_expr(st, r)
+            E = sym.name + ("+$%X" % (n * st.size) if n else "") + "+" + f if f is not None else E
+        V = p.ram_value(sym.addr) + k
+        if V == v or size == 2 and V & 0xFFFF == v:
+            return E
+        return "$7E0000+%s" % E if size == 3 and V < 0x10000 and v == 0x7E0000 | V else None
+
+    def _call_override(self, c, args, ent):
+        """The arguments of a call with those of its line in operands.txt: all of them in order, or `name=expression` for some."""
+        p, (text, file, line) = self.p, ent
+        lookup, retarget = self._names_at(c.off)
+        out, names = list(args), [q.name for q, _o in c.args]
+
+        def bad(msg):
+            p.problem("error", "operand override at %s: %s" % (fa(canon(c.off)), msg), file, line)
+            return args
+
+        parts, depth, cur = [], 0, ""
+        for ch in AUTO_TOKEN_RE.sub(retarget, text) + ",":
+            if ch == "," and not depth:
+                parts.append(cur.strip())
+                cur = ""
+                continue
+            depth += (ch == "(") - (ch == ")")
+            cur += ch
+        named = [re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.+)$", x) for x in parts]
+        if all(named):
+            new = {}
+            for m in named:
+                if names.count(m[1]) != 1:
+                    return bad("%s has %s parameter %s (%s)" % (c.form.name, "no" if m[1] not in names else "more than one", m[1], ", ".join(names)))
+                new[names.index(m[1])] = m[2].strip()
+        elif len(parts) == len(names) and not any(named):
+            new = dict(enumerate(parts))
+        else:
+            return bad("want %d expressions with commas between them, or <parameter>=<expression> for some of: %s" % (
+                len(names), ", ".join(names)))
+        for i, e in new.items():
+            q, o = c.args[i]
+            v, size = int.from_bytes(p.img[o:o + q.size], "little"), q.size
+            if isinstance(q.bank, str):
+                v |= p.img[next(at for r, at in c.fields if r.name == q.bank)] << 16
+                size = 3
+            try:
+                val, syms = exprmod.evaluate(e, lookup)
+            except exprmod.ExprError as x:
+                return bad(str(x))
+            bits = 8 * size
+            if q.lin is not None:
+                ok = packed.value(val, q.lin) == v
+            else:
+                ok = val == v or q.addr and size == 2 and val & 0xFFFF == v or q.signed and -(1 << bits - 1) <= val < 0 and val + (1 << bits) == v
+            if not ok:
+                return bad("%s = $%X, but the parameter %s is $%X in the ROM" % (e, val, q.name, v))
+            if any(s in p.label_by_name or s.startswith("@") for s in syms):
+                if q.size > 1 and p.param_target(o) is None:
+                    return bad("%s names a label, and no line says that the parameter %s is an address (none= or the type in services.txt, or "
+                               "ptrfield)" % (e, q.name))
+            elif o in self.sym_data:
+                return bad("the parameter %s is an address that moves: %s names no label" % (q.name, e))
+            if self.mod is not None:
+                e = self.mod.remap_expr(e, c.off)
+            out[i] = e
+        return out
 
     def _of_views(self, ins, mode):
         """Views an X=/Y=Struct:view context selects for an of=Struct RAM array indexed by that register:
@@ -1386,9 +1538,12 @@ class Generator:
                     return "%s %s" % (mn, t)
             # ca65 2.19: `mvn src,dst`, each operand a full address whose bank byte is used
             return "%s $%02X0000,$%02X0000" % (mn, ins.val >> 8, ins.val & 0xFF)
+        if ins.op in (0x00, 0x02) and ins.off in self.p.service_calls and self.p.service_calls[ins.off].why is None:
+            return self._call_text(self.p.service_calls[ins.off])
         if ins.op in (0x00, 0x02, 0x42):
             # BRK / COP / WDM with their signature byte, kept as data so the byte count is explicit
-            return ".byte $%02X, $%02X" % (ins.op, ins.val) + "    ; %s" % mn
+            fs = self.db.forms.get((ins.op, ins.val))
+            return ".byte $%02X, $%02X" % (ins.op, ins.val) + "    ; %s" % (fs[0].name if fs else mn)
         e, sym = self.operand(ins)
         if e is None:
             # a branch whose target has no usable label: keep the bytes
@@ -1480,9 +1635,18 @@ class Generator:
                     out.append((o, "    .i8" if ins.x else "    .i16"))
                     state[1] = ins.x
                 addr = canon(o)
+                eol = self._comment(addr, "eol")
+                call = p.service_calls.get(o) if ins.op in (0x00, 0x02) else None
+                if call is not None and (call.why is not None or call.end == o + 2):
+                    call = None
                 for c in self._comment(addr, "pre"):
                     out.append((o, "    ; " + c if c else ""))
-                out.append((o, self._with_eol("    " + self.insn_text(ins), self._comment(addr, "eol"))))
+                for x in range(addr + 2, addr + call.end - o) if call is not None else ():
+                    if x in self.db.comments:                  # comments on a parameter
+                        for c in [*self._comment(x, "head"), *self._comment(x, "pre")]:
+                            out.append((o, "    ; " + c if c else ""))
+                        eol = [*eol, *self._comment(x, "eol")]
+                out.append((o, self._with_eol("    " + self.insn_text(ins), eol)))
                 if ins.op == 0xC2 or ins.op == 0xE2:
                     v = 1 if ins.op == 0xE2 else 0
                     if ins.val & 0x20 and state[0] != v:
@@ -1493,6 +1657,10 @@ class Generator:
                         state[1] = v
                 self.stats["insn_bytes"] += ins.ln
                 self.stats["insn"] += 1
+                if call is not None:
+                    self.stats["param_bytes"] += call.end - o - 2
+                    o = call.end
+                    continue
                 o += ins.ln
                 continue
             if kind[o] == 2:                    # the file begins inside an instruction
@@ -1603,7 +1771,7 @@ class Generator:
     def _emit_typed(self, reg, s, e, d, out, state):
         t = d.type
         img = self.p.img
-        if t in ("bytes", "words", "longs", "struct") and (
+        if t in ("bytes", "words", "longs", "struct") and e - s > self.numbers and (
                 e - s > TYPED_INLINE_MAX or not self._reg_has_code[reg.off]):
             out.append((None, "    ; %s%s, %d bytes: not listed (see docs/database.md, \"Data\")" % (
                 t, " of " + d.args["of"] if t == "struct" else "", e - s)))
@@ -1732,11 +1900,16 @@ class Generator:
         used = False
         o = s
         while o < e:
+            stop = self._next_field(o, self._next_label(o, e))
+            if stop - o <= self.numbers and o not in self.p.ptr_fields:
+                self._rows(o, stop, 1, 16, ".byte", out, state)
+                self.stats["inline_bytes"] += stop - o
+                o = stop
+                continue
             self._data_label(o, out, state)
             if self._ptr_field(o, out):
                 o += self.p.ptr_fields[o][0]
                 continue
-            stop = self._next_field(o, self._next_label(o, e))
             if o == rs and stop == re_:
                 text = '    .incbin "%s"' % name
             else:
@@ -1760,9 +1933,31 @@ class Generator:
             out.append((a, b, fill))
         return out
 
+    def _emit_bytes(self, s, e, out, state):
+        """Untyped bytes as numbers, with the pointers among them."""
+        o = s
+        while o < e:
+            if o in self.p.ptr_fields:
+                self._data_label(o, out, state)
+                self._ptr_field(o, out)
+                o += self.p.ptr_fields[o][0]
+                continue
+            stop = self._next_field(o, e)
+            self._rows(o, stop, 1, 16, ".byte", out, state)
+            o = stop
+        self.stats["inline_bytes"] += e - s
+
     def _emit_raw(self, reg, s, e, out, state):
         img = self.p.img
         has_code = self._reg_has_code[reg.off]
+        i = bisect.bisect_right(self._param_starts, s) - 1
+        if i >= 0 and s < self._param_ends[i]:              # parameters of a COP or BRK that is not written as a call
+            stop = min(e, self._param_ends[i])
+            self._item_start(s, out)
+            self._emit_bytes(s, stop, out, state)
+            if stop == e:
+                return
+            s = stop
         # split off long runs of one repeated $00/$FF byte (padding)
         segs = []                              # (start, end, is_fill)
         o = nf = s
@@ -1786,9 +1981,8 @@ class Generator:
             self._item_start(a, out)
             if fill:
                 self._emit_fill(a, b, out, state)
-            elif has_code and e - s <= RAW_INLINE_MAX and self._next_field(a - 1, b) == b:
-                self._rows(a, b, 1, 16, ".byte", out, state)
-                self.stats["inline_bytes"] += b - a
+            elif has_code and e - s <= RAW_INLINE_MAX:
+                self._emit_bytes(a, b, out, state)
             else:
                 self._emit_slice(a, b, a, b, out, state)
 
@@ -1807,6 +2001,19 @@ class Generator:
         for r in p.regions:
             i = bisect.bisect_left(p.insn_offs, r.off)
             self._reg_has_code[r.off] = i < len(p.insn_offs) and p.insn_offs[i] < r.offend
+        spans = {}
+        for (a, z) in self.db.param_ranges:
+            o = to_off(a)
+            if o is not None:
+                spans[o] = max(spans.get(o, 0), o + z - a)
+        for c in p.service_calls.values():
+            if c.why is not None and c.end > c.off + 2:
+                n = c.off + 2                               # up to the code that begins inside
+                while n < c.end and p.kind[n] == 0:
+                    n += 1
+                spans[c.off + 2] = max(spans.get(c.off + 2, 0), n)
+        self._param_starts = sorted(spans)
+        self._param_ends = [spans[o] for o in self._param_starts]
         self.plan_layout(self.shift_spec)
         if self.mod is not None:
             self.mod.plan(self)
@@ -1888,14 +2095,21 @@ class Generator:
             '.include "constants.inc"',
             '.include "structs.inc"',
             '.include "ram.inc"',
+            *(['.include "services.inc"'] if self.db.forms else []),
             ".endif",
             ""])
         files["include/macros.inc"] = "\n".join([
             "; Shared macros.",
             ";",
             *MIRROR_NOTE[M.mode],
-            *([""] + packed.MACRO if self.p.packed else []),
+            *([""] + packed.MACRO if self.p.packed or any(q.lin is not None for fs in self.db.forms.values() for f in fs for q in f.params) else []),
             ""])
+        if self.db.forms:
+            longest = {}
+            for c in p.service_calls.values():
+                k = c.form.op, c.form.n
+                longest[k] = max(longest.get(k, 0), len(c.args))
+            files["include/services.inc"] = "\n".join(services.macros(self.db.forms, longest)) + "\n"
         hw = ["; SNES hardware registers."]
         for a in sorted(hardware.REGS):
             hw.append("%-12s = $%04X" % (hardware.REGS[a], a))

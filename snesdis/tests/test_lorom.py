@@ -122,6 +122,18 @@ class LoRom(unittest.TestCase):
             self.assertRegex(f.read(), r"(?m)^82:8000\t83:0000\t828000$")
         self.assertNotIn("nothing moved", out)
 
+    def test_start_and_length_of_a_unit(self):
+        """`unit <start> +<n>` is a range as in every other line, not its first byte; more words behind it are an error."""
+        g = self.prepare(seeds=["unit 82:FF00 +$100"])
+        self.build("pad", "SHIFTED BUILD OK", "--shift", "pad=16,data=16")
+        with open(os.path.join(g.root, "build", "pad", "shift-report.txt"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"BANK_82 +no room")
+        for line in ("unit 82:FF00 $100", "filler 82:FF00 +$80 +$80", "unit"):
+            g.write("db/seeds.txt", "\n".join([*SEEDS, line, ""]))
+            code, out = g.run("lint")
+            self.assertNotEqual(code, 0)
+            self.assertIn("want: %s <range>" % line.split()[0], out)
+
     def test_a_pointer_line_without_effect_is_said(self):
         """A pointer inside bytes typed as numbers stays a number, right in its place and wrong when it moves: lint names both
         lines, and no build passes."""

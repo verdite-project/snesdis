@@ -17,7 +17,7 @@ WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 import re
 
 from snesdis import c816
-from snesdis.model import packed
+from snesdis.model import packed, services
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, OPLEN, TERMINATORS, COND_BRANCH, to_off, canon, fa
 from snesdis.mapping import M
@@ -69,6 +69,7 @@ class Program:
         self._find_routines()
         self._local_scopes()
         self._assign_labels()
+        self.service_calls = services.find_calls(self)       # offset of a COP or BRK that calls a declared service -> services.Call
         self._frames()
         self._symbols()
 
@@ -711,7 +712,9 @@ class Program:
         self.ptr_fields = {}          # off -> (size, target off, address the value names)
         self.packed = {}              # off -> bank a packed pointer among them counts from (packed.py)
         covered = {}                  # byte -> start of the field that holds it
-        for (s0, e0, size, bank, file, line, lin) in self.db.ptrfields:
+        typed = sorted((d.args["_off"], d.args["_end"]) for d in self.datadefs)      # no two overlap
+        typed_at = [o for o, _e in typed]
+        for (s0, e0, size, bank, file, line, lin) in self.db.ptrfields + services.other_banks(self):
             o0 = to_off(s0)
             if o0 is None or o0 >= M.size or (e0 - s0) % size:
                 self.problem("error", "pointer field %s: bad range" % fa(s0), file, line)
@@ -720,7 +723,7 @@ class Program:
             odd, nowhere = 0, []
             for o in range(o0, o0 + (e0 - s0), size):
                 if reg is None or o + size > reg.offend or any(kind[i] for i in range(o, o + size)) or \
-                        any(d.args["_off"] <= o < d.args["_end"] for d in self.datadefs) or o in self.table_at:
+                        (typed and typed_at[0] <= o < typed[bisect.bisect_right(typed_at, o) - 1][1]) or o in self.table_at:
                     continue
                 if any(covered.get(i, o) != o for i in range(o, o + size)):
                     odd += 1                        # out of step with a table that was read before
@@ -739,6 +742,8 @@ class Program:
                     if lin is not None:
                         nowhere.append(o)
                     continue
+                if self.ptr_fields.get(o) == (size, t, a24) and self.packed.get(o) == lin:
+                    continue                        # the same said by a second line
                 self.ptr_fields[o] = (size, t, a24)
                 self.packed.pop(o, None)
                 if lin is not None:
@@ -933,8 +938,10 @@ class Program:
                 want[o] = "table" if o in self.table_starts else "data"
         for o in rset:
             want[o] = "routine"
+        within = services.inside(self)
         for o in self.table_starts:
-            want.setdefault(o, "table")
+            if o not in within:
+                want.setdefault(o, "table")
         for o, pfx in self.override_labels.items():
             if o not in want or want[o] == "local":
                 # named from an operand expression: must be visible from anywhere
@@ -942,6 +949,10 @@ class Program:
         for (o, e, a) in self.assets:
             want.setdefault(o, "data")
         for o, lb in dbl.items():
+            if o in within and o not in want:
+                self.problem("warning", "label %s (%s): it is a parameter of %s and nothing refers to it, so the source does not have it" % (
+                    lb.name, fa(canon(o)), within[o]), lb.file, lb.line)
+                continue
             want[o] = lb.kind
         # which labels can be cheap locals: every reference must come from the same scope,
         # a scope being the code between two consecutive global labels of one file
@@ -982,6 +993,8 @@ class Program:
             used.setdefault(name, None)
         for name in self.db.structs:
             used.setdefault(name, None)
+        for fs in self.db.forms.values():
+            used.setdefault(fs[0].name, None)        # a macro
         cheap_used = {}
         self.cheap_names = cheap_used        # (scope, name) -> offset of a cheap local
         asset_names = {o: a for (o, e, a) in self.assets if a.args.get("label")}
@@ -1060,6 +1073,29 @@ class Program:
                     continue
                 if not (sreg.off <= lab.off < sreg.offend):
                     lab.exported = True
+
+    def param_target(self, off):
+        """What the pointer at this offset of the parameters of a call names, by a pointer field, a jump table or a typed table:
+        (size, target, 24-bit address, 1 when it is the byte before the target, base bank of a packed pointer or None), or None."""
+        f = self.ptr_fields.get(off)
+        if f is not None:
+            return f[0], f[1], f[2], 0, self.packed.get(off)
+        tab = getattr(self, "_table_entries", None)
+        if tab is None:
+            tab = self._table_entries = {}
+            for o, tb in self.table_at.items():
+                for i, t in enumerate(tb.entries):
+                    tab[o + i * tb.size] = (tb.size, t, tb.bank, tb.minus1)
+            for d in self.datadefs:
+                if d.args["_ents"] is not None:
+                    bank = int(d.args["bank"], 16) if "bank" in d.args else self.run_bank(d.args["_off"])
+                    for i, t in enumerate(d.args["_ents"]):
+                        tab[d.args["_off"] + i * d.args["_size"]] = (d.args["_size"], t, bank, 0)
+        e = tab.get(off)
+        if e is None or e[1] is None:
+            return None
+        v = int.from_bytes(self.img[off:off + e[0]], "little")
+        return e[0], e[1], v if e[0] == 3 else e[2] << 16 | v, e[3], None
 
     def scope_of(self, off):
         return bisect.bisect_right(self.scope_bounds, off)

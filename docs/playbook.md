@@ -112,7 +112,7 @@ numbers. The rest of this stage is one line in `db/seeds.txt` for each place:
 | a record field that holds the address of a state routine | `immslot <code range> $008E m16 x16` |
 | `jmp (table,x)` with the wrong number of entries | `tablelen <address of the jump> 101` |
 | `lda table,x`, `pha`, `rts`; or a table of state routines copied into a record | `codetable <range> m16 x16 minus1 site=<the rts>`; without `minus1` if a `jmp ($cell)` follows |
-| `COP #n` or `BRK #n` that comes back, listed as `not followed` | `cop any 0` when nothing is behind it; `cop $n <bytes> ...` for each number that has parameters; `when8=`, `when16=`, `table=` where their length depends on the first ([database.md](database.md#seeds)) |
+| `COP #n` or `BRK #n` that comes back, listed as `not followed` | `cop any 0` when nothing is behind it; `cop $n <bytes> ...` for each number that has parameters; `when8=`, `when16=`, `table=` where their length depends on the first ([database.md](database.md#seeds)). When the handlers are read, one line each in `db/services.txt` instead: calls become `SRV_WAIT 60` in the source ([database.md](database.md#service-calls)) |
 | data decoded as code | `notcode <range>` |
 
 All forms: [database.md](database.md#seeds). Repeat until the trace finds no more; then
@@ -272,6 +272,7 @@ python tools/show.py --modules               # how much is named
 python tools/show.py --unnamed <module>      # most-called first
 python tools/show.py C0:1234                 # a routine, its callers and callees
 python tools/show.py 7E:0123                 # everything that reads or writes this address
+python tools/show.py SRV_WAIT                # calls of a service (COP, BRK); FLAG_X: who tests or sets it
 python tools/dis/relayout.py                 # cut the source into files by subsystem
 ```
 

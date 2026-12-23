@@ -91,6 +91,7 @@ KINDS = collections.OrderedDict((
     ("codec16", ("16-bit pointer field in codec or untyped data", "database")),
     ("codec24", ("24-bit pointer field in codec or untyped data", "in the field")),
     ("packed24", ("24-bit pointer field that counts 32 KB banks", "database")),
+    ("call-bank", ("bank byte of an address among the parameters of a service", "in the field")),
     ("number", ("operand left as a number with a ROM target by the CPU's rules", "register context")),
 ))
 BANK_KINDS = frozenset(("imm-bank", "mvn-bank", "bank-base"))
@@ -336,6 +337,8 @@ def symbolic_fields(prog, g):
         if t is None and n == 3 and gameprofile.current().bank_without_base:
             t = to_off(M.with_base(a))                  # stored without the $C0 bits
         fields.append(Field(off, off, n, kind, t, a, "addr", bias))
+        if off in g.bank_at:
+            fields.append(Field(g.bank_at[off], g.bank_at[off], 1, "call-bank", t, a, "bank"))
     return fields, problems, pinned, starts
 
 
@@ -386,13 +389,13 @@ class Result:
 PAIR_SPAN = 24
 
 
-def bank_pairs(fields, lay):
+def bank_pairs(fields, lay, together):
     """Offsets of the 16-bit immediates that have the bank byte of their address in an immediate at most
     PAIR_SPAN bytes away that names the same piece of the layout: when that piece moves to another
-    bank, the bank byte follows and the word is still right."""
+    bank, the bank byte follows and the word is still right. `together`: offsets of words that have it among the same parameters."""
     banks = sorted((f.site, f.target) for f in fields if f.kind == "imm-bank" and f.target is not None)
     sites = [b[0] for b in banks]
-    out = set()
+    out = set(together)
     for f in fields:
         if f.kind not in ("imm16", "imm16-1") or f.target is None:
             continue
@@ -579,7 +582,7 @@ def verify(prog, g, built, overlays=(), labels=None):
     res.lone_banks = lone_banks(prog, fields)
     lay = Layout(g.pieces, prog.value)
     if getattr(g, "moves", None):
-        res.paired = bank_pairs(fields, lay)
+        res.paired = bank_pairs(fields, lay, g.bank_at)
     global _out
     _out = getattr(g, "out", None)
     size = (_out or M).size
@@ -641,7 +644,7 @@ def far_references(prog, g):
     fields, _problems, _pinned, _banks = symbolic_fields(prog, g)
     lay = Layout(g.pieces, prog.value)
     res = Result()
-    res.paired = bank_pairs(fields, lay)
+    res.paired = bank_pairs(fields, lay, g.bank_at)
     out = []
     for f in fields:
         if f.part == "addr" and f.n == 2 and f.kind != CONST:

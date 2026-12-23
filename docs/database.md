@@ -7,6 +7,7 @@ never the generated source. All files are lines of `<address> ...`; `#` starts a
 - [Addresses](#addresses)
 - [Module map](#module-map)
 - [Tracing](#tracing)
+- [Service calls](#service-calls)
 - [Labels and comments](#labels-and-comments)
 - [RAM, records, constants](#ram-records-constants)
 - [Register context](#register-context)
@@ -24,6 +25,7 @@ db/
   modules.txt                 which source file and module every byte of the ROM belongs to
   layout.txt                  the cut into files, when relayout.py makes modules.txt (optional)
   seeds.txt                   where the trace starts; hooks, table lengths, pointer rules
+  services.txt                services called with COP or BRK: names and typed parameters (optional)
   global/ram.txt, structs.txt, consts.txt     what several modules share
   modules/<module>/
     labels.txt comments.txt ram.txt structs.txt consts.txt
@@ -88,7 +90,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
 | `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
-| `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8=<value>] [end]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below). `brk` for `BRK #n`; `any` for every number without a line of its own |
+| `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8[@N]=<value>] [end] [partial]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below; better: [services.txt](#service-calls), which names it too). `brk` for `BRK #n`; `any` for every number without a line of its own |
 | `anybank <range>` | this code runs in more than one bank that shows it; no warning about it |
 | `hook $0125 [ptr16] m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `ptr16`: the cell is only a word (`jmp ($0125)`), and what is stored behind it is something else. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
@@ -109,7 +111,7 @@ followed, `ptr16`, `ptr24` are data; a 16-bit one is in the bank of the program.
 of words comes first, up to and with the first word that has no bit of the mask; the other offsets count from behind it.
 
 The parameters may depend on the first of them. A number can have several lines when each has another condition: `when8=V`, only where the first parameter byte is `V`; `when16=V`, only where the
-first word is. The line without a condition is for all other values. `table=code16` (or `code24`, `ptr16`, `ptr24`): the first two bytes are the first and the last number of a table of addresses that
+first word is; `when8@2=V` looks at the byte at offset 2 instead. The line without a condition is for all other values. `table=code16` (or `code24`, `ptr16`, `ptr24`): the first two bytes are the first and the last number of a table of addresses that
 follows the `<bytes>` parameters, one for each number. Conditions and table count from behind a `list=`. If no line of a number fits, the trace stops there and says so; `any` does not step in.
 
 ```
@@ -135,6 +137,61 @@ python tools/dis/discover.py           # propose code in the gaps
 
 Exit status 1 on damage: a bad opcode, overlapping instructions, an operand-width conflict, a call into the I/O area, code that runs
 into `notcode`.
+
+## Service calls
+
+`services.txt` declares what `COP #n` and `BRK #n` do in this game: one line for each number, with a name and the parameters in order.
+The trace takes lengths and code addresses from it, and the source shows each call as one line, a macro of the generated `include/services.inc`:
+
+```
+cop $08 SRV_IF_FLAG    flag:word,hex3,bits=FlagState,of=StoryFlag target:code16
+cop $1C SRV_SHOW_FAR   bank:byte text:ptr16,bankat=bank
+cop $C1 SRV_WAIT       frames:word,dec
+```
+```
+    SRV_IF_FLAG SET | FLAG_DOOR_OPEN, @open       ; .byte $02, $08 / .word $8012 / .addr .loword(@open)
+    SRV_SHOW_FAR GateText+26                      ; .byte $02, $1C, ^(GateText+26) / .addr .loword(GateText+26)
+    SRV_WAIT 60
+```
+
+`cop|brk <number> <NAME> [when8[@N]=V | when16[@N]=V] [end] [<parameter>:<type>[,<option>...] ...]`. Conditions and `end` as for the `cop` lines
+[above](#seeds); several lines for one number have the same name and different conditions.
+
+| Type | |
+|---|---|
+| `byte`, `word`, `long` | a number of 1, 2, 3 bytes |
+| `sbyte`, `sword` | the same with a sign, in decimal |
+| `code16`, `code24` | address of code, which the trace follows |
+| `ptr16`, `ptr24` | address of data |
+
+| Option | |
+|---|---|
+| `dec`, `bin`, `hex`, `hex1`-`hex6` | how a number is written; without it in hexadecimal with all digits, and with a sign in decimal |
+| `of=GROUP` | the value is a constant of this group (`consts.txt`); one without a name stays a number |
+| `bits=GROUP[/MASK]` | these bits are constants of the group, joined with `\|`. MASK: all bits of its constants when left out. What is left goes to `of=`. The order of the options is the order in the source. A constant with the value 0 is written when none of the bits is set |
+| `bank=BB` | a 16-bit address in this bank, not in that of the program. With `bank=7E` it is RAM and gets the name from `ram.txt` |
+| `bankat=<parameter>` | its bank is in this parameter of one byte. Both together are one argument |
+| `lin=BB` | `ptr24` that counts 32 KB banks, as for [`ptrfield`](#addresses-in-code-and-data) |
+| `none=V[-V]` | values that are no address (0, `$FFFF`, a range); may stand several times |
+| `list=MASK` | first parameter only, a word: as many of them as there are, up to and with the first that has no bit of the mask |
+| `table` | last parameter only, an address: one for each number from the first to the second parameter, which are bytes |
+| `page=$21` | the byte is the low half of a hardware register: `<BG1HOFS` |
+
+A `cop` line for the same number in `seeds.txt` is not needed. If there is one it must say the same, or be `partial`: the trace then goes by the `cop` line, and other lines
+(`codetable`, `ptrfield`, `seed`) tell it the rest. That is for calls whose length a condition cannot describe.
+
+- **Every address moves.** A parameter of an address type is relocated like any pointer. An address that stays a number, because it names no ROM or `none=` is missing, is a warning of lint.
+- **What is not one line.** When a label that something refers to, code, or the end of the file lies inside the parameters, or a pointer where none is declared, the call is
+  written as rows of numbers and addresses, and lint names it. Parameters never become an `.incbin`. A name for a parameter that nothing refers to is left out, with a warning.
+- **One call with other operands**: a line in `operands.txt` with the address of the call, either all arguments with commas between them or `<parameter>=<expression>` for some:
+  `C1:8000 frames=5*60`. It must give the bytes in the ROM.
+- A group without any constant is only a number, but `show.py` can still search for it.
+
+```
+python tools/show.py SRV_WAIT                  # also cop:C1: parameters and every call
+python tools/show.py FLAG_DOOR_OPEN            # who tests, sets or names it
+python tools/show.py 'StoryFlag=$012'          # the same without a name
+```
 
 ## Labels and comments
 
@@ -177,7 +234,7 @@ end
 `view=` names bytes with another meaning in other code; `of=Struct` on a field: records inside; `include=Struct` on the first line: the
 other record's fields where this one has none. Names `a`, `x`, `y`, `s` are reserved by the assembler.
 
-`consts.txt`: `<NAME> <value> [group]`. Used only where an operand line names it.
+`consts.txt`: `<NAME> <value> [group]`. Used where an operand line or a parameter of a [service](#service-calls) names it or its group.
 
 ## Register context
 
@@ -202,6 +259,8 @@ or a trace proves.
 `Actor::hp`, `sub_C25775-1`, `JOY_START | JOY_SELECT`. No `#`, `a:` or `,x`. It is used only if it gives exactly the bytes in the ROM;
 otherwise lint and the build report it. The same holds for the lines of `operands.auto.txt`: one that does not fit, or a `ptrimm` line without effect, is an error when the address stays a
 number, because such a ROM is right in its place and wrong when it moves. A code label of kind `local` that a line in another routine names becomes a global one (`loc_C12345`), with a warning: give it kind `entry` and a name. A plain number pins the operand: `C1:8000 $FF8000` for a store into the ROM that has no effect, `C1:8010 $E080` for a constant that looks like an address.
+
+For a call of a service see [above](#service-calls).
 
 `frames.txt`: `<routine or range>[,...] <offset> <size> <name>` names locals of code with `D=frame`. `show.py --frame <routine>` prints the frame.
 
@@ -241,7 +300,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
-| `unit <range>` | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
+| `unit <range>` (also `<start> +<length>`) | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
 | `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
 

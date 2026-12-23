@@ -28,7 +28,7 @@ from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.db import Problem, ROOT
 from snesdis.trace import run as tracemod
-from snesdis.model import analysis
+from snesdis.model import analysis, services
 from snesdis.source import gen
 
 ROUTINE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$")
@@ -77,6 +77,9 @@ def style_checks(database, prog, out):
     for c in database.consts.values():
         if not CONST_RE.match(c.name):
             warn(c, "constant %s: want UPPER_SNAKE" % c.name)
+    for fs in database.forms.values():
+        if not CONST_RE.match(fs[0].name):
+            warn(fs[0], "service %s: want UPPER_SNAKE" % fs[0].name)
 
 
 def misfiled(database, out):
@@ -228,6 +231,7 @@ def main(argv=None):
     align_checks(database, prog, g, extra)
     half_banks(prog, g, extra)
     codec_labels_fresh(database, extra)
+    extra += [Problem(*x) for x in services.lint(prog)]
     from snesdis import unrefcheck
     unref_notes = unrefcheck.check(prog, extra, Problem)
     problems = database.problems + prog.problems + extra + style
