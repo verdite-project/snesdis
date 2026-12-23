@@ -2157,7 +2157,7 @@ class Generator:
             "; Shared macros.",
             ";",
             *MIRROR_NOTE[M.mode],
-            *packed.macros(set(self.p.packed.values()) | {q.lin for fs in self.db.forms.values() for f in fs for q in f.params if q.lin is not None}),
+            *packed.macros(set(self.p.packed.values()) | (self.mod.told_forms() if self.mod is not None else set()) | {q.lin for fs in self.db.forms.values() for f in fs for q in f.params if q.lin is not None}),
             ""])
         if self.db.forms:
             longest = {}

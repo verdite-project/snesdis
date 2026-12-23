@@ -166,6 +166,15 @@ class Told(Mod):
         self.assertTrue(self.word("three", 6).startswith(b"GOAL"))
         self.assertTrue(self.word("three", 9).startswith(b"LAST"))
 
+    def test_a_form_that_the_original_does_not_have(self):
+        """The bank counted from $C0, with a flag: only the edit has such a pointer."""
+        self.plugin("Told", "out + [(27, 0xC30000 | int.from_bytes(data[1:3], 'little'), 'ptr24 base=C0 flags=$800000')] * (data[0] == 0xF0 and data[-1] == 0x83)")
+        b = self.old["one"]
+        self.mod(one=b + b[1:3] + b"\x83")
+        at = self.starts["one"] + len(b)
+        self.assertEqual(self.rom[at + 2], 0x83)
+        self.assertTrue(self.rom[0x30000 | int.from_bytes(self.rom[at:at + 2], "little"):].startswith(b"GOAL"))
+
     def test_the_target_may_be_in_an_edited_range(self):
         """An address of the original follows its byte; (start, offset) counts in the new bytes."""
         self.mod(one=self.two_edits(), two=b"\x55\x56" + self.old["two"])

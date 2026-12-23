@@ -396,6 +396,10 @@ class ModPlan:
     def add(self, a):
         self.changed[(a.o, a.e)] = a
 
+    def told_forms(self):
+        """The forms of the pointers that the codecs tell of: an edit may bring in one that the original does not have."""
+        return {val[1] for a in self.changed.values() for (_at, _x, kind, val) in a.fields if kind == "told" and val[1] is not None}
+
     def codec_label_corr(self, assets_dir):
         """Where the labels of a codec's text went in the edited tree: the codec assembles its texts
         from `assets_dir` and from the ROM (codecreg.Codecs.text_labels, which also gives the labels of
