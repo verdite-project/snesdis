@@ -79,5 +79,37 @@ class RamRanges(unittest.TestCase):
         self.assertEqual(said, "RAM speed (7E:0110) is marked `part`, and no larger name is around it")
 
 
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class Unreferenced(unittest.TestCase):
+    """unrefcheck.py --prune takes the stale lines out of db/unreferenced.txt."""
+    def test_prune(self):
+        source = toyrom.SOURCE.replace("nmi:    rti", "nmi:    rti\ndead:   lda a:$0010\n        rts")
+        g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry"], source=source)
+        self.addCleanup(g.close)
+        dead, far = toyrom.at(g.names["dead"]), toyrom.at(g.names["far"])
+        g.write("db/seeds.txt", g.read("db", "seeds.txt") + "seed %s m8 x8 t1\n" % dead)
+        for cmd in ("trace", "reloc"):
+            code, out = g.run(cmd)
+            self.assertEqual(code, 0, out)
+        keep = "# why these are here\n\n%s  code   Dead_One   # nothing calls it\n" % dead
+        gone = "%s  code   Far_One\n81:9000  raw    Not_There\n" % far
+        g.write("db/unreferenced.txt", keep + gone + "# the end\n")
+        self.assertEqual(g.run("lint")[1].count("remove the line (tools/unrefcheck.py --prune)"), 2)
+        seeds = g.read("db", "seeds.txt")
+        g.write("db/seeds.txt", seeds + "nonsense\n")
+        code, out = g.run("unrefcheck", "--prune")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 database error(s), nothing removed", out)
+        self.assertIn(gone, g.read("db", "unreferenced.txt"))
+        g.write("db/seeds.txt", seeds)
+        code, out = g.run("unrefcheck", "--prune")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"removed: %s \w+ is listed as unreferenced but is referenced now" % far)
+        self.assertIn("2 line(s) removed", out)
+        self.assertEqual(g.read("db", "unreferenced.txt"), keep + "# the end\n")
+        self.assertIn("0 line(s) removed", g.run("unrefcheck", "--prune")[1])
+        self.assertNotIn("is listed as unreferenced", g.run("lint")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

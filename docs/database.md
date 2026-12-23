@@ -208,6 +208,9 @@ Labels are made for every target without a line; a line gives a name, another ki
 Global names are unique in the whole database. Do not write automatic names into the file. Lint warns about an address in a name
 (`Table_C012`); a word such as `Screen_Fade` or `Math_Add8` is none.
 
+`unreferenced.txt`: labels that nothing refers to although all is well (dead code, tables nobody reads); lint warns about every other one.
+`unrefcheck.py --write-allow` writes the whole list; `--prune` only takes out the lines whose label has a reference now or is gone, and leaves the rest, comments too.
+
 `comments.txt`: `<address> head|pre|eol <text>`. `head`: the block above the label; `pre`: a line above the
 instruction; `eol`: at its end. The address must be the start of an instruction or of a data line.
 
