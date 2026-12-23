@@ -411,6 +411,10 @@ class Generator:
             fs = self._trailing_free(last)
             self.stop[last.off] = fs
             free = self.end_room(area)
+            crowded = False
+            if self.mod is not None:            # what got longer needs the room first
+                growth = sum(a.delta for a in self.mod.changed.values() if any(r.off <= a.o < r.offend for r in regs))
+                crowded, free = growth > free, max(0, free - max(0, growth))
             if last.offend > fs:
                 area[4] = p.img[last.offend - 1]
             if area[3] != "rom":
@@ -449,6 +453,9 @@ class Generator:
             # data that goes on in the next bank must stay at the end of this one
             across = [(o, z) for (o, z, _f, _l) in self._edge_units() if o < last.offend and z > regs[0].off]
             if any(z > last.offend for (_o, z) in across):
+                want = []
+            if crowded and want:                                 # (then it takes the fill runs too)
+                self.shift_report.append((area[0], "no room", len(want), sum(n for (_o, n) in want), 0))
                 want = []
             need = sum(n for (_o, n) in want)
             wanted = need > free                                 # more room than the end of the area gives
@@ -549,6 +556,11 @@ class Generator:
                 if b > r.off:
                     self._cut_at[b] = seg
         self._pieces()
+
+    def rearranged(self):
+        """True when --shift itself moves something, beside what a changed size moves."""
+        return bool(self.rot_whole or self.rot_cut or self.rot_three or set(self.pads) - set(getattr(self, "align_pads", {})) or any(
+            order != sorted(order) for a in self.shuffled for order in [shuffle.layout(self, self.shuffled[a], self.shift["shuffle"])]))
 
     def _note_end(self, area, wanted, changed):
         """Keep what area_notes() says when the layout of the area changed, or room was missing."""
@@ -801,7 +813,7 @@ class Generator:
             tail = []
             if area[0] in self.shuffled:
                 for (a, b) in shuffle.layout(self, self.shuffled[area[0]], self.shift["shuffle"]):
-                    cur = self._walk(a, b, [], cur)
+                    cur = self._walk(a, b, sorted({o for o in (*self.pads, *self.shrink) if a <= o < b} | {o for o in grow if a < o <= b}), cur)
                 self.area_end[area[0]] = cur
                 continue
             if area[0] in self.rot_three:
@@ -823,7 +835,7 @@ class Generator:
                     continue
                 if r.off in self.rot_cut:
                     c = self.rot_cut[r.off]
-                    tail.append((r.off, c, [x for x in events if x < c]))
+                    tail.append((r.off, c, [x for x in events if x < c or x == c and x in grow]))
                     cur = self._walk(c, stop, [x for x in events if x >= c], cur)
                     continue
                 cur = self._walk(r.off, stop, events, cur)
@@ -2057,6 +2069,8 @@ class Generator:
             for (co, ce), ch in self.mod.changed.items():
                 if ch.delta:
                     self.grow[ce] = self.grow.get(ce, 0) + ch.delta
+            self._pieces()
+            self.__dict__.pop("_piece_starts", None)
         self._keep_alignment()
         self._align_starts = set(to_off(s) for (s, _e, _n, _f, _l) in self.db.aligns)
         self._raw_cuts = sorted(self._align_starts | self.block_starts)

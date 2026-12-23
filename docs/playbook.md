@@ -265,6 +265,8 @@ python tools/build.py --build-dir build/x-mod --mod
 python tools/emu/run.py --rom build/x-mod/mygame.sfc --inputs inputs/first.inp --shot-every 300
 ```
 
+Then the same edit in a moved ROM, `--mod --shift rotate` ([relocation.md](relocation.md#a-changed-game-that-moves)): it must look like the first.
+
 **Finished when** the longer asset is in the game, what follows it has moved, and the unedited tree still builds to `MATCH`.
 
 **Trap.** Editing bytes in place proves nothing; only a change of size tests the pointers. If this fails,

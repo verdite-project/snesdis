@@ -367,7 +367,7 @@ python tools/build.py --build-dir build/x
 | `--map` | also the linker map and a label file |
 | `--write-src` | also write `src/`, if you keep the generated source in the repository |
 | `--strict-assets`, `--no-assets` | all codec ranges from their files; none |
-| `--mod [--assets DIR]` | a changed game |
+| `--mod [--assets DIR]` | a changed game. With `--shift` it also moves ([relocation.md](relocation.md#a-changed-game-that-moves)) |
 | `--shift SPEC` | moved code and data ([relocation.md](relocation.md)) |
 | `--moved [NAME=SPEC ...]` | several such ROMs side by side in `<build-dir>-NAME`, by default `rot=rotate` and `pad=pad=16,data=16`, or `shuffle=shuffle=1` for the second when padding moves no code for want of room; the last line, `MOVED BUILDS OK` or `FAILED`, and the exit status speak for all of them (`make moved`) |
 | `--expand SIZE`, `--move FILE=BANK` | a larger ROM, a file in a new bank. A file with `run=` runs in the same mirror of the new bank (`run=8C` for bank `$CC` gives `$B0` for bank `$F0`), in its upper half, if that mirror shows no more. A `JSR` or `JMP` between a file that moves and one that stays is an error. **Not a proof:** bank numbers that are computed or stand in data are not found |

@@ -212,7 +212,7 @@ class Fields(Case):
         """The static check computes the value itself, and has its own words for a place without one."""
         from types import SimpleNamespace
         from snesdis.build import shiftcheck
-        lay = SimpleNamespace(delta=lambda o: self.delta)
+        lay = SimpleNamespace(delta=lambda o, _site=None: self.delta)
         f = shiftcheck.Field(0, 0, 3, "packed24", 0x18040, 0x818040, (packed.Form(0x80), 0x8040))
         self.delta = 0x10
         self.assertEqual(shiftcheck.expected(f, lay), 0x8050)

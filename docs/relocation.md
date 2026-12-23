@@ -82,6 +82,18 @@ A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM 
 
 `align` and `unit` lines ([database.md](database.md#addresses-in-code-and-data)) are kept by every moved and modified build.
 
+### A changed game that moves
+
+`--mod --shift SPEC` builds the edited asset tree and moves it too: the hardest test of a codec, since a pointer it does not tell about, or an address that is computed somewhere, now has two reasons to be wrong.
+
+```
+python tools/build.py --build-dir build/x-mod-rot --mod --shift rotate
+```
+
+What did not change is checked as above. A changed range must hold what the codec built, and each pointer the build knows in it (`edited` in the report) the new place of what it named. What the build does **not** know is a pointer
+among new bytes that the codec does not tell: it warns, and only the running game shows it. So play this ROM beside the one of `--mod` alone, with the same inputs. There is no `shift-map.tsv`, because the emulator tools compare a moved
+ROM with the original. What got longer takes the free space first; a bank where that is not enough gets no padding. `rotate=N` and `keep=N` do not go with `--mod`.
+
 ## 2. Ask the running game
 
 ```

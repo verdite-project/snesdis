@@ -554,7 +554,8 @@ class ModPlan:
             return (lab.text if n == 0 else "%s+%d" % (lab.text, n)), rt[1]
         p.ref_text = ref_text
 
-    def remap(self, a, o_lab, d, what):
+    def place(self, a, o_lab, d):
+        """Where a changed range has its label at image offset o_lab, and what is d bytes behind it: -> new offsets, or None."""
         r0 = o_lab - a.o
         n0 = a.ref(r0) if r0 else 0
         n1 = a.ref(r0 + d)
@@ -564,6 +565,15 @@ class ModPlan:
             # bytes from it up to the target are unchanged: the target moved with its label
             # (`ldy #.loword(Menu_WidgetLists_75D1+1)` after an edit earlier in Menu_Layouts)
             n1 = n0 + d
+        return n0, n1
+
+    def new_offset(self, a, o):
+        """Where a reference from outside to the byte at image offset o of a changed range goes: its new offset there, or None."""
+        o_lab, d = self.p.anchor(o)
+        return 0 if o == a.o else a.ref(o - a.o) if o_lab < a.o else self.place(a, o_lab, d)[1]
+
+    def remap(self, a, o_lab, d, what):
+        n0, n1 = self.place(a, o_lab, d)
         if n0 is None or n1 is None:
             self.errors.append("%s: %s to %s+%d points into the edited part; its new position is unknown" % (
                 a.where(), what, self.p.labels[o_lab].name, d))
@@ -928,7 +938,7 @@ def report(plan, g, build_dir, built):
     # areas
     used = {}
     for (name, start, size, image, fill, regs) in g.areas:
-        used[name] = segs.get(name, 0) + segs.get(name + "_ROT", 0)
+        used[name] = segs.get(name, 0) + segs.get(name + "_ROT", 0) + segs.get(name + "_ROT2", 0)
     touched = set(plan.area_growth)
     for a in ch:
         for area in g.areas:
