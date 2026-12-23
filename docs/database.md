@@ -205,7 +205,8 @@ python tools/show.py 'StoryFlag=$012'          # the same without a name
 | `data`, `table` | start of data, of a pointer table | `data_C30748` | `PascalCase` |
 
 Labels are made for every target without a line; a line gives a name, another kind, or a label that nothing refers to.
-Global names are unique in the whole database. Do not write automatic names into the file.
+Global names are unique in the whole database. Do not write automatic names into the file. Lint warns about an address in a name
+(`Table_C012`); a word such as `Screen_Fade` or `Math_Add8` is none.
 
 `comments.txt`: `<address> head|pre|eol <text>`. `head`: the block above the label; `pre`: a line above the
 instruction; `eol`: at its end. The address must be the start of an instruction or of a data line.
