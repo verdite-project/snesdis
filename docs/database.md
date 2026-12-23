@@ -252,7 +252,8 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 | any | `?` | unknown again |
 
 `reloc.py` finds most of `D` and `DB` itself (`context.auto.txt`), and `D=frame-$0D` for code on a stack frame. Write only what the code
-or a trace proves.
+or a trace proves. A line inside a routine may give one of the two: the other stays what the code before it says. Where nothing leads to
+the line, or an `entry` line names the place, a register it does not give is unknown.
 
 ## Operands and stack frames
 

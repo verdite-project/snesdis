@@ -78,7 +78,7 @@ def compute(database=None):
     database = database or dbmod.DB()
     img = tracemod.load_image(database)
     prog = analysis.Program(img, database)
-    rc = regs.RegContexts(prog, entry_asserts(database, prog))
+    rc = regs.RegContexts(prog, entry_asserts(database, prog), [to_off(e[0]) for e in database.entries])
     rc.run()
     return database, prog, rc
 
