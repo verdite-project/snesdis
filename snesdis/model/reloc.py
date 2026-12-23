@@ -78,7 +78,7 @@ def compute(database=None):
     database = database or dbmod.DB()
     img = tracemod.load_image(database)
     prog = analysis.Program(img, database)
-    rc = regs.RegContexts(prog, entry_asserts(database, prog))
+    rc = regs.RegContexts(prog, entry_asserts(database, prog), [to_off(e[0]) for e in database.entries])
     rc.run()
     return database, prog, rc
 
@@ -158,18 +158,18 @@ def codec_pointer_fields(prog):
     runs = []
     for (a, t, why, *form) in sorted(codecreg.current().pointer_fields(rom)):
         form = form[0] if form else "ptr16"
-        m = re.fullmatch(r"ptr16|ptr24(?: lin=([0-9A-Fa-f]{2}))?", form)
-        if m is None:
-            raise SystemExit("codec pointer field %s (%s): unknown form %r (want ptr16, ptr24 or ptr24 lin=BB)" % (fa(a), why, form))
+        try:
+            size, own = packed.read(form)
+        except ValueError:
+            raise SystemExit("codec pointer field %s (%s): unknown form %r (want %s)" % (fa(a), why, form, packed.WANT))
         o = to_off(a)
         if o is None:
             continue
-        size = 2 if form == "ptr16" else 3
         if size == 2:
             form = "ptr16 bank=%02X" % (t >> 16)
         else:
             v = int.from_bytes(rom[o:o + 3], "little")
-            is_ = packed.address(v, int(m[1], 16)) if m[1] else M.with_base(v) if to_off(v) is None and gameprofile.current().bank_without_base else v
+            is_ = packed.address(v, own) if own else M.with_base(v) if to_off(v) is None and gameprofile.current().bank_without_base else v
             if is_ is None or to_off(is_) != to_off(t):
                 raise SystemExit("codec pointer field %s (%s): the ROM holds $%06X there, which as %s is not %s" % (fa(a), why, v, form, fa(t)))
         if runs and runs[-1][0] + size * runs[-1][1] == o and runs[-1][2:] == [size, form, why]:
@@ -206,6 +206,27 @@ def trim_tables(tables, first_target={}):
     return out
 
 
+def without(database, tables, size):
+    """The tables found from the code, {offset: (entries, ..)}, without the entries in a `notptr` range; the rest
+    of such a table stays, before and behind it. -> (tables, the lines that kept something out)"""
+    out, used = {}, set()
+    for to, (n, *more) in tables.items():
+        bars = [(o, o + e - a, (f, l)) for (a, e, f, l) in database.notptrs for o in (to_off(a),) if o is not None and o < to + n * size and to < o + e - a]
+        used.update(line for (_o, _z, line) in bars)
+        start = None
+        for i in range(n + 1):
+            o = to + i * size
+            free = i < n and not any(a < o + size and o < z for (a, z, _line) in bars)
+            if free and start is None:
+                start = o
+            elif not free and start is not None:
+                k = (o - start) // size
+                if start not in out or out[start][0] < k:
+                    out[start] = (k, *more)
+                start = None
+    return out, used
+
+
 def render_tables(database, prog, tables, tables24, extra=()):
     per = collections.defaultdict(list)
     rows = [(to, "%s +$%X ptr16 bank=%02X  # %s\n" % (fa(canon(to)), 2 * n, bank, why)) for to, (n, bank, why) in tables.items()]
@@ -240,7 +261,7 @@ def render_tables(database, prog, tables, tables24, extra=()):
         prog.problem("warning", "%d field(s) of the bankat= line are no ROM address and stay numbers (first: %s)" % (len(lst), fa(lst[0])), file, line)
     for (to, size, bank, file, line, n, lin) in runs:
         rows.append((to, "%s +$%X %s%s  # ptrfield, %s:%d\n" % (
-            fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", " bank=%02X" % bank if bank is not None else "" if lin is None else " lin=%02X" % lin,
+            fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", " bank=%02X" % bank if bank is not None else "" if lin is None else " " + packed.describe(lin),
             os.path.basename(file), line)))
     for to, line in sorted(rows):
         per[prog.region_of(to).module].append(line)
@@ -293,7 +314,12 @@ def main(argv=None):
                 found[site] = (expr, why)
                 fnd.why[why.split()[0]] += 1
     opers = render_operands(database, prog, found)
-    tabs = render_tables(database, prog, trim_tables(fnd.tables, fnd.first_target), fnd.tables24, codec_pointer_fields(prog))
+    tables, used = without(database, trim_tables(fnd.tables, fnd.first_target), 2)
+    tables24, used24 = without(database, fnd.tables24, 3)
+    for (a, e, path, n) in database.notptrs:
+        if (path, n) not in used | used24:
+            prog.problem("warning", "notptr %s-%s: nothing is taken for a table of pointers there" % (fa(a), fa(e)), path, n)
+    tabs = render_tables(database, prog, tables, tables24, codec_pointer_fields(prog))
     changed = []
     todo = [(mod, AUTO_CTX, text) for mod, text in per.items()] + [(mod, AUTO_OPS, text) for mod, text in opers.items()] + \
         [(mod, AUTO_DATA, text) for mod, text in tabs.items()]

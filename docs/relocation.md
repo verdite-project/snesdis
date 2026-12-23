@@ -74,13 +74,25 @@ where they are, whichever moves more.
 
 `shift-report.txt` says for each bank how many bytes moved, how many blocks there are, and which is the largest. A bank that is one block did not move: name and type what is in it.
 
-`--moved` builds `rot` and `pad`. When `pad` moves nothing at all, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same. When padding moves only some of the banks
+`--moved` builds `rot` and `pad`. When `pad` moves no code, because only banks of data have free space or none has, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same. When padding moves the code of only some banks
 it stays as it is: build `shuffle=1` besides, by hand.
 
 A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM and is not a ROM address. In the banks where that is so
 (`$00-$3F`, `$80-$BF`), operands from `$FF00` with a 16-bit index are taken as such and listed as `neg-index` in the report. For a real table there, write a line in `data.txt`.
 
 `align` and `unit` lines ([database.md](database.md#addresses-in-code-and-data)) are kept by every moved and modified build.
+
+### A changed game that moves
+
+`--mod --shift SPEC` builds the edited asset tree and moves it too: the hardest test of a codec, since a pointer it does not tell about, or an address that is computed somewhere, now has two reasons to be wrong.
+
+```
+python tools/build.py --build-dir build/x-mod-rot --mod --shift rotate
+```
+
+What did not change is checked as above. A changed range must hold what the codec built, and each pointer the build knows in it (`edited` in the report) the new place of what it named. What the build does **not** know is a pointer
+among new bytes that the codec does not tell: it warns, and only the running game shows it. So play this ROM beside the one of `--mod` alone, with the same inputs. There is no `shift-map.tsv`, because the emulator tools compare a moved
+ROM with the original. What got longer takes the free space first; a bank where that is not enough gets no padding. `rotate=N` and `keep=N` do not go with `--mod`.
 
 ## 2. Ask the running game
 

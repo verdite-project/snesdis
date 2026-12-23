@@ -163,7 +163,7 @@ else and run them. There are three kinds; you need the first, and the second or 
 - `--shift pad=16,data=16` puts 16 bytes in front of routines and data, where the bank has room. It moves less, but by a
   small distance and in many places, so it finds a table separated from its base, which rotate moves as one.
 - `--shift shuffle=1` puts the routines and tables of each bank in another order. It needs no free space either, and it parts nearly all neighbours. `make moved` builds it in place of the padded ROM
-  when that moves nothing; then write `build/default-shuffle` for `build/default-pad` in the lines above.
+  when that moves no code; then write `build/default-shuffle` for `build/default-pad` in the lines above.
 
 Each build is checked first without running it: every byte is accounted for, and every address field must hold
 the new address of what it meant. `SHIFTED BUILD OK` means that every address *the database knows* is right.
@@ -197,7 +197,7 @@ difference has its reason written down.
 - *The audit speaks for one input.* It sees the code that input ran. Run it again with every new input script; it plays the original only, so it needs no moved ROM.
   Give it the moved builds all the same (`--moved`): only then does it see a table that was cut. In this game 4,000 frames were clean and the same in both ROMs; at
   frame 4,400 of a longer script the padded ROM read 16 zeros at the end of a table that the build had taken for free space.
-- *A padded build can move nothing.* That game's banks are full; without the false free space its padded build moved 0 bytes. Look at the number in the last line. `make moved` then builds `shuffle=1` instead
+- *A padded build can move nothing.* That game's banks are full; without the false free space its padded build moved 0 bytes. Look at the number in the last line, and for `NO CODE MOVED`: free space in a bank of data moves that bank only. `make moved` then builds `shuffle=1` instead
   ([relocation.md](relocation.md#1-build-moved-roms)). On that game, whose rotated ROM had been cleaned up before, it stopped at once at a place rotate could not show: a record in data held the address of a routine less one,
   for `rts`, and was entered in the database as a plain address. That address names the last byte of the routine in front, so it is right as long as the two are neighbours.
 - *A bank in one block.* Neither padding nor `shuffle` can part what the database does not divide. `shift-report.txt` names the largest block of each bank; a bank of untyped data is one, and stays where it is.
@@ -264,6 +264,8 @@ decode it into a file, edit it so that it gets *longer*, build with `--mod`, run
 python tools/build.py --build-dir build/x-mod --mod
 python tools/emu/run.py --rom build/x-mod/mygame.sfc --inputs inputs/first.inp --shot-every 300
 ```
+
+Then the same edit in a moved ROM, `--mod --shift rotate` ([relocation.md](relocation.md#a-changed-game-that-moves)): it must look like the first.
 
 **Finished when** the longer asset is in the game, what follows it has moved, and the unedited tree still builds to `MATCH`.
 

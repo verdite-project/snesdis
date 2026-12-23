@@ -42,7 +42,6 @@ from snesdis.build import overlays
 from snesdis import db as dbmod
 
 ROUNDS = 4
-HEAD_LINES = 8          # comment lines at the top of every code.txt
 DAMAGE_KEYS = ("overlap", "flag_conflict", "forbidden", "io_call", "bank_conflict")
 
 
@@ -623,6 +622,8 @@ def main(argv=None):
             return 1
     changed = []
     mapped = set(r.module for r in database.regions)
+    # a directory without a range in db/modules.txt (it may hold RAM names or structs) has no code map
+    leftover = lambda mod, text: mod not in mapped and not map_lines(text)
     for mod, text in per.items():
         base = outdir if outdir else os.path.join(database.dir, "modules")
         path = os.path.join(base, mod, "code.txt")
@@ -632,13 +633,13 @@ def main(argv=None):
                 old = f.read()
         except OSError:
             old = None
-        # with --check a comment does not count: a newer kit may word the header differently
-        if (map_lines(old) != map_lines(text)) if check else old != text:
+        # with --check a comment does not count: a newer kit may word the header differently. No file is as good as one
+        # without a line
+        if ((map_lines(old) or []) != map_lines(text)) if check else old != text and not (old is None and leftover(mod, text)):
             changed.append(mod)
         if check or (only and mod != only):
             continue
-        if mod not in mapped and text.count("\n") <= HEAD_LINES:
-            # a directory left over from an earlier module map: remove the generated file
+        if leftover(mod, text):
             if not outdir and old is not None:
                 os.remove(ref)
                 try:

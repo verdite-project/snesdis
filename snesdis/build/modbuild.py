@@ -140,13 +140,15 @@ def resolve(prog, build_dir, assets_dir, quiet, packed=None):
                 plan.add(ModAsset(prog, o, e, a, inc, old, bytes(blob)))
             continue
         fill = reg.padding(a.codec)
-        if fill is not None and len(data) < e - o:
-            data = data + bytes([fill]) * (e - o - len(data))
+        pad = max(0, e - o - len(data)) if fill is not None else 0
+        if pad:
+            data = data + bytes([fill]) * pad
             with open(full, "wb") as f:
                 f.write(data)
         out[(o, e)] = inc
         if data != old:
             plan.add(ModAsset(prog, o, e, a, inc, old, data))
+            plan.changed[(o, e)].pad = pad
     plan.codec_label_corr(assets_dir)
     plan.ask_codecs(assets_dir)
     return out, plan
@@ -163,6 +165,7 @@ class ModAsset:
         self.inc = inc
         self.old, self.new = old, new
         self.delta = len(new) - len(old)
+        self.pad = 0                # bytes at the end that only fill the range up (Codecs.padding)
         lab = prog.labels.get(o)
         self.name = lab.name if lab is not None else "data_%06X" % canon(o)
         self.window = None          # (start, old end, new end) of the part that differs
@@ -279,8 +282,8 @@ class ModAsset:
             if tn is None or tn >= p.n or p.region_of(tn) is None or (size == 2 and v == 0xFFFF):
                 self.fields.append((np_, x, "raw", newv))
                 if newv != oldv and x in p.packed:
-                    errors.append("%s: the edited pointer at %s, $%06X, names nothing in the ROM when 32 KB banks are counted from $%02X" % (
-                        self.where(), snes(x), v, p.packed[x]))
+                    errors.append("%s: the edited pointer at %s, $%06X, names nothing in the ROM with %s" % (
+                        self.where(), snes(x), v, packed.describe(p.packed[x])))
                 elif newv != oldv:
                     self.raw_edited.append(x)
                 continue
@@ -315,7 +318,7 @@ class ModAsset:
             tb.corr[t - tb.o] = n
 
     def told_fields(self, plan, errors):
-        """The fields as the codec gives them. Kind "told": (size, base of a packed pointer, address the new bytes
+        """The fields as the codec gives them. Kind "told": (size, packed.Form or None, address the new bytes
         name, (start, offset in the new bytes) or None for a place of the original)."""
         p = self.p
         taken = {}
@@ -324,11 +327,11 @@ class ModAsset:
         for (at, target, *form) in sorted(self.told, key=lambda f: f[0]):
             form = form[0] if form else "ptr16"
             what = "%s: the codec %s names a pointer (%s) at +$%X" % (self.where(), self.man.codec, form, at)
-            m = re.fullmatch(r"ptr16|ptr24(?: lin=([0-9A-Fa-f]{2}))?", form)
-            if m is None:
-                errors.append("%s: unknown form (want ptr16, ptr24 or ptr24 lin=BB)" % what)
+            try:
+                size, base = packed.read(form)
+            except ValueError:
+                errors.append("%s: unknown form (want %s)" % (what, packed.WANT))
                 continue
-            size, base = 2 if form == "ptr16" else 3, int(m[1], 16) if m[1] else None
             if not 0 <= at <= len(self.new) - size or any(i in taken for i in range(at, at + size)):
                 errors.append("%s, which is outside its %d bytes or inside another pointer" % (what, len(self.new)))
                 continue
@@ -387,10 +390,15 @@ class ModPlan:
         self.undecided = []         # [(changed range, what a pointer holds, starts of the two ranges)]
         self.area_growth = {}       # area name -> bytes
         self.area_room = {}         # area name -> (trailing free, padding taken)
+        self.freed = {}             # area name -> [(name of a range that got shorter, bytes of its padding given up)]
         self._starts = []
 
     def add(self, a):
         self.changed[(a.o, a.e)] = a
+
+    def told_forms(self):
+        """The forms of the pointers that the codecs tell of: an edit may bring in one that the original does not have."""
+        return {val[1] for a in self.changed.values() for (_at, _x, kind, val) in a.fields if kind == "told" and val[1] is not None}
 
     def codec_label_corr(self, assets_dir):
         """Where the labels of a codec's text went in the edited tree: the codec assembles its texts
@@ -500,6 +508,7 @@ class ModPlan:
     # called by gen.Generator._prepare after plan_layout ---------------------------------------
     def plan(self, g):
         p = self.p
+        self._give_up_padding(g)
         # two passes: the first collects the codec's own pointers (which say whether a range was
         # laid out anew), the second places the fields with that knowledge
         for a in self.changed.values():
@@ -549,7 +558,8 @@ class ModPlan:
             return (lab.text if n == 0 else "%s+%d" % (lab.text, n)), rt[1]
         p.ref_text = ref_text
 
-    def remap(self, a, o_lab, d, what):
+    def place(self, a, o_lab, d):
+        """Where a changed range has its label at image offset o_lab, and what is d bytes behind it: -> new offsets, or None."""
         r0 = o_lab - a.o
         n0 = a.ref(r0) if r0 else 0
         n1 = a.ref(r0 + d)
@@ -559,6 +569,15 @@ class ModPlan:
             # bytes from it up to the target are unchanged: the target moved with its label
             # (`ldy #.loword(Menu_WidgetLists_75D1+1)` after an edit earlier in Menu_Layouts)
             n1 = n0 + d
+        return n0, n1
+
+    def new_offset(self, a, o):
+        """Where a reference from outside to the byte at image offset o of a changed range goes: its new offset there, or None."""
+        o_lab, d = self.p.anchor(o)
+        return 0 if o == a.o else a.ref(o - a.o) if o_lab < a.o else self.place(a, o_lab, d)[1]
+
+    def remap(self, a, o_lab, d, what):
+        n0, n1 = self.place(a, o_lab, d)
         if n0 is None or n1 is None:
             self.errors.append("%s: %s to %s+%d points into the edited part; its new position is unknown" % (
                 a.where(), what, self.p.labels[o_lab].name, d))
@@ -590,6 +609,26 @@ class ModPlan:
         return self.TOKEN.sub(sub, text)
 
     # room --------------------------------------------------------------------------------------
+    def _give_up_padding(self, g):
+        """A shorter file is filled up to the size of its range, so nothing behind it moves. When something else in the
+        area got longer than the free end holds, that padding is room: as much of it as is needed is left out."""
+        units = [(uo, uo + ue - us) for (us, ue, _f, _l) in self.p.db.units for uo in (to_off(us),) if uo is not None]
+        for area in g.areas:
+            files = [r for r in area[5] if not getattr(r, "fixed", False)]
+            lst = [a for a in self.changed.values() if any(r.off <= a.o < r.offend for r in files)]
+            lack = sum(a.delta for a in lst) - g.end_room(area)
+            for a in sorted(lst, key=lambda a: (-a.pad, a.o)):
+                if lack <= 0:
+                    break
+                if any(uo < a.e and a.o < ue and a.e != ue for (uo, ue) in units):
+                    continue                                # inside a unit nothing moves
+                k = min(a.pad, lack, len(a.new) - max(a.corr.values(), default=0))
+                if k > 0:
+                    a.new = a.new[:-k]
+                    a.delta -= k
+                    lack -= k
+                    self.freed.setdefault(area[0], []).append((a.name, k))
+
     def _check_room(self, g):
         p = self.p
         area_of = {}
@@ -704,7 +743,7 @@ class ModPlan:
                     if size == 2:
                         text = "    .addr .loword(%s)" % E
                     else:
-                        text = far_statement(p.packed.get(x), E, p.value(bo) + nrel, a24n)
+                        text = far_statement(p.packed.get(x), E, p.value(bo) + nrel, a24n, int.from_bytes(a.new[pos:pos + size], "little"))
             elif kind == "sym":
                 tn, a24n = val
                 rt = p.ref_text(tn, x)
@@ -713,7 +752,7 @@ class ModPlan:
                     if size == 2 and (V & 0xFFFF) == (a24n & 0xFFFF):
                         text = "    .addr .loword(%s)" % E
                     elif size == 3:
-                        text = far_statement(p.packed.get(x), E, V, a24n)
+                        text = far_statement(p.packed.get(x), E, V, a24n, int.from_bytes(a.new[pos:pos + size], "little"))
             if text is None:
                 raw = a.new[pos:pos + size]
                 if kind != "raw":
@@ -745,7 +784,7 @@ class ModPlan:
                 n = self.remap(to, o_lab, n, "the pointer at +$%X of %s" % (pos, a.name)) or 0
         if lab is not None:
             E = lab.text if n == 0 else "%s+%d" % (lab.text, n)
-            text = "    .addr .loword(%s)" % E if size == 2 else far_statement(base, E, V, named)
+            text = "    .addr .loword(%s)" % E if size == 2 else far_statement(base, E, V, named, int.from_bytes(a.new[pos:pos + size], "little"))
         if text is None:
             self.errors.append("%s: the pointer at +$%X goes to %s, where the source has no label: give that place a line in labels.txt" % (
                 a.where(), pos, fa(named)))
@@ -903,7 +942,7 @@ def report(plan, g, build_dir, built):
     # areas
     used = {}
     for (name, start, size, image, fill, regs) in g.areas:
-        used[name] = segs.get(name, 0) + segs.get(name + "_ROT", 0)
+        used[name] = segs.get(name, 0) + segs.get(name + "_ROT", 0) + segs.get(name + "_ROT2", 0)
     touched = set(plan.area_growth)
     for a in ch:
         for area in g.areas:
@@ -918,6 +957,8 @@ def report(plan, g, build_dir, built):
         after = size - used[name] if name in segs else None
         tr, taken = plan.area_room.get(name, (before, 0))
         note = (", %d taken from padding runs" % taken) if taken else ""
+        if name in plan.freed:
+            note += ", from ranges that got shorter: %s" % ", ".join("%s %d" % x for x in plan.freed[name])
         lines.append("  %-10s %s: %d -> %s%s" % (name, "fixed" if all(getattr(r, "fixed", False) for r in regs) else "     ",
                                              before, after if after is not None else "?", note))
     # what else moved

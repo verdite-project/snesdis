@@ -182,6 +182,16 @@ class LoRom(unittest.TestCase):
                 self.assertEqual(program[0], 0xAF)
                 self.assertEqual(rom[(target >> 16 & 0x7F) * 0x8000 + (target & 0x7FFF):][:4], b"\x34\x12\x78\x56")
                 self.assertNotEqual(program[1:4], g.rom[0x18002:0x18005])
+        # packed again it takes two bytes more: too much for its slot, but not with --mod
+        g.write("packing.py", PACKING.replace("for b in data)\n\n", "for b in data) + bytes(0 if data[1:4] == %r else 2)\n\n" % bytes(
+            b ^ 0xFF for b in g.rom[0x18002:0x18005])))
+        g.write("tree/none.txt", "")
+        code, out = g.run("build", "--build-dir", "build/no", "--shift", "rotate")
+        self.assertEqual(code, 2, out)
+        self.assertIn("packs to 10 bytes; its slot holds 8", out)
+        rom, _labels, out = self.build("grown", "SHIFTED BUILD OK", "--shift", "rotate", "--mod", "--assets", "tree", "--map")
+        self.assertIn("(8 of 10 bytes) decodes to the linked image", out)
+        self.assertIn(bytes([7, 0xAF ^ 0xFF]), rom)
 
     def test_lost_code_is_reported(self):
         g = self.prepare()

@@ -10,6 +10,7 @@ label before it): then it is a relocation gap. This lists every such label.
     python tools/unrefcheck.py --summary            # counts only
     python tools/unrefcheck.py --romread FILE ...   # other ROM-read logs (default: the merged ones)
     python tools/unrefcheck.py --write-allow        # write the list to db/unreferenced.txt
+    python tools/unrefcheck.py --prune              # take the lines out of it that no longer hold
 
 tools/lint.py runs the same test (check()) against db/unreferenced.txt, the list of the labels known to
 be unreferenced: a warning for any other unreferenced label, a note for a listed one that is referenced
@@ -186,6 +187,19 @@ def read_allow(path):
     return out
 
 
+def stale(allow, rows):
+    """The listed labels that are referenced now, or gone: {address: what is said about it}"""
+    from snesdis.c816 import fa, canon
+    now = {canon(o): (lb.name, why) for (o, _e, lb, why, _kind, _reg) in rows}
+    out = {}
+    for a, (_kind, name, _n) in sorted(allow.items()):
+        if a not in now:
+            out[a] = "%s %s is listed as unreferenced but no label starts there" % (fa(a), name)
+        elif now[a][1] is not None:
+            out[a] = "%s %s is listed as unreferenced but is %s now" % (fa(a), *now[a])
+    return out
+
+
 def check(p, out_problems, Problem):
     """lint: a warning for an unreferenced label that db/unreferenced.txt does not list, a note for a
     listed label that is referenced now (or gone)."""
@@ -193,26 +207,35 @@ def check(p, out_problems, Problem):
     path = os.path.join(p.db.dir, ALLOW)
     allow = read_allow(path)
     rows, _counts, _h = classify(p)
-    notes = []
-    seen = set()
     for (o, e, lb, why, kind, reg) in rows:
         a = canon(o)
-        if a in allow:
-            seen.add(a)
-            if why is not None:
-                notes.append((path, allow[a][2], "%s %s is listed as unreferenced but is %s now: remove "
-                              "the line" % (fa(a), lb.name, why)))
-        elif why is None:
+        if a not in allow and why is None:
             out_problems.append(Problem("warning", lb.file if getattr(lb, "file", None) else None,
                                         getattr(lb, "line", 0) or 0,
                                         "label %s (%s, %s) is referenced by nothing in the database: a relocation "
                                         "gap or dead; give the reference, or list it in db/%s (tools/unrefcheck.py)"
                                         % (lb.name, fa(a), kind, ALLOW)))
-    for a, (kind, name, n) in sorted(allow.items()):
-        if a not in seen:
-            notes.append((path, n, "%s %s is listed as unreferenced but no label starts there: remove the line"
-                          % (fa(a), name)))
-    return notes
+    return [(path, allow[a][2], says + ": remove the line (tools/unrefcheck.py --prune)") for a, says in stale(allow, rows).items()]
+
+
+def prune(p, path):
+    """Take the stale lines out of db/unreferenced.txt; every other line stays as it is. -> what is said about each"""
+    from snesdis import db as dbmod
+    rows, _c, _h = classify(p)
+    gone = stale(read_allow(path), rows)
+    if gone:
+        keep = []
+        with open(path, encoding="utf-8", newline="") as f:
+            for line in f:
+                try:
+                    a = dbmod.parse_addr((line.split("#", 1)[0].split() or [""])[0])
+                except ValueError:
+                    a = None
+                if a not in gone:
+                    keep.append(line)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("".join(keep))
+    return list(gone.values())
 
 
 def write_allow(p, path):
@@ -239,10 +262,22 @@ def main(argv=None):
     ap.add_argument("--all", action="store_true", help="also list the excluded labels, with the reason")
     ap.add_argument("--write-allow", action="store_true",
                     help="write the unreferenced labels to db/%s (the list lint checks against)" % ALLOW)
+    ap.add_argument("--prune", action="store_true", help="remove the lines of db/%s whose label is referenced now or gone" % ALLOW)
     args = ap.parse_args(argv)
 
     p = load_program()
     from snesdis.c816 import fa, canon
+    if args.prune:
+        errors = [x for x in p.db.problems + p.problems if x.sev == "error"]
+        if errors:                              # with a line missing, a label may be missing that is there
+            print("\n".join(map(str, errors[:20])))
+            print("unrefcheck: %d database error(s), nothing removed" % len(errors))
+            return 1
+        gone = prune(p, os.path.join(p.db.dir, ALLOW))
+        for says in gone:
+            print("removed: " + says)
+        print("unrefcheck: %d line(s) removed from %s" % (len(gone), os.path.join(p.db.dir, ALLOW)))
+        return 0
     if args.write_allow:
         n = write_allow(p, os.path.join(p.db.dir, ALLOW))
         print("unrefcheck: %d label(s) written to %s" % (n, os.path.join(p.db.dir, ALLOW)))

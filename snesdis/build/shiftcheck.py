@@ -90,8 +90,9 @@ KINDS = collections.OrderedDict((
     ("ptr24", ("24-bit entry of a typed pointer table", "in the field")),
     ("codec16", ("16-bit pointer field in codec or untyped data", "database")),
     ("codec24", ("24-bit pointer field in codec or untyped data", "in the field")),
-    ("packed24", ("24-bit pointer field that counts 32 KB banks", "database")),
+    ("packed24", ("24-bit pointer field with lin=, base= or flags=", "database")),
     ("call-bank", ("bank byte of an address among the parameters of a service", "in the field")),
+    ("edited", ("pointer in a changed codec range (--mod)", "codec")),
     ("number", ("operand left as a number with a ROM target by the CPU's rules", "register context")),
 ))
 BANK_KINDS = frozenset(("imm-bank", "mvn-bank", "bank-base"))
@@ -100,11 +101,13 @@ CONST = "constant"          # RAM, hardware register, record offset, constant: n
 
 class Field:
     """One value in the original image: `n` bytes at image offset `off` that encode
-    part(address of `target` + bias), or for a packed pointer (model/packed.py) its value from the bank `part`. `addr` is the full address the original value names (with the
-    mirror bank it is written with); `anchor` the label the database names in an operand override."""
-    __slots__ = ("site", "off", "n", "kind", "target", "addr", "part", "bias", "anchor")
+    part(address of `target` + bias), or for a packed pointer (model/packed.py) its value in the form `part`: (packed.Form, the original value, whose flags stay). `addr` is the full address the original value names (with the
+    mirror bank it is written with); `anchor` the label the database names in an operand override; `jump` the instruction
+    that goes to the target in its own program bank."""
+    __slots__ = ("site", "off", "n", "kind", "target", "addr", "part", "bias", "anchor", "jump")
 
-    def __init__(self, site, off, n, kind, target, addr, part, bias=0, anchor=None):
+    def __init__(self, site, off, n, kind, target, addr, part, bias=0, anchor=None, jump=None):
+        self.jump = site if kind in ("jump16", "jumptab") else jump
         self.site, self.off, self.n, self.kind = site, off, n, kind
         self.target, self.addr, self.part, self.bias, self.anchor = target, addr, part, bias, anchor
 
@@ -305,7 +308,7 @@ def symbolic_fields(prog, g):
             starts.append(off)                          # lda $0000,y: the register holds the address
             continue
         fields.append(Field(off, off + 1, ins.ln - 1, "number", t, c[0], "rel" if mode in ("r", "rl") else "addr"))
-    banks = {}
+    banks, jumps = {}, {}
     for d in prog.datadefs:
         if d.args.get("_ents") is not None:
             b = int(d.args["bank"], 16) if "bank" in d.args else prog.run_bank(d.args["_off"])
@@ -314,13 +317,16 @@ def symbolic_fields(prog, g):
     for o, tb in prog.table_at.items():
         for i in range(o, o + (tb.end - tb.start), tb.size):
             banks[i] = ("jumptable-1" if tb.minus1 else "jumptable", tb.size, tb.bank)
+            at = to_off(tb.site) if tb.site is not None and tb.size == 2 else None
+            if at in prog.insn and prog.insn[at].op in (0x6C, 0x7C, 0xFC, 0x60):    # not RTL, which takes the bank from the stack
+                jumps[i] = at
     for off in sorted(g.sym_data):
         if off in banks:
             kind, n, bank = banks[off]
         elif off in prog.packed:
-            base = prog.packed[off]
-            a = packed.address(int.from_bytes(prog.img[off:off + 3], "little"), base)
-            fields.append(Field(off, off, 3, "packed24", to_off(a), a, base))
+            v = int.from_bytes(prog.img[off:off + 3], "little")
+            a = packed.address(v, prog.packed[off])
+            fields.append(Field(off, off, 3, "packed24", to_off(a), a, (prog.packed[off], v)))
             continue
         elif off in prog.ptr_fields:
             n, _t, a24 = prog.ptr_fields[off]
@@ -336,7 +342,7 @@ def symbolic_fields(prog, g):
         t = to_off(a)
         if t is None and n == 3 and gameprofile.current().bank_without_base:
             t = to_off(M.with_base(a))                  # stored without the $C0 bits
-        fields.append(Field(off, off, n, kind, t, a, "addr", bias))
+        fields.append(Field(off, off, n, kind, t, a, "addr", bias, jump=jumps.get(off)))
         if off in g.bank_at:
             fields.append(Field(g.bank_at[off], g.bank_at[off], 1, "call-bank", t, a, "bank"))
     return fields, problems, pinned, starts
@@ -344,10 +350,28 @@ def symbolic_fields(prog, g):
 
 # ---------------------------------------------------------------------------------- the check
 class Layout:
-    """pieces [(original offset, original end, new run address)] as a map."""
+    """pieces [(original offset, original end, new run address)] as a map. plan: the changed codec ranges of a build that is also
+    --mod (modbuild.ModPlan). They are in no piece; an original place in one has the address that a reference to it follows to."""
 
-    def __init__(self, pieces, value):
+    def __init__(self, pieces, value, plan=None):
+        self.plan = plan
+        self.changed = sorted(plan.changed.values(), key=lambda a: a.o) if plan is not None else []
+        self.at = {}                                    # start of a changed range -> its new address
         self.pieces = sorted(pieces)
+        self.ends = [a.e for a in self.changed]
+        if self.changed:
+            cut = []
+            for (a, b, cur) in self.pieces:
+                at = a
+                for c in self.changed:
+                    if a <= c.o and c.e <= b:
+                        self.at[c.o] = cur + c.o - a
+                        if at < c.o:
+                            cut.append((at, c.o, cur + at - a))
+                        at = c.e
+                if at < b:
+                    cut.append((at, b, cur + at - a))
+            self.pieces = cut
         self.starts = [t[0] for t in self.pieces]
         self.value = value                              # original offset -> original run address
 
@@ -357,12 +381,32 @@ class Layout:
 
     def new(self, off):
         """New run address of an original byte, or None."""
+        c = self.edited(off)
+        if c is not None:
+            n = self.plan.new_offset(c, off)
+            return None if n is None or c.o not in self.at else self.at[c.o] + n
         t = self.find(off)
         return t[2] + off - t[0] if t is not None else None
 
-    def delta(self, off):
+    def edited(self, off):
+        """The changed codec range that holds an original byte, or None."""
+        i = bisect.bisect_right(self.ends, off)
+        return self.changed[i] if i < len(self.changed) and self.changed[i].o <= off else None
+
+    def delta(self, off, site=None):
+        """By how much the address of an original byte changes. site: where a pointer to it stands: one of the same codec, in a
+        range that did not change, already counts in the new contents of a changed range."""
+        c = self.edited(off) if site is not None else None
+        if c is not None and self.plan.same_codec(c, site) is not None:
+            off = c.o
         a = self.new(off)
         return None if a is None else a - self.value(off)
+
+    def one_thing(self, target, anchor):
+        """True when both are in the same changed range (or the target is its end): what is in it may have moved in it."""
+        c = self.edited(anchor)
+        return c is not None and target is not None and (c is self.edited(target) or target == c.e and c.o in self.at and
+                                                         self.new(target) == self.at[c.o] + len(c.new))
 
 
 class Result:
@@ -391,7 +435,7 @@ PAIR_SPAN = 24
 
 def bank_pairs(fields, lay, together):
     """Offsets of the 16-bit immediates that have the bank byte of their address in an immediate at most
-    PAIR_SPAN bytes away that names the same piece of the layout: when that piece moves to another
+    PAIR_SPAN bytes away that names the same piece of the layout, or the same changed range: when that piece moves to another
     bank, the bank byte follows and the word is still right. `together`: offsets of words that have it among the same parameters."""
     banks = sorted((f.site, f.target) for f in fields if f.kind == "imm-bank" and f.target is not None)
     sites = [b[0] for b in banks]
@@ -400,7 +444,8 @@ def bank_pairs(fields, lay, together):
         if f.kind not in ("imm16", "imm16-1") or f.target is None:
             continue
         for i in range(bisect.bisect_left(sites, f.site - PAIR_SPAN), bisect.bisect_right(sites, f.site + PAIR_SPAN)):
-            if canon(banks[i][1]) >> 16 == canon(f.target) >> 16 and lay.delta(banks[i][1]) == lay.delta(f.target):
+            if canon(banks[i][1]) >> 16 == canon(f.target) >> 16 and (
+                    lay.delta(banks[i][1]) == lay.delta(f.target) or lay.edited(f.target) is lay.edited(banks[i][1]) is not None):
                 out.add(f.off)
                 break
     return out
@@ -409,7 +454,7 @@ def bank_pairs(fields, lay, together):
 def expected(f, lay, res=None):
     """The value field `f` must hold in the new layout: an int, or an error text."""
     target, addr, bias = f.target, f.addr, f.bias
-    if f.anchor is not None and (target is None or lay.delta(target) != lay.delta(f.anchor)):
+    if f.anchor is not None and (target is None or lay.delta(target) != lay.delta(f.anchor)) and not lay.one_thing(target, f.anchor):
         a = lay.value(f.anchor)
         k = ((addr & 0xFFFF) - (a & 0xFFFF)) if f.kind != "long" else addr - a
         if k >= 0:
@@ -420,14 +465,14 @@ def expected(f, lay, res=None):
             res.biased.append((f.site, "base %d byte(s) below the label at %s" % (-k, fa(a))))
     if target is None:
         return "the original value names no byte of the image"
-    d = lay.delta(target)
+    d = lay.delta(target, f.site)
     if d is None:
         return "its target %s is not in the new layout" % fa(addr)
     mask = (1 << (8 * f.n)) - 1
     new = addr + d
     if f.kind == "packed24":
-        v = packed.value(new, f.part)
-        return "its target moved to %s, which a pointer that counts 32 KB banks from $%02X cannot name" % (fa(new), f.part) if v is None else v
+        v = packed.value(new, *f.part)
+        return "its target moved to %s, which a pointer with %s cannot name" % (fa(new), packed.describe(f.part[0])) if v is None else v
     if f.part == "rel":
         pc = lay.new(f.site)
         if pc is None or (pc >> 16) != (new >> 16):
@@ -437,7 +482,10 @@ def expected(f, lay, res=None):
         if f.n == 1 and not -lim <= disp < lim:
             return "branch target out of reach"
         return disp & mask
-    if f.part == "addr" and f.n == 2 and (new >> 16) != (addr >> 16):
+    own = f.jump is not None and lay.value(f.jump) >> 16 == addr >> 16      # reached in the program bank of the jump
+    if own and lay.new(f.jump) is not None and lay.new(f.jump) >> 16 != new >> 16:
+        return "the jump at %s runs in bank $%02X now, and its target is in bank $%02X" % (fa(canon(f.jump)), lay.new(f.jump) >> 16, new >> 16)
+    if f.part == "addr" and f.n == 2 and (new >> 16) != (addr >> 16) and not own:
         if res is not None and f.off in res.paired:
             res.far_pairs += 1
             return (new + bias) & mask
@@ -456,7 +504,7 @@ def expected(f, lay, res=None):
 def check_image(img, lay, fields, read, lo, hi, res):
     """Hold the bytes lo..hi of the original image to the rules `bytes` and `fields`. `read(run
     address, n)` gives bytes of the build, or None outside it."""
-    inside = [f for f in fields if lo <= f.off < hi]
+    inside = [f for f in fields if lo <= f.off < hi and lay.edited(f.off) is None]
     covered = {}
     for f in inside:
         for i in range(f.off, f.off + f.n):
@@ -514,13 +562,83 @@ def check_image(img, lay, fields, read, lo, hi, res):
                 f.kind, old, new, want))
 
 
+def check_changed(prog, lay, fields, read, lo, hi, res, skip=()):
+    """The changed codec ranges in lo..hi: their bytes are those the codec built, but for its pointers, and each of these holds
+    the new address of the place it named. skip: starts of ranges with a check of their own."""
+    known = {f.off: f for f in fields}
+    for c in lay.changed:
+        if not lo <= c.o < hi or c.o in skip:
+            continue
+        at = lay.at.get(c.o)
+        got = read(at, len(c.new)) if at is not None else None
+        if got is None or len(got) != len(c.new):
+            res.bad("unmapped", c.o, "the changed range %s is not whole in the new ROM" % c.name)
+            continue
+        res.count["changed"] += 1
+        res.count["edited"] += len(got)
+        if at != lay.value(c.o):
+            res.count["moved"] += len(got)
+        want = bytearray(c.new)
+        for (pos, x, kind, val) in c.fields:
+            if kind == "raw":
+                continue
+            n = val[0] if kind == "told" else prog.ptr_fields[x][0]
+            old = int.from_bytes(c.new[pos:pos + n], "little")
+            if kind == "ext":                           # as in the original, and so is what it names
+                f = known.get(x)
+                if f is None:
+                    continue
+                t, v = f.target, expected(f, lay, res)
+            else:
+                form = val[1] if kind == "told" else prog.packed.get(x)
+                named, place = val[2:] if kind == "told" else (val[2], val[:2]) if kind == "tgt" else (val[1], None)
+                t = place[0] if place else val[0] if kind == "sym" else to_off(named)
+                if t is None:
+                    t = to_off(M.with_base(named))
+                v = edited_value(n, form, old, named, lay.delta(t, x if kind == "sym" else None), lay.delta(c.o))
+            k = res.kinds["edited"]
+            k["fields"] += 1
+            k["target moved"] += bool(t is not None and lay.delta(t))
+            k["changed"] += got[pos:pos + n] != c.new[pos:pos + n]
+            if isinstance(v, str):
+                res.bad("cannot be checked", c.o, "the pointer at +$%X of %s ($%X): %s" % (pos, c.name, old, v))
+                v = old
+            want[pos:pos + n] = v.to_bytes(n, "little")
+            if got[pos:pos + n] != want[pos:pos + n]:
+                res.bad("wrong value", c.o, "the pointer at +$%X of %s: the codec has $%X, built $%X, the moved target needs $%X" % (
+                    pos, c.name, old, int.from_bytes(got[pos:pos + n], "little"), v))
+                want[pos:pos + n] = got[pos:pos + n]
+        for i in range(len(got)):
+            if got[i] != want[i]:
+                res.bad("unexplained change", c.o, "+$%X of %s: the codec has $%02X, built $%02X, outside every pointer" % (i, c.name, want[i], got[i]))
+
+
+def edited_value(n, form, old, addr, d, own):
+    """What a pointer of a changed range must hold: it named addr, which moves by d; the range moves by `own`. -> int, or an error text."""
+    if d is None:
+        return "its target %s is not in the new layout" % fa(addr)
+    new = addr + d
+    if form is not None:
+        v = packed.value(new, form, old)
+        return "its target moved to %s, which a pointer with %s cannot name" % (fa(new), packed.describe(form)) if v is None else v
+    if n == 2 and new >> 16 != addr >> 16 and d != own:
+        return "its target moved to another bank, which 16 bits cannot say"
+    return new & (1 << 8 * n) - 1
+
+
 def check_accounting(img, lay, areas, built, res):
     """Every original ROM byte is placed or left-out filler (runs of $00 or $FF: what a shrunk run gave up
     and the free end of a bank can lie side by side); the pieces do not overlap; what no piece
     covers in the new ROM is filler. areas: [(file offset, size, filler byte)]."""
     pos = 0
     new = []
-    for (a, b, cur) in [t for t in lay.pieces if t[0] < M.size] + [(M.size, M.size, None)]:
+    for c in lay.changed:
+        if c.o < M.size and c.o in lay.at:
+            fo = file_off(lay.at[c.o])
+            if fo is not None:
+                new.append((fo, fo + len(c.new), c.o))
+    for (a, b, cur) in sorted([t for t in lay.pieces if t[0] < M.size] + [(c.o, c.e, None) for c in lay.changed if c.o < M.size],
+                              key=lambda t: t[0]) + [(M.size, M.size, None)]:
         if a < pos:
             res.bad("overlap", a, "original bytes placed twice")
         if a > pos:
@@ -580,7 +698,7 @@ def verify(prog, g, built, overlays=(), labels=None):
     for (o, t) in problems:
         res.bad("cannot be checked", o, t)
     res.lone_banks = lone_banks(prog, fields)
-    lay = Layout(g.pieces, prog.value)
+    lay = Layout(g.pieces, prog.value, getattr(g, "mod", None))
     if getattr(g, "moves", None):
         res.paired = bank_pairs(fields, lay, g.bank_at)
     global _out
@@ -600,22 +718,28 @@ def verify(prog, g, built, overlays=(), labels=None):
     # a blob with a verifier: its bytes are explained by the image it decodes to, nothing else is
     masked = bytearray(img)
     for (bs, be, vo, ve, linked, packing) in overlays:
+        grown = lay.edited(bs)
         slot = b"".join(rom(cur + max(a, bs) - a, min(b, be) - max(a, bs)) or b""
-                        for (a, b, cur) in lay.pieces if a < be and b > bs)
-        if len(slot) != be - bs:
+                        for (a, b, cur) in lay.pieces if a < be and b > bs) if grown is None else rom(lay.at.get(bs, -1), len(grown.new)) or b""
+        if len(slot) != (be - bs if grown is None else len(grown.new)):
             res.bad("unmapped", bs, "the compressed program is not whole in the new ROM")
             continue
         res.count["blob bytes changed"] += sum(1 for i in range(be - bs) if slot[i] != img[bs + i])
-        masked[bs:be] = slot
+        if grown is None:
+            masked[bs:be] = slot
         check_stream(slot, linked, res, bs, packing)
     check_image(bytes(masked), lay, fields, rom, 0, M.size, res)
+    check_changed(prog, lay, fields, rom, 0, M.size, res, {o[0] for o in overlays})
     for (bs, be, vo, ve, linked, packing) in overlays:
         base = prog.value(vo)
-        check_image(img, lay, fields, lambda addr, n: linked[addr - base:addr - base + n] if addr >= base else None,
-                    vo, ve, res)
-        if vo + len(linked) != ve:
-            res.bad("compressed program", bs, "the linked image has %d bytes, the original %d" % (
-                len(linked), ve - vo))
+
+        def ram(addr, n):
+            return linked[addr - base:addr - base + n] if addr >= base else None
+        check_image(img, lay, fields, ram, vo, ve, res)
+        check_changed(prog, lay, fields, ram, vo, ve, res)
+        length = ve - vo + sum(c.delta for c in lay.changed if vo <= c.o < ve)
+        if len(linked) != length:
+            res.bad("compressed program", bs, "the linked image has %d bytes, not %d" % (len(linked), length))
     if M.size + sum(x[3] - x[2] for x in overlays) != prog.n:
         res.bad("compressed program", None, "the image of a packed program was not checked")
     if labels is not None:
@@ -632,10 +756,29 @@ def raw_banks(prog, g):
     """Instructions that load, as a plain number, the bank that a moved file left: perhaps the bank byte
     of a pointer to it, which then still names the old bank.
     Only the bank itself is looked for, not its number in a mirror or its place in a table. -> [(offset, bank)]"""
-    left = {r.start >> 16 for r in prog.regions if r.path in g.moves}
+    left = {b for r in prog.regions if r.path in g.moves for b in (r.start >> 16, r.run)}
     return [(o, prog.insn[o].val) for o in prog.insn_offs
             if prog.insn[o].op in (0xA9, 0xA2, 0xA0) and prog.insn[o].val in left
             and o not in g.sym_sites]
+
+
+def stayed_behind(prog, g):
+    """Operands in a moved file that reach data in a file that stayed, or came to another bank, where the code says that the data
+    bank is the bank it runs in: `PHK : PLB` gives the new one now. -> [(offset, address)]"""
+    out = []
+    lay = Layout(g.pieces, prog.value, getattr(g, "mod", None))
+    for r in prog.regions:
+        if r.path in g.moves:
+            i = bisect.bisect_left(prog.insn_offs, r.off)
+            while i < len(prog.insn_offs) and prog.insn_offs[i] < r.offend:
+                o = prog.insn_offs[i]
+                i += 1
+                c = cpu_target(prog, prog.insn[o])
+                t = to_off(c[0]) if c is not None and c[1] == "abs" else None
+                if t is not None and t < M.size and c[0] >> 16 == r.run and o in g.sym_sites and lay.new(t) is not None and \
+                        lay.new(t) >> 16 != lay.new(o) >> 16:
+                    out.append((o, c[0]))
+    return out
 
 
 def far_references(prog, g):
@@ -661,6 +804,8 @@ def report_lines(res, describe=None, limit=12):
     lines = ["bytes moved: %d; compared through the layout map: %d unchanged, %d relocated, %d unexpected, "
              "%d unmapped; %d byte(s) of padding, %d of filler left out" % (
                  c["moved"], c["same"], c["relocated"], c["unexpected"], c["unmapped"], c["padding"], c["dropped"])]
+    if c["changed"]:
+        lines.append("  %d changed codec range(s), %d byte(s) as the codec built them but for their pointers (`edited` below)" % (c["changed"], c["edited"]))
     for n in res.notes:
         lines.append("  %s (%d byte(s) of the blob differ from the original)" % (n, c["blob bytes changed"]))
     if c["labels"]:

@@ -1096,9 +1096,9 @@ class Finder:
                 break
             v = p.img[o] | (p.img[o + 1] << 8)
             if v in (0x0000, 0xFFFF):
-                bad += 1
-                if bad > 8:
+                if bad == 8:
                     break
+                bad += 1
             else:
                 t = _is_rom_addr(p, (bank << 16) | v)
                 if t is None:

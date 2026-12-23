@@ -1,6 +1,6 @@
 """Static propagation of the direct-page register D and the data bank register DB.
 
-    rc = RegContexts(prog, asserts)
+    rc = RegContexts(prog, asserts, entries)
     rc.run()
     rc.d[off], rc.db[off]      final value per instruction offset (see below)
 
@@ -27,7 +27,8 @@ D and DB are small sets of possible values ({D0, $0000} where paths differ). Aft
 state is the callee's summary: the set of its D/DB at every return, with "P" for "the value it
 was called with". The entry value of a context is the join of the values at all its call
 sites; contexts with no static caller take theirs from an assertion (`entry` lines in
-db/seeds.txt, hand-written context.txt at the entry address), otherwise unknown. The value at
+db/seeds.txt, hand-written context.txt at the entry address), otherwise unknown. A context line inside
+a routine that gives only one of D and DB leaves the other to the flow (`_silent`). The value at
 an instruction is the join, over the contexts that reach it, of its symbolic value evaluated
 with that context's entry values.
 
@@ -233,10 +234,12 @@ def adjust_s(st, new_s):
 
 # ---------------------------------------------------------------- analysis
 class RegContexts:
-    def __init__(self, prog, asserts=None):
-        """asserts: {entry offset: {"D": int, "DB": int}} entry states taken as given."""
+    def __init__(self, prog, asserts=None, entries=()):
+        """asserts: {entry offset: {"D": int, "DB": int}} entry states taken as given; entries: those of them
+        that an `entry` line names, so the code is entered there whatever flows into it."""
         self.p = prog
         self.asserts = asserts or {}
+        self.entries = set(entries)
         self.d = {}
         self.db = {}
 
@@ -755,8 +758,23 @@ class RegContexts:
                 self.summary.setdefault(off, summ)
                 seen.update(sym)
                 self.orphan_roots.append(off)
+        self._silent()
         self._solve_entries()
         self._final()
+
+    def _silent(self):
+        """An asserted root without a caller that gives only one register, and that the flow of another context
+        reaches: the flow says what the other register holds, and this root says nothing about it. Counted as
+        above, so that of two roots that reach each other one still speaks."""
+        self.silent = set()                        # (root, 0 for D or 1 for DB)
+        # what a heuristic root passes on does not count (`weak`), so it cannot speak for another
+        speak = [c for c in self.sym if c not in self.orphan_roots and (c not in self.heuristic or c in self.called)]
+        for i, key in ((0, "D"), (1, "DB")):
+            reached = collections.Counter(o for c in speak for o in self.sym[c])
+            for r in sorted(self.roots & set(self.asserts)):
+                if key not in self.asserts[r] and r not in self.called | self.entries and r in self.sym and reached[r] > 1:
+                    reached.subtract(list(self.sym[r]))
+                    self.silent.add((r, i))
 
     @staticmethod
     def _join(a, b):
@@ -818,7 +836,7 @@ class RegContexts:
                     if key in a:
                         continue
                     if not lst:
-                        v = U
+                        v = BOT if (c, i) in self.silent else U
                     else:
                         v = BOT
                         for (cc, d, db) in lst:

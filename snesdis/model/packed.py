@@ -1,35 +1,98 @@
-"""Packed pointers: 24-bit values that count 32 KB banks (`ptrfield ... ptr24 lin=BB`, docs/database.md).
+"""24-bit pointers that do not hold the address itself (`ptrfield ... ptr24 lin=BB`, `base=BB`, `flags=MASK`, docs/database.md).
 
-The value is (bank - BB) * $8000 + (address & $7FFF). Who reads it adds BB to the bank and sets bit 15 of the
-address, except from bank $C0 on. So such a pointer names the upper half of a bank below $C0 (with HiROM the
-mirror $80-$BF of the banks $C0-$FF), or the lower half of a bank from $C0 on, and nothing in front of bank BB.
+    lin=BB      (bank - BB) * $8000 + (address & $7FFF). Who reads it adds BB to the bank and sets bit 15 of the address,
+                except from bank $C0 on. So such a pointer names the upper half of a bank below $C0 (with HiROM the mirror
+                $80-$BF of the banks $C0-$FF), or the lower half of a bank from $C0 on, and nothing in front of bank BB
+    base=BB     the address, with bank - BB in the third byte
+    flags=MASK  these bits of the value are no part of the address: they stay as they are. Alone or with one of the others
 """
+import collections
+import re
 
 # goes into macros.inc of a game that has such pointers. The .assert is judged by the linker, in every kind of build
 MACRO = r"""
 ; A 24-bit pointer that counts banks of 32 KB from bank `base`: (bank - base) * $8000 + (address & $7FFF).
 ; It can name the upper half of a bank below $C0 and the lower half of a bank from $C0 on.
-.macro packedptr target, base
+; `mask`: bits of it that are no part of the address, with the value `bits`.
+.macro packedptr target, base, mask, bits
     .assert (.bankbyte(target) >= base) .and ((.loword(target) >= $8000) .xor (.bankbyte(target) >= $C0)), lderror, .sprintf("this pointer counts 32 KB banks from $%02X and cannot name the place its target has moved to; run= for the file of the target keeps it in its half of the bank", base)
+    .ifblank mask
     .faraddr (((.bankbyte(target) - base) & $1FF) << 15) | (.loword(target) & $7FFF)
+    .else
+    .assert (((((.bankbyte(target) - base) & $1FF) << 15) | (.loword(target) & $7FFF)) & (mask)) = 0, lderror, .sprintf("the address of this pointer needs a bit of its flags, $%06X: it cannot name the place its target has moved to", mask)
+    .faraddr (((.bankbyte(target) - base) & $1FF) << 15) | (.loword(target) & $7FFF) | (bits)
+    .endif
+.endmacro
+""".strip("\n").split("\n")
+BANK_MACRO = r"""
+; A 24-bit pointer with the bank counted from `base`. `mask`: bits of it that are no part of the address, with the value `bits`.
+.macro bankptr target, base, mask, bits
+    .assert .bankbyte(target) >= base, lderror, .sprintf("this pointer counts banks from $%02X and cannot name the place its target has moved to", base)
+    .ifblank mask
+    .faraddr (((.bankbyte(target) - base) & $FF) << 16) | .loword(target)
+    .else
+    .assert (((((.bankbyte(target) - base) & $FF) << 16) | .loword(target)) & (mask)) = 0, lderror, .sprintf("the address of this pointer needs a bit of its flags, $%06X: it cannot name the place its target has moved to", mask)
+    .faraddr (((.bankbyte(target) - base) & $FF) << 16) | .loword(target) | (bits)
+    .endif
 .endmacro
 """.strip("\n").split("\n")
 
+Form = collections.namedtuple("Form", "base lin flags", defaults=(True, 0))    # lin: banks of 32 KB
+OPTIONS = ("lin", "base", "flags")
 
-def address(value, base):
+
+def options(kv):
+    """The form that options {name: text} of a line give, None without one of OPTIONS; ValueError for a mistake."""
+    if not any(k in kv for k in OPTIONS):
+        return None
+    base, flags = kv.get("lin", kv.get("base", "00")), kv.get("flags", "0")
+    if "lin" in kv and "base" in kv or not re.fullmatch("[0-9A-Fa-f]{2}", base) or not re.fullmatch(r"\$[0-9A-Fa-f]{1,6}|0", flags) or flags == "0" and "flags" in kv:
+        raise ValueError
+    return Form(int(base, 16), "lin" in kv, int(flags.replace("$", ""), 16))
+
+
+def read(text):
+    """A form as a codec gives it, "ptr16", "ptr24" or "ptr24 lin=86 flags=$800000" -> (size, Form or None); ValueError."""
+    kind, *opts = text.split()
+    kv = dict(o.split("=", 1) for o in opts if "=" in o)
+    if kind not in ("ptr16", "ptr24") or len(kv) != len(opts) or set(kv) - set(OPTIONS) or kind == "ptr16" and kv:
+        raise ValueError
+    return int(kind[3:]) // 8, options(kv)
+
+
+WANT = "ptr16, ptr24, ptr24 lin=BB or ptr24 base=BB, the last three also with flags=$800000"
+
+
+def form(x):
+    """A Form from what a codec may give for one: the bank of lin=, or the text of the form."""
+    return x if isinstance(x, Form) else Form(x) if isinstance(x, int) else read(x)[1] or Form(0, False)
+
+
+def describe(f):
+    """The options that make this form."""
+    return " ".join((["lin=%02X" % f.base] if f.lin else ["base=%02X" % f.base] if f.base or not f.flags else []) + (["flags=$%06X" % f.flags] if f.flags else []))
+
+
+def address(value, f):
     """The address the reader makes of a value; None when its bank would be above $FF."""
-    bank = base + (value >> 15)
+    f = form(f)
+    value &= ~f.flags
+    bank = f.base + (value >> (15 if f.lin else 16))
     if bank > 0xFF:
         return None
+    if not f.lin:
+        return bank << 16 | value & 0xFFFF
     return bank << 16 | value & 0x7FFF | (0x8000 if bank < 0xC0 else 0)
 
 
-def value(a24, base):
-    """The value for an address, None when the format has none."""
+def value(a24, f, bits=0):
+    """The value for an address, with these flags set (`bits`, a part of flags=); None when the format has none."""
+    f = form(f)
     bank, low = a24 >> 16, a24 & 0xFFFF
-    if not base <= bank <= 0xFF or (low >= 0x8000) != (bank < 0xC0):
+    if not f.base <= bank <= 0xFF or f.lin and (low >= 0x8000) != (bank < 0xC0):
         return None
-    return bank - base << 15 | low & 0x7FFF
+    v = bank - f.base << 15 | low & 0x7FFF if f.lin else bank - f.base << 16 | low
+    return None if v & f.flags else v | bits & f.flags
 
 
 def target(E, V, a24):
@@ -43,7 +106,13 @@ def target(E, V, a24):
     return E
 
 
-def statement(E, V, a24, base):
-    """The line of source for a packed pointer to a24 (target())."""
+def statement(E, V, a24, f, old=0):
+    """The line of source for a pointer to a24 (target()) that has the flags of the value `old`."""
+    f = form(f)
     E = target(E, V, a24)
-    return E and "packedptr %s, $%02X" % (E, base)
+    return E and "%s %s, $%02X%s" % ("packedptr" if f.lin else "bankptr", E, f.base, ", $%06X, $%06X" % (f.flags, old & f.flags) if f.flags else "")
+
+
+def macros(forms):
+    """The lines of macros.inc that these forms need."""
+    return ([""] + MACRO if any(f.lin for f in forms) else []) + ([""] + BANK_MACRO if any(not f.lin for f in forms) else [])

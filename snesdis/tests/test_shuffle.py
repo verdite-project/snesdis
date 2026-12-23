@@ -219,6 +219,41 @@ class Shuffle(unittest.TestCase):
         self.assertEqual((code, out.splitlines()[-1]), (1, "MOVED BUILDS FAILED: pad"))
 
 
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class DataHasRoom(unittest.TestCase):
+    """Free space only in a bank of data: a padded ROM moves some bytes and no code."""
+    def moved(self, fill, *kinds):
+        """--moved with this fill byte at the end of bank 81, which holds code. -> (last line, all of it)"""
+        source = SOURCE.replace(".byte $22", ".byte " + fill)
+        source = source[:source.index("        .repeat $8000\n        .byte $44")] + 'roomy:  .byte "ROOMY ONE"\nroomy2: .byte "ROOMY TWO"\n        .res $7000, $FF\n' + \
+            source[source.index('.segment "HEAD"'):]
+        self.g = g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry"], source=source)
+        self.addCleanup(g.close)
+        g.write("db/modules/data/data.txt", "%s +9 bytes\n%s +9 bytes\n" % (at(g.names["roomy"]), at(g.names["roomy2"])))
+        for cmd in ("trace", "reloc"):
+            code, out = g.run(cmd)
+            self.assertEqual(code, 0, out)
+        code, out = g.run("build", "--build-dir", "build/m", "-q", "--moved", *kinds)
+        self.assertEqual(code, 0, out)
+        return out.splitlines()[-1], out
+
+    def test_no_code_moves(self):
+        last, out = self.moved("$22")
+        self.assertEqual(last, "MOVED BUILDS OK: rot, shuffle", out)
+        self.assertIn("pad (pad=16,data=16) moves no code, for no bank with code has free space: build/m-shuffle (shuffle=1) was built in its place", out)
+
+    def test_asked_for_by_name(self):
+        last, out = self.moved("$22", "pad=pad=16,data=16")
+        self.assertEqual(last, "MOVED BUILDS OK: pad", out)
+        self.assertRegex(out, r"SHIFTED BUILD OK: .* \([1-9]\d* bytes moved")
+        self.assertIn("NO CODE MOVED: ", out)
+
+    def test_some_code_moves(self):
+        last, out = self.moved("$FF")
+        self.assertEqual(last, "MOVED BUILDS OK: rot, pad", out)
+        self.assertNotIn("NO CODE MOVED", out)
+
+
 HIROM = r"""
 .p816
 .smart -

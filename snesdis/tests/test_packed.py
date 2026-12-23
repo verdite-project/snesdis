@@ -3,6 +3,7 @@ bank. Made-up HiROM games; no game's ROM is needed."""
 import os
 import re
 import unittest
+from unittest import mock
 
 from snesdis.model import packed
 from snesdis.tests import toyrom
@@ -127,7 +128,22 @@ class Values(unittest.TestCase):
         for a24 in (0x858000, 0x867FFF, 0xC08000, 0xFFFFFF, 0x1000000):
             self.assertIsNone(packed.value(a24, 0x86), hex(a24))
 
+    def test_base_and_flags(self):
+        for text, a24, bits, v in (("ptr24 base=D9 flags=$800000", 0xEC1234, 0x800000, 0x931234), ("ptr24 base=D9 flags=$800000", 0xD98000, 0, 0x008000),
+                                   ("ptr24 lin=C0 flags=$800000", 0xC41234, 0x800000, 0x821234), ("ptr24 base=C0", 0xC41234, 0, 0x041234),
+                                   ("ptr24 flags=$800000", 0x441234, 0x800000, 0xC41234)):
+            self.assertEqual(packed.value(a24, text, bits), v, text)
+            self.assertEqual(packed.address(v, text), a24, text)
+            self.assertEqual("ptr24 " + packed.describe(packed.form(text)), text)
+        self.assertIsNone(packed.value(0xD8FFFF, "ptr24 base=D9"))              # in front of the first bank
+        self.assertIsNone(packed.value(0xC41234, "ptr24 flags=$800000"))        # the bank needs the bit
+        self.assertEqual(packed.value(0x441234, "ptr24 flags=$800000", 0xFFFFFF), 0xC41234)     # only flags are taken from the bits
+        for bad in ("ptr24 lin=80 base=80", "ptr16 base=80", "ptr24 bank=80", "ptr24 flags=800000", "ptr32", "ptr24 lin", "ptr24 base=1C0"):
+            self.assertRaises(ValueError, packed.read, bad)
+
     def test_statement(self):
+        self.assertEqual(packed.statement("A", 0x818000, 0xC18000, "ptr24 base=C0 flags=$800000", 0x818000), "bankptr A + $400000, $C0, $800000, $800000")
+        self.assertEqual(packed.statement("A", 0xC18000, 0xC18000, "ptr24 base=C0"), "bankptr A, $C0")
         self.assertEqual(packed.statement("A", 0x868000, 0x868000, 0x86), "packedptr A, $86")
         self.assertEqual(packed.statement("A+2", 0xC68002, 0x868002, 0x86), "packedptr A+2 - $400000, $86")
         self.assertEqual(packed.statement("A", 0x068000, 0x868000, 0x86), "packedptr A + $800000, $86")
@@ -196,19 +212,25 @@ class Fields(Case):
         """The static check computes the value itself, and has its own words for a place without one."""
         from types import SimpleNamespace
         from snesdis.build import shiftcheck
-        lay = SimpleNamespace(delta=lambda o: self.delta)
-        f = shiftcheck.Field(0, 0, 3, "packed24", 0x18040, 0x818040, 0x80)
+        lay = SimpleNamespace(delta=lambda o, _site=None: self.delta)
+        f = shiftcheck.Field(0, 0, 3, "packed24", 0x18040, 0x818040, (packed.Form(0x80), 0x8040))
         self.delta = 0x10
         self.assertEqual(shiftcheck.expected(f, lay), 0x8050)
         self.delta = -0x8000
-        self.assertRegex(shiftcheck.expected(f, lay), "81:0040, which a pointer that counts 32 KB banks from \\$80 cannot name")
+        self.assertRegex(shiftcheck.expected(f, lay), "81:0040, which a pointer with lin=80 cannot name")
+        f.part = packed.Form(0x80, False, 0x800000), 0x810040
+        self.delta = 0
+        self.assertEqual(shiftcheck.expected(f, lay), 0x818040)
+        self.delta = 0x7F0000
+        self.assertIsInstance(shiftcheck.expected(f, lay), str)
 
     def test_bad_lines(self):
         g = self.prepare()
         for line in ("ptrfield C1:0000 ptr16 lin=80", "ptrfield C1:0000 ptr24 lin=80 bank=81", "ptrfield C1:0000 ptr24 lin=80 bankat=+1",
-                     "ptrfield C1:0000 ptr24 lin=180", "ptrfield C1:0000 ptr24 lin=x"):
+                     "ptrfield C1:0000 ptr24 lin=180", "ptrfield C1:0000 ptr24 lin=x", "ptrfield C1:0000 ptr24 lin=80 base=80",
+                     "ptrfield C1:0000 ptr16 flags=$8000", "ptrfield C1:0000 ptr24 flags=0", "ptrfield C1:0000 ptr24 flags=$1000000", "ptrfield C1:0000 ptr24 base=C0 bank=C1"):
             g.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")
-            self.assertIn("or ptr24 lin=BB", self.ok("", "lint", code=1), line)
+            self.assertIn("or ptr24 [lin=BB|base=BB]", self.ok("", "lint", code=1), line)
         g.write("db/seeds.txt", "\n".join(SEEDS) + "\n")
         g.write("db/modules/data/data.txt", "C1:0000 +$C ptr24 lin=80\n")
         self.ok("lin= belongs to a `ptrfield` line", "lint", code=1)
@@ -216,6 +238,58 @@ class Fields(Case):
     def test_a_value_that_names_nothing(self):
         self.prepare(seeds=["ptrfield C1:000C ptr24 lin=F0"])
         self.ok(r"pointer fields C1:000C-C1:000F, lin=F0: 1 of them, the first at C1:000C, name nothing", "lint")
+
+
+FLAGS = SOURCE.replace("pk $81, upper\n", ".faraddr $810000 | .loword(upper)\n").replace("pk $81, upper2+2\n", ".faraddr $010000 | .loword(upper2+2)\n").replace(
+    "pk $C1, lower\n", ".faraddr $808000 | .loword(lower)\n").replace("pk $C2, edge\n", ".faraddr $010000 | .loword(edge)\n")
+
+
+class Flags(Case):
+    """The third byte is the bank minus $C0 with a flag in its high bit; then two that count 32 KB, with the same flag."""
+    TEXTS = b"UPPER HALF", b"SECOND", b"LOWER HALF", b"EDGE"
+
+    def prepare(self, **kw):
+        with mock.patch.dict(globals(), SOURCE=FLAGS, SEEDS=[SEEDS[0], "ptrfield C1:0000 ptr24 base=C0 flags=$800000 count=2",
+                                                             "ptrfield C1:0006 ptr24 lin=C0 flags=$800000 count=2"]):
+            return super().prepare(**kw)
+
+    def read(self, rom, at):
+        """The game's own reading: -> (flag, the bytes there)"""
+        for i in range(4):
+            v = int.from_bytes(rom[at + 3 * i:at + 3 * i + 3], "little")
+            a = v & 0x7FFFFF
+            yield v >> 23, rom[a if i < 2 else (a >> 15 << 16) | a & 0x7FFF:]
+
+    def test_move(self):
+        g = self.prepare()
+        text = g.read("db/modules/data/data.auto.txt")
+        self.assertIn("C1:0000 +$6 ptr24 base=C0 flags=$800000  # ptrfield", text)
+        self.assertIn("C1:0006 +$6 ptr24 lin=C0 flags=$800000  # ptrfield", text)
+        self.ok("would change: nothing", "reloc", "--check")
+        self.ok(r"lint: 0 error\(s\)", "lint")
+        self.ok("MATCH: ", "build", "--build-dir", "build/x")
+        src = g.read("build/x/src/data/low1.s")
+        self.assertIn("bankptr data_C18040 + $400000, $C0, $800000, $800000", src)
+        self.assertRegex(src, r"packedptr data_C1\w+, \$C0, \$800000, \$800000\n +packedptr data_C2\w+, \$C0, \$800000, \$000000\n")
+        for spec in ("rotate", "pad=16,data=16"):
+            with self.subTest(spec):
+                self.assertRegex(self.ok("SHIFTED BUILD OK", "build", "--build-dir", "build/m", "--shift", spec), r"packed24 +4 +[1-4] +[1-4] ")
+                rom = self.rom("m")
+                table = rom.index(b"\x34\x12\xED\xFE") - 12
+                self.assertNotEqual(rom[table:table + 12], g.rom[0x10000:0x1000C])
+                got = list(self.read(rom, table))
+                self.assertEqual([f for f, _b in got], [1, 0, 1, 0])
+                for (_f, b), want in zip(got, self.TEXTS):
+                    self.assertTrue(b.startswith(want), (spec, want))
+
+    def test_an_address_that_needs_the_flag(self):
+        """A mask over a bit the address has at its new place: the link refuses it."""
+        g = self.prepare()
+        g.write("db/seeds.txt", SEEDS[0] + "\nptrfield C1:0009 ptr24 lin=C0 flags=$000030\n")
+        self.ok("", "reloc")
+        self.ok("MATCH", "build", "--build-dir", "build/x")
+        out = self.ok("BUILD FAILED", "build", "--build-dir", "build/m", "--shift", "pad=16,data=16", code=2)
+        self.assertRegex(out, r"low1\.s.*needs a bit of its flags, \$000030: it cannot name the place")
 
 
 class CodecPointers(Case):
@@ -252,6 +326,27 @@ class CodecPointers(Case):
         self.mod("texts grow 48\n", "MOD BUILD OK")
         self.assertTrue(self.named(self.rom("mod"), 0x10009).startswith(b"EDGE"))
         self.mod("texts grow 64\n", r"low1\.s.*cannot name the place", 2)
+
+    def test_a_flag(self):
+        """The codec's table holds a flag beside the address: an edit may change either, or both."""
+        for form, base in (("ptr24 lin=80 flags=$800000", None), ("ptr24 base=80 flags=$800000", 0xC30007)):
+            with self.subTest(form):
+                source = SOURCE if base is None else SOURCE.replace("        pk $C3, first\n", "        .faraddr $430000 | .loword(first)\n")
+                with mock.patch.dict(globals(), SOURCE=source):
+                    g = self.prepare(codec=True, form=form)
+                word = "packedptr" if base is None else "bankptr"
+                self.assertIn("C3:0004 +$3 %s  # table" % form, g.read("db/modules/data/data.auto.txt"))
+                for bits in (0, 0x800000):
+                    v = packed.value(0xC34000, form, bits)
+                    self.mod("table 4 %s\nsecond grow 5\ntexts grow 3\n" % v.to_bytes(3, "little").hex(), "MOD BUILD OK")
+                    self.assertIn("%s Second, $80, $800000, $%06X" % (word, bits), g.read("build/mod/src/data/bank3.s"))
+                    new = int.from_bytes(self.rom("mod")[0x30004:0x30007], "little")
+                    self.assertEqual(new & 0x800000, bits)
+                    self.assertTrue(self.rom("mod")[packed.address(new, form) & 0x3FFFFF:].startswith(b"SECOND\0\x99"))
+                # the flag alone
+                v = packed.value(0xC30007, form, 0x800000)
+                self.mod("table 4 %s\n" % v.to_bytes(3, "little").hex(), "MOD BUILD OK")
+                self.assertEqual(self.rom("mod")[0x30004:0x30007], v.to_bytes(3, "little"))
 
     def test_wrong_reports(self):
         self.game = packed_game(codec=True, target="0xC30008")

@@ -4,7 +4,7 @@
                                    [--force] [--fresh-base] [--keep-roms] [--wram]
 
 Default: the profile's sample ([emulator] sample) on two moved ROMs, `rot=rotate` and
-`pad=pad=16,data=16`; in a ROM without free space, where padding moves nothing, `shuffle=shuffle=1` in place of the second.
+`pad=pad=16,data=16`; in a ROM without free space, where padding moves no code, `shuffle=shuffle=1` in place of the second.
 In DIR:
 
     <name>/         the ROM of each layout, `tools/build.py --shift SPEC` (built anew each time,
@@ -39,7 +39,7 @@ import sys
 import time
 
 from snesdis import cli
-from snesdis.build.build import INSTEAD, MOVED, NOTHING
+from snesdis.build.build import MOVED, instead
 from snesdis.cli import command
 from snesdis.emu.env import P, ROM, ROOT
 
@@ -66,9 +66,11 @@ def finish(ps, what, logs):
         raise SystemExit("%s failed: %s" % (what, bad[0]))
 
 
-def moved_nothing(log):
+def said(log):
+    if not os.path.exists(log):                 # --keep-roms, and the ROM came without its log
+        return ""
     with open(log, encoding="utf-8", errors="replace") as f:
-        return NOTHING in f.read()
+        return f.read()
 
 
 def expected_files(lst, name):
@@ -139,17 +141,20 @@ def main(argv=None):
     roms = {n: os.path.join(d, n, P.output("sfc")) for n in layouts}
     log = lambda n: os.path.join(d, "build_%s.log" % n)
     new = [n for n in layouts if not (a.keep_roms and os.path.exists(roms[n]))]
-    building = [start(command("build", "--build-dir", os.path.join(d, n), "--shift", layouts[n], "-q"), log(n)) for n in new]
-    for n, p in zip(new, building):
-        if p.wait() and not a.layout and n in INSTEAD and moved_nothing(log(n)):
-            m, spec = INSTEAD[n]
-            print("%s moves nothing, for no bank has free space: %s (%s) in its place" % (n, m, spec))
+    building = {n: start(command("build", "--build-dir", os.path.join(d, n), "--shift", layouts[n], "-q"), log(n)) for n in new}
+    for n in list(layouts):
+        if n in building:
+            building[n].wait()
+        other = None if a.layout else instead(n, said(log(n)))
+        if other:
+            m, spec, why = other
+            print("%s %s: %s (%s) in its place" % (n, why, m, spec))
             del layouts[n], roms[n]
             layouts[m], roms[m] = spec, os.path.join(d, m, P.output("sfc"))
             if not (a.keep_roms and os.path.exists(roms[m])):
                 together([command("build", "--build-dir", os.path.join(d, m), "--shift", spec, "-q")], "building the moved ROMs", [log(m)])
-        else:
-            finish([p], "building the moved ROMs", [log(n)])
+        elif n in building:
+            finish([building[n]], "building the moved ROMs", [log(n)])
     for n in layouts:
         print("%-4s %s  %s" % (n, jobcmp._sha(roms[n]), layouts[n]), flush=True)
     inputs = dict(inputs_of(lists, layouts, roms), wram=a.wram)

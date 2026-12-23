@@ -1,7 +1,12 @@
 """Builds with --mod: what becomes of the pointers in an edited codec range; and what a failed build leaves. Made-up ROM."""
 import os
+import re
+import subprocess
+import sys
 import unittest
+from types import SimpleNamespace
 
+from snesdis.build import modbuild, shiftcheck
 from snesdis.model import packed
 from snesdis.tests import toyrom
 from snesdis.tests.test_packed import SOURCE as PACKED
@@ -81,9 +86,11 @@ CODECS = %s()
 
 @unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
 class Mod(unittest.TestCase):
+    source = SOURCE
+
     @classmethod
     def setUpClass(cls):
-        cls.game = g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry", "ptrfield C1:0000 ptr24 lin=80 count=4"], source=SOURCE, hirom=True,
+        cls.game = g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry", "ptrfield C1:0000 ptr24 lin=80 count=4"], source=cls.source, hirom=True,
                                    profile='[plugins]\ncodecs = "plugin.py"\n')
         ends = [g.names[n] & 0x3FFFFF for n in NAMES]
         cls.ranges = list(zip(NAMES, ends, ends[1:] + [ends[-1] + 4]))
@@ -158,6 +165,15 @@ class Told(Mod):
         self.assertTrue(self.far("three", 2).startswith(b"LOWER"))
         self.assertTrue(self.word("three", 6).startswith(b"GOAL"))
         self.assertTrue(self.word("three", 9).startswith(b"LAST"))
+
+    def test_a_form_that_the_original_does_not_have(self):
+        """The bank counted from $C0, with a flag: only the edit has such a pointer."""
+        self.plugin("Told", "out + [(27, 0xC30000 | int.from_bytes(data[1:3], 'little'), 'ptr24 base=C0 flags=$800000')] * (data[0] == 0xF0 and data[-1] == 0x83)")
+        b = self.old["one"]
+        self.mod(one=b + b[1:3] + b"\x83")
+        at = self.starts["one"] + len(b)
+        self.assertEqual(self.rom[at + 2], 0x83)
+        self.assertTrue(self.rom[0x30000 | int.from_bytes(self.rom[at:at + 2], "little"):].startswith(b"GOAL"))
 
     def test_the_target_may_be_in_an_edited_range(self):
         """An address of the original follows its byte; (start, offset) counts in the new bytes."""
@@ -242,6 +258,51 @@ class TwoCodecs(Mod):
         self.assertTrue(self.word("two", 4).startswith(bytes((14, 15, 16, 17))))
 
 
+class FullBank(Mod):
+    """Bank C3 has no free byte: a range that grows needs what another one gave up."""
+    source = SOURCE.replace("        .res $8000, $FF", "        .res $10000 - (* - one), $88")
+
+    @classmethod
+    def plugin(cls, name, result="out"):
+        super().plugin(name, result)
+        cls.game.write("plugin.py", cls.game.read("plugin.py").replace("class Bytes(registry.Codecs):", "class Bytes(registry.Codecs):\n    def padding(self, codec):\n        return 0xEE\n"))
+
+    def grown(self, n):
+        return self.old["two"] + bytes((0x55,)) * n
+
+    def test_no_room(self):
+        self.mod(code=1, want="has no room: .* need 3 more byte", two=self.grown(3))
+
+    def test_a_shorter_range_gives_its_padding(self):
+        """`three` lost 3 of its 4 bytes: two of them are what `two` needs, the third stays padding."""
+        out = self.mod(two=self.grown(2), three=self.old["three"][:1])
+        self.assertRegex(out, r"BANK_C3 .*from ranges that got shorter: Three 2")
+        o = self.starts["three"]
+        self.assertEqual(self.rom[o:o + 6], self.old["three"][:1] + b"\xEE" + b"\x77" * 4)
+        self.assertEqual(self.rom[o - 2:o], b"\x55\x55")
+        self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
+        self.assertTrue(self.far("one", 9).startswith(b"UPPER"))
+        self.assertEqual(self.rom[0x3FFFF], 0x88)
+
+    def test_a_shorter_range_in_front(self):
+        b = self.old["one"]
+        short = b[:16] + b"\xF2" + (int.from_bytes(b[17:19], "little") - 4).to_bytes(2, "little") + b[23:]
+        out = self.mod(one=short, two=self.grown(4))
+        self.assertRegex(out, r"One 4")
+        self.starts = {"one": self.starts["one"], "two": self.starts["one"] + len(short)}
+        self.assertTrue(self.word("one", 17).startswith(bytes((14, 15, 16, 17))))
+        self.assertTrue(self.word("two", 1).startswith(bytes((24, 25))))
+
+    def test_not_enough(self):
+        out = self.mod(code=1, want="has no room", two=self.grown(5), three=self.old["three"][:1])
+        self.assertIn("need 2 more byte(s)", out)
+
+    def test_nothing_moves_without_need(self):
+        self.mod(three=self.old["three"][:1])
+        o = self.ranges[2][1]
+        self.assertEqual(self.rom[o:o + 5], self.old["three"][:1] + b"\xEE" * 3 + b"\x77")
+
+
 class Unit(Mod):
     @classmethod
     def setUpClass(cls):
@@ -254,6 +315,143 @@ class Unit(Mod):
         self.assertEqual(self.rom[self.starts["three"]:self.starts["three"] + 8], self.old["three"] + b"MORE")
         self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
         self.mod(code=1, want="inside the unit", two=self.old["two"] + b"MORE")
+
+
+TAMPER = '''
+import sys
+from snesdis.build import build, shiftcheck
+real = shiftcheck.verify
+
+
+def verify(prog, g, built, overlays=(), labels=None):
+    o = (labels[sys.argv[1]] & 0x3FFFFF) + int(sys.argv[2])
+    return real(prog, g, built[:o] + bytes([built[o] ^ 1]) + built[o + 1:], overlays, labels)
+
+
+shiftcheck.verify = verify
+sys.exit(build.main(sys.argv[3:]))
+'''
+
+
+class Shifted(Mod):
+    """--mod with --shift: the changed game, moved. `one` holds all three kinds of pointer."""
+    specs = "rotate", "shuffle=1", "pad=16,data=16"
+
+    def tearDown(self):
+        self.plugin("Told")
+
+    def shifted(self, spec, code=0, want="SHIFTED BUILD OK", **edits):
+        for n in NAMES:
+            self.game.write("edited/%s.txt" % n, bytes(edits.get(n, self.old[n])).hex())
+        got, out = self.game.run("build", "--build-dir", "build/mod", "--mod", "--assets", "edited", "--shift", spec)
+        self.assertEqual(got, code, out)
+        self.assertRegex(out, want)
+        self.assertFalse(os.path.isfile(os.path.join(self.game.root, "build", "mod", "shift-map.tsv")))
+        if code == 0:
+            with open(os.path.join(self.game.root, "build", "mod", "toy.sfc"), "rb") as f:
+                self.rom = f.read()
+            self.starts = {n: modbuild.read_labels(os.path.join(self.game.root, "build", "mod", "toy.labels"))["__mod_%06X" % (0xC00000 | a)] & 0x3FFFFF for n, a, _b in self.ranges}
+        return out
+
+    def test_the_pointers_go_to_the_same_things(self):
+        three = b"\x98\xF1" + packed.value(self.game.names["lower"], 0x80).to_bytes(3, "little") + b"\xF0" + self.old["one"][1:3] + b"LAST"
+        for spec in self.specs:
+            with self.subTest(spec):
+                out = self.shifted(spec, one=self.two_edits(), two=self.old["two"] + b"MORE", three=three)
+                self.assertRegex(out, r"3 changed codec range\(s\), %d byte\(s\)" % (len(self.two_edits()) + len(self.old["two"]) + 4 + len(three)))
+                self.assertRegex(out, r"\n  edited +7 +[1-7] +[1-7] ")
+                self.assertNotEqual([self.starts[n] for n in NAMES], [a + d for (_n, a, _b), d in zip(self.ranges, (0, 3, 7))])
+                self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
+                self.assertTrue(self.far("one", 10).startswith(b"UPPER"))
+                self.assertTrue(self.word("one", 20).startswith(bytes((14, 15, 16, 17))))
+                self.assertTrue(self.word("two", 1).startswith(bytes((24, 25))))
+                self.assertTrue(self.word("two", 4).startswith(bytes((14, 15, 16, 17))))
+                self.assertEqual(self.rom[self.starts["two"] + len(self.old["two"]):][:4], b"MORE")
+                self.assertTrue(self.far("three", 2).startswith(b"LOWER"))
+                self.assertTrue(self.word("three", 6).startswith(b"GOAL"))
+
+    def test_a_shorter_range(self):
+        b = self.old["one"]
+        short = b[:16] + b"\xF2" + (int.from_bytes(b[17:19], "little") - 4).to_bytes(2, "little") + b[23:]
+        for spec in self.specs:
+            with self.subTest(spec):
+                self.shifted(spec, one=short, two=self.old["two"] + b"\x60")
+                self.assertTrue(self.word("one", 17).startswith(bytes((14, 15, 16, 17))))
+                self.assertTrue(self.word("two", 4).startswith(bytes((14, 15, 16, 17))))
+                self.assertEqual(self.rom[self.starts["three"]:][:4], self.old["three"])
+
+    def test_nothing_changed(self):
+        for spec in self.specs:
+            with self.subTest(spec):
+                self.shifted(spec)
+                rom = self.rom
+                self.assertEqual(self.game.run("build", "--build-dir", "build/s", "--shift", spec)[0], 0)
+                with open(os.path.join(self.game.root, "build", "s", "toy.sfc"), "rb") as f:
+                    self.assertEqual(f.read(), rom)
+
+    def test_a_wrong_byte_is_found(self):
+        """In a pointer of a changed range, beside it, in one that did not change, and behind them all."""
+        self.game.write("tamper.py", TAMPER)
+        for name, at, says in (("one", 1, r"wrong value.*the pointer at \+\$1 of One"), ("one", 10, r"wrong value.*the pointer at \+\$A of One"),
+                               ("one", 4, r"unexplained change.*\+\$4 of One: the codec has \$99"), ("two", 1, "wrong value"),
+                               ("two", 7, "unexplained change"), ("three", 0, "unexplained change"), ("three", -1, "unexplained change")):
+            for spec in ("rotate", "shuffle=1"):
+                with self.subTest((name, at, spec)):
+                    self.shifted(spec, one=self.two_edits(), three=self.old["three"] + b"\x01")
+                    start = next(a for n, a, _b in self.ranges if n == name)
+                    env = dict(os.environ, GAME_PROFILE=self.game.root, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), PYTHONIOENCODING="utf-8")
+                    p = subprocess.run([sys.executable, "tamper.py", "__mod_%06X" % (0xC00000 | start), str(at), "--build-dir", "build/mod", "--mod",
+                                        "--assets", "edited", "--shift", spec], env=env, cwd=self.game.root, capture_output=True, text=True, encoding="utf-8")
+                    out = p.stdout + p.stderr
+                    self.assertEqual(p.returncode, 1, out)
+                    self.assertIn("SHIFTED BUILD FAILED", out)
+                    self.assertRegex(re.sub(r"\s+", " ", out), says)
+
+    def test_a_pointer_the_codec_does_not_tell(self):
+        """It is a number then: the build says that it cannot know."""
+        self.plugin("Bytes")
+        self.shifted("rotate", want=r"warning: Two .*does not say where pointers are", two=self.old["two"] + b"\xF0" + self.old["one"][1:3])
+
+    def test_only_the_new_size_moves_something(self):
+        self.shifted("rotate,areas=BANK_00", code=1, want="NOTHING MOVED: this ROM has the layout of --mod alone", one=self.two_edits())
+
+    def test_what_does_not_go_together(self):
+        for spec in ("rotate=16", "shuffle=1,keep=16"):
+            self.shifted(spec, code=2, want="do not go with --mod")
+
+
+class Map(unittest.TestCase):
+    """shiftcheck.Layout with a changed range: 16 bytes at $30010, 4 more in the middle of them; it moved to $F00000."""
+    def setUp(self):
+        a = SimpleNamespace(o=0x30010, e=0x30020, new=bytes(20))
+        plan = SimpleNamespace(changed={(a.o, a.e): a}, new_offset=lambda a, o: o - a.o + (4 if o >= a.o + 8 else 0), same_codec=lambda a, site: a if site == 7 else None)
+        self.lay = shiftcheck.Layout([(0x30000, 0x30020, 0xEFFFF0), (0x30020, 0x30030, 0xF00020)], lambda o: 0xC00000 | o, plan)
+
+    def test_places(self):
+        self.assertEqual(self.lay.pieces, [(0x30000, 0x30010, 0xEFFFF0), (0x30020, 0x30030, 0xF00020)])
+        for o, new in ((0x3000F, 0xEFFFFF), (0x30010, 0xF00000), (0x30017, 0xF00007), (0x30018, 0xF0000C), (0x30020, 0xF00020), (0x30030, None)):
+            self.assertEqual(self.lay.new(o), new, hex(o))
+        self.assertEqual(self.lay.delta(0x30018), self.lay.delta(0x30010) + 4)
+        self.assertEqual(self.lay.delta(0x30018, 7), self.lay.delta(0x30010))         # the codec's own pointer counts in the new bytes
+
+    def test_a_bank_byte_beside_the_address(self):
+        """Both name something in the changed range, so both name its new bank, however far each moved in it."""
+        def pairs(bank):
+            fields = [shiftcheck.Field(100, 101, 2, "imm16", 0x30018, 0xC30018, "addr"), shiftcheck.Field(105, 106, 1, "imm-bank", bank, 0xC00000 | bank, "bank")]
+            return shiftcheck.bank_pairs(fields, self.lay, ())
+        self.assertEqual(pairs(0x30010), {101})
+        self.assertEqual(pairs(0x30000), set())
+
+
+class ShiftedFullBank(FullBank):
+    def test_padding_and_growth_share_the_room(self):
+        self.mod(two=self.grown(2), three=self.old["three"][:1])
+        for spec, area in (("shuffle=1", "SHIFTED BUILD OK"), ("rotate", "SHIFTED BUILD OK"), ("pad=16,data=16", "BANK_C3 +no room")):
+            with self.subTest(spec):
+                got, out = self.game.run("build", "--build-dir", "build/mod", "--mod", "--assets", "edited", "--shift", spec)
+                self.assertEqual(got, 0, out)
+                self.assertRegex(out, area)
+                self.assertRegex(out, "from ranges that got shorter: Three 2")
 
 
 class Outputs(Mod):

@@ -60,11 +60,11 @@ def long_form(E, V, P):
     return None
 
 
-def far_statement(base, E, V, a24):
-    """The line for a 24-bit pointer field that names a24, by the label expression E (value V); or None. base: that of a
-    packed pointer (model/packed.py), or None."""
-    if base is not None:
-        s = packed.statement(E, V, a24, base)
+def far_statement(form, E, V, a24, old=0):
+    """The line for a 24-bit pointer field that names a24, by the label expression E (value V); or None. form: that of a
+    pointer that does not hold the address itself (model/packed.py), or None; old: its value, for the flags."""
+    if form is not None:
+        s = packed.statement(E, V, a24, form, old)
         return s and "    " + s
     f = long_form(E, V, a24)
     return f and "    .faraddr " + f
@@ -169,10 +169,7 @@ class Generator:
     def _expand(self):
         """Areas for the banks the output has and the original has not, and the files that move there."""
         size = self.out.bank_size
-        new = {}
-        for off in range(M.size, self.out.size, size):
-            a = self.out.canon(off)
-            new[a >> 16] = ["BANK_%02X" % (a >> 16), a, min(size, self.out.size - off), "rom", 0xFF, []]
+        new = {self.out.canon(off) >> 16: (off, {}) for off in range(M.size, self.out.size, size)}     # {bank: (offset, {run bank: [region]})}
         by_path = {r.path: r for r in self.p.regions}
         for path, bank in self.moves.items():
             r = by_path.get(path)
@@ -183,17 +180,34 @@ class Generator:
                     path, bank, " ".join("%02X" % b for b in new)))
             if getattr(r, "fixed", False) or r.image != "rom":
                 raise MoveError("%s cannot move: it is %s" % (path, "`fixed`" if r.image == "rom" else "no part of the ROM"))
-            if r.run != r.start >> 16:
-                raise MoveError("%s cannot move: it runs in bank $%02X, a mirror of its own; only files that are "
-                                "assembled at their canonical address can" % (path, r.run))
-            area = next(a for a in self.areas if r in a[5])
-            area[5].remove(r)
-            to = new[bank]
-            to[5].append(r)
-            r.segment = to[0]
-            if sum(x.offend - x.off for x in to[5]) > to[2]:
-                raise MoveError("%s does not fit into bank $%02X any more" % (path, bank))
-        self.all_areas += new.values()
+            # code that runs in a mirror of its bank keeps the distance: $8C for bank $CC is $B0 for bank $F0
+            run = bank ^ (r.start >> 16) ^ r.run
+            if self.out.rom_off(run << 16 | 0x8000) != self.out.rom_off(bank << 16 | 0x8000):
+                raise MoveError("%s cannot move: it runs in bank $%02X, and $%02X would be no mirror of bank $%02X" % (path, r.run, run, bank))
+            next(a for a in self.areas if r in a[5])[5].remove(r)
+            new[bank][1].setdefault(run, []).append(r)
+        names = {a[0] for a in self.areas}
+        for bank, (off, files) in new.items():
+            # an area for each half of a bank where files run in a mirror that shows the upper half alone
+            room = min(size, self.out.size - off)
+            whole = [run for run in files if self.out.whole_bank(run)] or [bank]
+            half = [run for run in files if not self.out.whole_bank(run)]
+            if len(whole) > 1 or len(half) > 1:
+                raise MoveError("bank $%02X: %s run in different mirrors of it (%s); give each its own bank" % (
+                    bank, " and ".join(rs[0].path for rs in files.values()), " ".join("$%02X" % run for run in files)))
+            for run, at, end in ([(whole[0], 0, 0x8000), (half[0], 0x8000, room)] if half else [(whole[0], 0, room)]):
+                name = "BANK_%02X" % run
+                while name in names:
+                    name += "_new"
+                names.add(name)
+                regs = files.get(run, [])
+                area = [name, run << 16 | (0x8000 if size == 0x8000 else at), end - at, "rom", 0xFF, regs]
+                for i, r in enumerate(regs):
+                    r.segment = name
+                    if sum(x.offend - x.off for x in regs[:i + 1]) > area[2]:
+                        raise MoveError("%s does not fit into bank $%02X any more%s" % (r.path, bank, ": code that runs in bank $%02X has only the "
+                                        "upper half" % half[0] if half else ""))
+                self.all_areas.append(area)
         self.areas = [a for a in self.all_areas if a[5]]
 
     def end_room(self, area):
@@ -397,6 +411,10 @@ class Generator:
             fs = self._trailing_free(last)
             self.stop[last.off] = fs
             free = self.end_room(area)
+            crowded = False
+            if self.mod is not None:            # what got longer needs the room first
+                growth = sum(a.delta for a in self.mod.changed.values() if any(r.off <= a.o < r.offend for r in regs))
+                crowded, free = growth > free, max(0, free - max(0, growth))
             if last.offend > fs:
                 area[4] = p.img[last.offend - 1]
             if area[3] != "rom":
@@ -435,6 +453,9 @@ class Generator:
             # data that goes on in the next bank must stay at the end of this one
             across = [(o, z) for (o, z, _f, _l) in self._edge_units() if o < last.offend and z > regs[0].off]
             if any(z > last.offend for (_o, z) in across):
+                want = []
+            if crowded and want:                                 # (then it takes the fill runs too)
+                self.shift_report.append((area[0], "no room", len(want), sum(n for (_o, n) in want), 0))
                 want = []
             need = sum(n for (_o, n) in want)
             wanted = need > free                                 # more room than the end of the area gives
@@ -535,6 +556,11 @@ class Generator:
                 if b > r.off:
                     self._cut_at[b] = seg
         self._pieces()
+
+    def rearranged(self):
+        """True when --shift itself moves something, beside what a changed size moves."""
+        return bool(self.rot_whole or self.rot_cut or self.rot_three or set(self.pads) - set(getattr(self, "align_pads", {})) or any(
+            order != sorted(order) for a in self.shuffled for order in [shuffle.layout(self, self.shuffled[a], self.shift["shuffle"])]))
 
     def _note_end(self, area, wanted, changed):
         """Keep what area_notes() says when the layout of the area changed, or room was missing."""
@@ -787,7 +813,7 @@ class Generator:
             tail = []
             if area[0] in self.shuffled:
                 for (a, b) in shuffle.layout(self, self.shuffled[area[0]], self.shift["shuffle"]):
-                    cur = self._walk(a, b, [], cur)
+                    cur = self._walk(a, b, sorted({o for o in (*self.pads, *self.shrink) if a <= o < b} | {o for o in grow if a < o <= b}), cur)
                 self.area_end[area[0]] = cur
                 continue
             if area[0] in self.rot_three:
@@ -809,7 +835,7 @@ class Generator:
                     continue
                 if r.off in self.rot_cut:
                     c = self.rot_cut[r.off]
-                    tail.append((r.off, c, [x for x in events if x < c]))
+                    tail.append((r.off, c, [x for x in events if x < c or x == c and x in grow]))
                     cur = self._walk(c, stop, [x for x in events if x >= c], cur)
                     continue
                 cur = self._walk(r.off, stop, events, cur)
@@ -1903,7 +1929,7 @@ class Generator:
             if size == 2 and (V & 0xFFFF) == (a24 & 0xFFFF):
                 text = "    .addr .loword(%s)" % E
             elif size == 3:
-                text = far_statement(self.p.packed.get(o), E, V, a24)
+                text = far_statement(self.p.packed.get(o), E, V, a24, int.from_bytes(self.p.img[o:o + 3], "little"))
         if text is None:
             img = self.p.img
             text = "    .byte " + ", ".join("$%02X" % b for b in img[o:o + size])
@@ -2043,6 +2069,8 @@ class Generator:
             for (co, ce), ch in self.mod.changed.items():
                 if ch.delta:
                     self.grow[ce] = self.grow.get(ce, 0) + ch.delta
+            self._pieces()
+            self.__dict__.pop("_piece_starts", None)
         self._keep_alignment()
         self._align_starts = set(to_off(s) for (s, _e, _n, _f, _l) in self.db.aligns)
         self._raw_cuts = sorted(self._align_starts | self.block_starts)
@@ -2129,7 +2157,7 @@ class Generator:
             "; Shared macros.",
             ";",
             *MIRROR_NOTE[M.mode],
-            *([""] + packed.MACRO if self.p.packed or any(q.lin is not None for fs in self.db.forms.values() for f in fs for q in f.params) else []),
+            *packed.macros(set(self.p.packed.values()) | (self.mod.told_forms() if self.mod is not None else set()) | {q.lin for fs in self.db.forms.values() for f in fs for q in f.params if q.lin is not None}),
             ""])
         if self.db.forms:
             longest = {}

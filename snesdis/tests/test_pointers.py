@@ -101,6 +101,105 @@ inner:  sta a:$0012
 
 
 @unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
+class Contexts(Case):
+    """A context line that gives one of D and DB, inside a routine that knows the other."""
+    CODE = """
+extra:  pea $0200
+        pld
+        lda z:$10
+        beq inner
+        inc a
+inner:  sta z:$12
+back:   lda z:$14
+        bne inner
+end:    pea $0000
+        pld
+        rts
+"""
+
+    def known(self, *lines, seeds=()):
+        """-> {label: what context.auto.txt says}, with these context lines."""
+        self.game(self.CODE, seeds, files={"db/modules/main/context.txt": "".join(l + "\n" for l in lines)})
+        out = {}
+        for m in re.finditer(r"(?m)^(\w\w):(\w+)-\w\w:(\w+) (.*)$", self.g.read("db/modules/main/context.auto.txt")):
+            for n in ("inner", "back"):
+                if int(m[2], 16) <= self.n[n] & 0xFFFF < int(m[3], 16):
+                    out[n] = m[4]
+        return out
+
+    def test_the_other_register_comes_from_the_flow(self):
+        self.assertEqual(self.known(), {"inner": "D=$0200 DB=$80", "back": "D=$0200 DB=$80"})
+        self.g.close()
+        self.assertIn("D=$0200", self.known("{inner}-{back} DB=$80")["inner"])
+        self.g.close()
+        # two lines whose code leads to each other: the flow from the start of the routine still counts
+        known = self.known("{inner}-{back} DB=$80", "{back}-{end} DB=$80")
+        self.assertTrue(all("D=$0200" in known[n] for n in known), known)
+        self.assertEqual(set(known), {"inner", "back"})
+
+    def test_an_entry_point_keeps_its_doubt(self):
+        """`entry` says that the code is entered there from somewhere else."""
+        known = self.known(seeds=["entry {inner} DB=$80"])
+        self.assertNotIn("D=", known.get("inner", ""))
+        self.g.close()
+        known = self.known("{inner}-{back} DB=$80", seeds=["entry {inner} DB=$80"])
+        self.assertNotIn("D=", known.get("inner", ""))
+
+    def test_code_that_nothing_else_reaches(self):
+        self.game("extra:  rts\nalone:  lda z:$10\nloop:   sta z:$12\n        bne alone\n        rts\n", ["seed {alone} m16 x16 t1 entry"],
+                  files={"db/modules/main/context.txt": "{alone}-{loop} DB=$80\n"})
+        self.assertNotRegex(self.g.read("db/modules/main/context.auto.txt"), r"(?m)^%s-.* D=" % at(self.n["alone"]))
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
+class NoPointer(Case):
+    """`notptr`: words that look like addresses to reloc, and are none."""
+    CODE = """
+extra:  lda f:table,x
+        sta z:$30
+        lda ($30)
+        rts
+        .a8
+table:  .word .loword(wordsA), .loword(wordsB)
+number: .word $8010
+more:   .word .loword(wordsB), 0
+"""
+
+    def tables(self, *seeds):
+        self.game(self.CODE, seeds)
+        return re.findall(r"(?m)^(\S+) \+(\S+) ptr16 bank=80 +# loaded", self.g.read("db/modules/main/data.auto.txt"))
+
+    def test_a_word_in_a_table(self):
+        self.assertEqual([n for _a, n in self.tables()], ["$8"])
+        self.moved()
+        self.g.close()
+        self.assertEqual(self.tables("notptr {number} +2"), [(at(self.n["table"]), "$4"), (at(self.n["more"]), "$2")])
+        self.moved()
+        with open(os.path.join(self.g.root, "build", "s1", "toy.sfc"), "rb") as f:
+            self.assertEqual(f.read()[(self.n["number"] & 0x7FFF) + 16:][:2], b"\x10\x80")
+
+    def test_a_range_that_keeps_nothing_out(self):
+        self.tables("notptr {jumps} +2")
+        self.assertRegex(self.said, r"seeds\.txt:3: warning: notptr .* nothing is taken for a table")
+
+    def test_a_ptrfield_line_there(self):
+        self.tables("notptr {number} +2", "ptrfield {number} ptr16")
+        code, out = self.g.run("lint")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"error: pointer field %s-.* lies in the range of `notptr" % at(self.n["number"]))
+
+    def test_old_generated_lines(self):
+        """The line is new and reloc.py has not run since."""
+        self.tables()
+        self.g.write("db/seeds.txt", self.g.read("db/seeds.txt") + "notptr %s +2\n" % at(self.n["number"]))
+        code, out = self.g.run("build", "--build-dir", "build/x")
+        self.assertEqual(code, 1, out)
+        self.assertIn("run tools/dis/reloc.py", out)
+        self.reloc()
+        self.moved()
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
 class Constants(Case):
     """16-bit constants: which are addresses, and what a line can say about them."""
 

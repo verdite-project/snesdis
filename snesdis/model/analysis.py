@@ -11,6 +11,7 @@ used is recorded in `prog.problems` and the raw form is emitted instead.
 """
 import bisect
 import collections
+import os
 import re
 
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -710,7 +711,7 @@ class Program:
         # pointer fields (data.auto.txt): inside untyped data or codec ranges, not in code/typed data
         profile = gameprofile.current()
         self.ptr_fields = {}          # off -> (size, target off, address the value names)
-        self.packed = {}              # off -> bank a packed pointer among them counts from (packed.py)
+        self.packed = {}              # off -> form of one among them that does not hold the address itself (packed.Form)
         covered = {}                  # byte -> start of the field that holds it
         typed = sorted((d.args["_off"], d.args["_end"]) for d in self.datadefs)      # no two overlap
         typed_at = [o for o, _e in typed]
@@ -721,6 +722,11 @@ class Program:
                 continue
             reg = self.region_of(o0)
             odd, nowhere = 0, []
+            for (a, e, nfile, nline) in self.db.notptrs:
+                if a < e0 and s0 < e:
+                    self.problem("error", "pointer field %s-%s lies in the range of `notptr %s-%s` (%s:%d): run tools/dis/reloc.py, and if it "
+                                 "stays, a `ptrfield` line or a codec says that it is a pointer" % (
+                                     fa(s0), fa(e0), fa(a), fa(e), os.path.basename(nfile), nline), file, line)
             for o in range(o0, o0 + (e0 - s0), size):
                 if reg is None or o + size > reg.offend or any(kind[i] for i in range(o, o + size)) or \
                         (typed and typed_at[0] <= o < typed[bisect.bisect_right(typed_at, o) - 1][1]) or o in self.table_at:
@@ -752,8 +758,8 @@ class Program:
                     covered[i] = o
                 self._add_ref(t, o, "data")
             if nowhere:
-                self.problem("warning", "pointer fields %s-%s, lin=%02X: %d of them, the first at %s, name nothing in the ROM and "
-                             "stay numbers" % (fa(s0), fa(e0), lin, len(nowhere), fa(canon(nowhere[0]))), file, line)
+                self.problem("warning", "pointer fields %s-%s, %s: %d of them, the first at %s, name nothing in the ROM and "
+                             "stay numbers" % (fa(s0), fa(e0), packed.describe(lin), len(nowhere), fa(canon(nowhere[0]))), file, line)
             if odd:
                 self.problem("warning", "pointer fields %s-%s: %d of them begin inside a field of another line; left "
                              "out" % (fa(s0), fa(e0), odd), file, line)
@@ -1076,7 +1082,7 @@ class Program:
 
     def param_target(self, off):
         """What the pointer at this offset of the parameters of a call names, by a pointer field, a jump table or a typed table:
-        (size, target, 24-bit address, 1 when it is the byte before the target, base bank of a packed pointer or None), or None."""
+        (size, target, 24-bit address, 1 when it is the byte before the target, its packed.Form or None), or None."""
         f = self.ptr_fields.get(off)
         if f is not None:
             return f[0], f[1], f[2], 0, self.packed.get(off)

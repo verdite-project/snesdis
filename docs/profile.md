@@ -76,9 +76,9 @@ compare ROMs, trace them, and play jobs made of RAM writes and inputs
 | `whole` | codecs whose ranges are one object each |
 | `labels_command` | the command that rewrites `db/assets/labels/` |
 | `extract_command(codec)` | command line that extracts it into the asset tree |
-| `padding(codec)` | byte that may follow a shorter built file in a modified build, or `None` |
+| `padding(codec)` | byte that may follow a shorter built file in a modified build, or `None`. It fills the range up, so nothing behind it moves, unless another range of the bank grew and needs the room |
 | `renames()` | renamed text labels, per codec |
-| `pointer_fields(rom)` | `(address, target, evidence)` of the 16-bit words in codec ranges that the codec writes from labels; a fourth item for other forms: `"ptr24"`, `"ptr24 lin=86"` ([packed pointers](database.md#addresses-in-code-and-data)) |
+| `pointer_fields(rom)` | `(address, target, evidence)` of the 16-bit words in codec ranges that the codec writes from labels; a fourth item for other forms: `"ptr24"`, `"ptr24 lin=86"`, `"ptr24 base=D9 flags=$800000"` ([packed pointers](database.md#addresses-in-code-and-data)) |
 | `edited_fields(codec, address, data, tree)` | for `--mod`: all pointers in the new bytes of the edited range at this address, or `None`. `(offset, target)` or `(offset, target, form)`, the form as above. The target is an address of the original ROM, or `(start of a codec range, offset in its new bytes)`. The bytes hold what they would if each range still began at its old address |
 | `label_files(database)`, `text_labels(codec, rom, tree)` | labels the codec provides |
 

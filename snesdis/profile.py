@@ -175,9 +175,9 @@ class Profile:
 
 def addr_in_name(name):
     """True when a symbol name holds the address of the thing it names (ROM bank or WRAM + 4 digits,
-    or 4 to 6 digits at the end)."""
+    or 4 to 6 digits at the end). A word such as Fade, Add8 or fade is none."""
     banks = "|".join("%02X" % b for b in M.canon_banks + [0x7E, 0x7F])
-    return re.search(r"(?:^|_)(?:%s)[0-9A-F]{4}(?:_|$)|_[0-9A-Fa-f]{4,6}$" % banks, name) is not None
+    return re.search(r"(?:^|_)(?:%s)[0-9A-F]{4}(?:_|$)|_(?!(?:[A-Z][a-z]{2,}[0-9]*|[a-z]+)$)[0-9A-Fa-f]{4,6}$" % banks, name) is not None
 
 
 _current = None

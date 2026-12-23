@@ -44,13 +44,16 @@
                       code/data log of the original instead, cdl=none takes no such run.
     --moved [NAME=SPEC ...]
                       several shifted ROMs side by side, by default rot=rotate and pad=pad=16,data=16, in
-                      <build-dir>-NAME; the last line speaks for all of them. When the default pad moves nothing
-                      (no bank has free space), shuffle=1 is built in its place, in <build-dir>-shuffle
+                      <build-dir>-NAME; the last line speaks for all of them. When the default pad moves no code
+                      (no bank with code has free space), shuffle=1 is built in its place, in <build-dir>-shuffle
     --mod             modified build (docs/database.md): take the asset tree as it is, accept codec
                       ranges that differ from the ROM in content and size (what follows moves, the
                       references follow the link), fix the header checksum, print a report of what
                       changed. Not compared with baserom.sfc. Fails, naming the range and the area,
                       where a size change is not possible (`fixed` file, unit, no room).
+                      With --shift the changed game also moves: every byte and every pointer is checked, in the changed ranges
+                      against what the codec built. Such a ROM has no shift-map.tsv: the emulator
+                      tools compare a moved ROM with the original
     --expand SIZE     with --shift or --mod: an output ROM of SIZE bytes; the banks it adds hold filler
     --move FILE=BANK  with --shift or --mod: put this file of src/ into one of those banks (hexadecimal,
                       canonical); what followed it in its old bank moves up, and the room it leaves is
@@ -71,6 +74,7 @@ comparison finds them. Exit status 0 only on MATCH (MOD BUILD OK, SHIFTED BUILD 
 without errors: a line with an error is left out of the build, so the result does not speak for it.
 """
 import argparse
+import bisect
 import hashlib
 import os
 import re
@@ -374,6 +378,7 @@ def build_rom(args, seen):
         if rc_ is not None:
             return rc_
     mod = None
+    shift = parse_shift(args.shift) if args.shift else None
     seed_packed(prog, build_dir)
     if args.mod:
         asset_files, mod = mod_resolve(prog, build_dir, args, quiet)
@@ -396,7 +401,6 @@ def build_rom(args, seen):
                                "build the edits with --mod (docs/database.md)" % (
                                    len(edited_ranges), "; ".join("%s: %s" % (c, ", ".join(v[:4]) + (
                                        " ..." if len(v) > 4 else "")) for c, v in sorted(files.items()))))
-    shift = parse_shift(args.shift) if args.shift else None
     try:
         g = gen.Generator(prog, asset_files, shift=shift, mod=mod, out=args.out, moves=args.moves)
     except gen.MoveError as e:
@@ -526,6 +530,9 @@ def build_rom(args, seen):
     with open(out_rom, "rb") as f:
         built = f.read()
     if shift:
+        if mod is not None and not mod_report(prog, g, mod, built, build_dir, notes, quiet):
+            seen["bytes"] = "No ROM was written"
+            return mod_failed(mod)
         rc_ = shift_report(prog, g, built, build_dir, quiet)
         rom = bytearray(built)                    # after the check: a moved ROM has a sum of its own
         if g.out is not M:
@@ -734,6 +741,8 @@ def mod_resolve(prog, build_dir, args, quiet):
     if not os.path.isdir(assets):
         print("MOD BUILD FAILED: no asset tree at %s" % assets)
         return None, None
+    modbuild.select_tree(build_dir, assets, True)       # this may empty the directory that the packed programs start from
+    seed_packed(prog, build_dir)
     try:
         files, plan = modbuild.resolve(prog, build_dir, assets, quiet, getattr(args, "packed", None))
     except modbuild.ModError as e:
@@ -759,7 +768,24 @@ def move_warnings(prog, g):
     """--move: numbers that may be the bank a moved file left. The check of the addresses cannot tell."""
     return ["%s loads #$%02X, the bank a moved file left, as a number: if it is the bank of a pointer into "
             "that file, write it as ^Label (operands.txt)" % (describe_offset(prog, o), b)
-            for (o, b) in shiftcheck.raw_banks(prog, g)] if g.moves else []
+            for (o, b) in shiftcheck.raw_banks(prog, g)] + [
+            "%s reads %s, which did not move with it, in the data bank $%02X, the one the code ran in: wrong if the bank comes from "
+            "PHK, right if it is a number" % (describe_offset(prog, o), fa(a), a >> 16)
+            for (o, a) in shiftcheck.stayed_behind(prog, g)] if g.moves else []
+
+
+def mod_report(prog, g, plan, built, build_dir, notes, quiet):
+    """--mod with --shift: what changed; the check of the moved build follows. -> False with errors"""
+    lines, errors = modbuild.report(plan, g, build_dir, built)
+    plan.errors += errors
+    if plan.errors:
+        os.remove(os.path.join(build_dir, unchecked(output("sfc"))))
+        return False
+    for w in plan.warns:
+        print("warning:", w)
+    for line in [] if quiet else lines + notes:
+        print(line)
+    return True
 
 
 def mod_finish(prog, g, plan, built, build_dir, notes, quiet):
@@ -914,10 +940,11 @@ def shift_report(prog, g, built, build_dir, quiet):
     detail += ["imm16-bank\t%s" % fa(canon(o)) for o in res.lone_banks]
     with open(os.path.join(build_dir, "shift-report.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n\n" + "\n".join(detail) + "\n")
-    with open(os.path.join(build_dir, unchecked(SHIFT_MAP)), "w", encoding="utf-8", newline="\n") as f:
-        f.write("# original start (canonical)\toriginal end\tnew run address\n")
-        for (a, b, cur) in sorted(g.pieces):
-            f.write("%s\t%s\t%06X\n" % (fa(canon(a)), fa(canon(b - 1) + 1), cur))
+    if g.mod is None:                         # (a map says "the original, moved": the emulator tools compare the two)
+        with open(os.path.join(build_dir, unchecked(SHIFT_MAP)), "w", encoding="utf-8", newline="\n") as f:
+            f.write("# original start (canonical)\toriginal end\tnew run address\n")
+            for (a, b, cur) in sorted(g.pieces):
+                f.write("%s\t%s\t%06X\n" % (fa(canon(a)), fa(canon(b - 1) + 1), cur))
     ok = res.ok and not align_bad and not edge_bad and (by is True or not off_by)
     raw = move_warnings(prog, g)
     for w in raw:
@@ -930,7 +957,7 @@ def shift_report(prog, g, built, build_dir, quiet):
                   " ".join(fa(a) for a in edge_open[:8]), " and %d more" % (len(edge_open) - 8) if len(edge_open) > 8 else ""))
     for l in lines if not quiet or not ok else lines[first_check:first_check + 1]:
         print(l)
-    idle = ok and not res.count["moved"] and (g.shuffled or any((g.shift or {}).get(k) for k in ("pad", "data", "rotate")))
+    idle = ok and not (res.count["moved"] if g.mod is None else g.rearranged()) and (g.shuffled or any((g.shift or {}).get(k) for k in ("pad", "data", "rotate")))
     print("SHIFTED BUILD %s: %s (%d bytes moved; details in %s)" % (
         "NOT SHIFTED" if idle else "OK" if ok else "FAILED", os.path.relpath(os.path.join(build_dir, output("sfc") if ok and not idle else unchecked(output("sfc"))), ROOT).replace("\\", "/"),
         res.count["moved"], os.path.relpath(os.path.join(build_dir, "shift-report.txt"), ROOT).replace("\\", "/")))
@@ -945,25 +972,48 @@ def shift_report(prog, g, built, build_dir, quiet):
             print("not moved, for want of free space or of three places to cut a multiple of %d apart: %s%d area(s) without code" % (
                 by, "".join(a + " " for a in stuck if a in code) + ("and " if code & set(stuck) else ""), len(set(stuck) - code)))
     if idle:
-        print(NOTHING + "this ROM has the layout of the original, so it proves nothing about relocation")
+        print(NOTHING + "this ROM has the layout of %s, so it proves nothing about relocation" % ("the original" if g.mod is None else "--mod alone"))
         print(NOTHING_MOVED)
         return 1
     if ok and not res.count["moved"]:
         print(NOTHING_MOVED)
+    elif ok and any((g.shift or {}).get(k) for k in ("pad", "data")) and "areas" not in g.shift and code_stays(prog, g):
+        print(NO_CODE + "no bank with code has free space, so of the program this build tests nothing; --shift rotate and shuffle=1 need none")
     elif ok and not quiet:
         print("note: this checks the addresses the database knows. What the running game uses beside them: tools/emu/audit.py")
     if g.moves:
         print(MOVE_NOTE)
     if raw:
-        print("NOT PROVED: %d number(s) above may still name the old bank of a moved file" % len(raw))
+        print("NOT PROVED: %d place(s) above may still use the old bank of a moved file" % len(raw))
     return 0 if ok else 1
 
 
 NOTHING_MOVED = ("WARNING: nothing moved, so this build tests nothing. Padding needs free space in the bank (--shift rotate and shuffle=1 need "
                  "none), and a `unit` or `fixed` line keeps its bytes together")
 NOTHING = "NOTHING MOVED: "
+NO_CODE = "NO CODE MOVED: "
 MOVED = {"rot": "rotate", "pad": "pad=16,data=16"}              # the moved ROMs that are built when none are named
-INSTEAD = {"pad": ("shuffle", "shuffle=1")}                     # and what takes the place of one of them that moves nothing
+INSTEAD = {"pad": ("shuffle", "shuffle=1")}                     # and what takes the place of one of them that moves no code
+
+
+def code_stays(prog, g):
+    """Does every instruction outside the fixed files lie where the original has it, although there are some?"""
+    movable = 0
+    for a, b, cur in g.pieces:
+        reg = prog.region_of(a)
+        n = bisect.bisect_left(prog.insn_offs, b) - bisect.bisect_left(prog.insn_offs, a)
+        if n and not getattr(reg, "fixed", False):
+            if cur != prog.value(a):
+                return False
+            movable += n
+    return movable > 0
+
+
+def instead(name, out):
+    """(NAME, SPEC, why) of the ROM that is built in the place of the default one `name`, whose build said `out`; or None."""
+    if name not in INSTEAD or NOTHING not in out and NO_CODE not in out:
+        return None
+    return (*INSTEAD[name], "moves nothing, for no bank has free space" if NOTHING in out else "moves no code, for no bank with code has free space")
 
 
 def moved(args):
@@ -983,9 +1033,10 @@ def moved(args):
 
     def one(name):
         r = run(name, kinds[name])
-        if args.moved or name not in INSTEAD or not r.returncode or NOTHING not in r.stdout:
+        other = None if args.moved else instead(name, r.stdout)
+        if other is None:
             return name, kinds[name], r, None
-        return (*INSTEAD[name], run(*INSTEAD[name]), name)
+        return (*other[:2], run(*other[:2]), (name, other[2]))
     with ThreadPoolExecutor(len(kinds)) as pool:
         built = list(pool.map(one, kinds))
     done = {name: r for name, _spec, r, _for in built}
@@ -993,8 +1044,8 @@ def moved(args):
     for name, spec, r, instead_of in built:
         print("== %s (%s)\n%s" % (name, spec, r.stdout.rstrip()))
         if instead_of:
-            swapped.append("%s (%s) moves nothing, for no bank has free space: %s-%s (%s) was built in its place" % (
-                instead_of, kinds[instead_of], os.path.relpath(args.build_dir, ROOT).replace("\\", "/"), name, spec))
+            swapped.append("%s (%s) %s: %s-%s (%s) was built in its place" % (
+                instead_of[0], kinds[instead_of[0]], instead_of[1], os.path.relpath(args.build_dir, ROOT).replace("\\", "/"), name, spec))
     print("".join("note: %s\n" % s for s in swapped), end="")
     bad = [n for n, r in done.items() if r.returncode]
     good = [n for n in done if n not in bad]
@@ -1045,8 +1096,10 @@ def main(argv=None):
             args.out = gameprofile.current().expanded(args.expand)
         except MapError as e:
             ap.error("--expand: %s" % e)
-    if args.mod and (args.shift or args.write_src or args.no_assets):
-        ap.error("--mod does not go with --shift, --write-src or --no-assets")
+    if args.mod and (args.write_src or args.no_assets):
+        ap.error("--mod does not go with --write-src or --no-assets")
+    if args.mod and any(x.strip().startswith(("rotate=", "keep=")) for x in (args.shift or "").split(",")):
+        ap.error("rotate=N and keep=N do not go with --mod: what follows a changed size moves by another distance")
     if args.mod:
         args.packed = {}
         for _ in range(8):
