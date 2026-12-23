@@ -123,11 +123,19 @@ class LoRom(unittest.TestCase):
         self.assertNotIn("nothing moved", out)
 
     def test_a_pointer_line_without_effect_is_said(self):
-        """A pointer inside bytes typed as numbers stays a number: lint names both lines."""
+        """A pointer inside bytes typed as numbers stays a number, right in its place and wrong when it moves: lint names both
+        lines, and no build passes."""
         g = self.prepare(seeds=["ptrfield 82:8004 ptr16 bank=82"])
         self.assertNotIn("has no effect", g.run("lint")[1])
-        g.write("db/modules/data/data.txt", "82:8000-82:8010 bytes\n")
-        self.assertIn("ptrfield 82:8004 has no effect: data.txt:1 types", g.run("lint")[1])
+        for typed in ("82:8000-82:8010 bytes", "82:8004 +2 words cols=1"):
+            g.write("db/modules/data/data.txt", typed + "\n")
+            code, out = g.run("lint")
+            self.assertEqual(code, 1, out)
+            self.assertRegex(out, r"db/seeds\.txt:\d+: error: ptrfield 82:8004 has no effect: data\.txt:1 types")
+            for args in ((), ("--shift", "rotate")):
+                code, out = g.run("build", "--build-dir", "build/dead", *args)
+                self.assertEqual(code, 1, out)
+                self.assertIn("NOT OK", out)
 
     def test_nothing_moved_is_said(self):
         self.prepare()

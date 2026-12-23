@@ -2080,4 +2080,24 @@ class Generator:
                 self.p.problem("error", "ptrimm %s: %s" % (fa(a), "no instruction starts there" if o not in self.p.insn else
                                                            "the operand stays a number and does not follow a move; run tools/dis/reloc.py, "
                                                            "which says why if that does not help"), file, line)
+        self._dead_ptrfields()
         return out
+
+    def _dead_ptrfields(self):
+        """`ptrfield` lines on bytes that data.txt types as something else than pointers: the type wins, the field stays a
+        number, and the address in it does not follow a move."""
+        p = self.p
+        plain = sorted((d.args["_off"], d.args["_end"], d) for d in p.datadefs if d.type not in ("ptr16", "ptr24"))
+        starts = [t[0] for t in plain]
+        said = set()
+        for (a, _size, _bank, file, line, _lin) in self.db.ptrfield_seeds:
+            o = to_off(a)
+            if o is None or o in p.ptr_fields or (file, line) in said:
+                continue
+            i = bisect.bisect_right(starts, o) - 1
+            if i >= 0 and o < plain[i][1]:
+                d = plain[i][2]
+                said.add((file, line))
+                p.problem("error", "ptrfield %s has no effect: %s:%d types %s-%s as %s; the address stays a number and does not follow "
+                          "a move. Split that range around the pointer" % (
+                              fa(a), os.path.basename(d.file), d.line, fa(d.start), fa(d.end), d.type), file, line)
