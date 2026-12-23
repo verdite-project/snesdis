@@ -1,11 +1,12 @@
 """new.py -- start a game: everything up to the first byte-identical build.
 
-    python -m snesdis new ROM DIR [--name NAME] [--title TITLE] [--map hirom|lorom|exhirom] [--no-build] [--dirty]
+    python -m snesdis new ROM DIR [--name NAME] [--title TITLE] [--map hirom|lorom|exhirom] [--no-build] [--url URL]
 
 Reads the cartridge header of ROM and writes in DIR (new or empty): the profile (game.toml), a module
 map with one or two files per bank, seeds for the interrupt vectors, a Makefile, a README, a
-.gitignore that keeps the ROM out, a skeleton of the emulator plug-in, and a copy of this package with
-its commands (tools/). The ROM is copied to DIR/baserom.sfc. Then it installs the assembler (taken from
+.gitignore that keeps the ROM out, a skeleton of the emulator plug-in, and the thin commands in tools/. DIR becomes a git
+repository with this toolkit as the submodule toolkit/, at the commit checked out here (kit/link.py). The ROM is copied to
+DIR/baserom.sfc. Then it installs the assembler (taken from
 the toolkit when it is there, otherwise fetched) and builds: the result must be the ROM, byte for byte.
 
 At that point the source is one block of bytes per file; tracing (`python tools/dis/trace.py
@@ -21,8 +22,8 @@ import shutil
 import subprocess
 import sys
 
-from snesdis import mapping, toolchain
-from snesdis.kit import vendor
+from snesdis import cli, mapping, toolchain
+from snesdis.kit import link
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template")
 ROMFILE = "baserom.sfc"
@@ -179,7 +180,8 @@ def handler_texts(rom, m, vecs, stops):
     return "\n".join(labels) + "\n", "\n".join(data) + "\n"
 
 
-def create(rom_path, root, name=None, title=None, mode=None, dirty=False):
+def create(rom_path, root, name=None, title=None, mode=None, url=link.URL):
+    link.commit_of(cli.PARENT)                  # a reason to stop comes before the first file
     with open(rom_path, "rb") as f:
         rom = f.read()
     try:
@@ -222,7 +224,8 @@ def create(rom_path, root, name=None, title=None, mode=None, dirty=False):
         with open(os.path.join(TEMPLATE, fn), encoding="utf-8") as f:
             write(root, to, f.read().replace("@TITLE@", title).replace("@SHA1@", hashlib.sha1(rom).hexdigest()).replace("@ROM@", ROMFILE))
     shutil.copyfile(rom_path, os.path.join(root, ROMFILE))
-    vendor.install(root, dirty)
+    link.git(root, "init", "-q", "-b", "main")
+    link.link(root, url)
     print("%s: %s, %d KB, %s%s%s; reset %04X" % (title, mode, len(rom) >> 10, "FastROM" if rom[h + 0x15] & 0x10 else "SlowROM",
           ", save RAM %d KB" % (1 << rom[h + 0x18]) if rom[h + 0x18] and rom[h + 0x16] & 15 in (1, 2) else "",
           ", header names another map" if wrong else "", word(rom, h + 0x3C)), flush=True)
@@ -237,19 +240,19 @@ def main(argv=None):
     ap.add_argument("--title")
     ap.add_argument("--map", choices=sorted(CANON), help="when the header is wrong")
     ap.add_argument("--no-build", action="store_true", help="write the files only")
-    ap.add_argument("--dirty", action="store_true", help="the toolkit may have uncommitted changes")
+    ap.add_argument("--url", default=link.URL, help="where clones of the game fetch the toolkit (default: %(default)s)")
     a = ap.parse_args(argv)
-    root = create(a.rom, os.path.abspath(a.dir), a.name, a.title, a.map, a.dirty)
+    root = create(a.rom, os.path.abspath(a.dir), a.name, a.title, a.map, a.url)
     if a.no_build:
         return 0
     if toolchain.is_ready() and not os.environ.get("SNESDIS_EXT"):
         shutil.copytree(toolchain.EXT, os.path.join(root, "tools", "ext", "cc65"))
-    env = {k: v for k, v in os.environ.items() if k != "GAME_PROFILE"}
+    env = {k: v for k, v in os.environ.items() if k not in ("GAME_PROFILE", "SNESDIS_TOOLKIT")}
     for cmd in (["tools/setup.py"], ["tools/build.py", "--build-dir", "build/first"]):
         r = subprocess.call([sys.executable] + cmd, cwd=root, env=env)
         if r:
             return r
-    print("\nnext, in %s:\n  git init\n  python tools/dis/trace.py --set-run     # the code map; read what it warns about\n"
+    print("\nnext, in %s:\n  python tools/dis/trace.py --set-run     # the code map; read what it warns about\n"
           "  python tools/dis/dispatch.py            # where the trace stopped, with lines for db/seeds.txt\n"
           "  python tools/dis/reloc.py               # register contexts and pointers\n"
           "  python tools/build.py --build-dir build/x\n  docs/playbook.md of the toolkit has the stages after that" % root)

@@ -31,7 +31,7 @@ same REV gives the same result.
    address order; sections with the same heading are merged. The docs of modules that existed
    before (boot, data, sound) keep their own text first. Old docs/modules/<old>.md files are removed.
 2. **Old names in the text.** In db/ (except the layout files), docs/ (except the old -> new table
-   of docs/layout.md), tools/ (except tools/snesdis/) and
+   of docs/layout.md), tools/ and
    CLAUDE.md, every mention of an old module (`engine_3`, `module_e`, `object_2-4`, the modules
    `header` and `misc` in paths) and of an old source file (`engine/engine_c0d1fe.s`, the stem
    `engine_c0d1fe`, `data/bank_c8_0000.s`) is replaced by the new module or file that holds the
@@ -61,7 +61,7 @@ SHORT_RE = re.compile(r"(?<![0-9A-Za-z_$#:+])([0-9A-F]{4})(?![0-9A-Za-z:])")
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TICK_RE = re.compile(r"`[^`\n]*`")
 
-SKIP_DIRS = ("tools/snesdis", "tools/ext", "build", "assets", "src", ".git")
+SKIP_DIRS = ("tools/ext", "build", "assets", "src", ".git")
 SKIP_FILES = ("db/relayout_docs.txt", "db/layout.txt", "db/modules.txt")
 TEXT_EXT = (".txt", ".md", ".py", ".inc", ".cfg", ".lua")
 

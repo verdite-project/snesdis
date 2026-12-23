@@ -2,7 +2,6 @@
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,8 +13,6 @@ from snesdis.c816 import parse_addr, parse_range
 from snesdis.source import gen
 from snesdis.source.gen import Generator, long_form
 from snesdis.tests import toyrom
-
-PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class Ranges(unittest.TestCase):
@@ -65,15 +62,14 @@ def two_views():
 class TwoViews(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.addCleanup(toyrom.remove, self.folder)
         self.game = os.path.join(self.folder, "game")
         with open(os.path.join(self.folder, "two.sfc"), "wb") as f:
             f.write(two_views())
-        self.run_("MATCH: ", PACKAGE, "new", os.path.join(self.folder, "two.sfc"), self.game, "--name", "two", "--dirty", cwd=self.folder)
+        self.run_("MATCH: ", *toyrom.new_command(self.folder, "two.sfc", self.game, "two"), cwd=self.folder)
 
     def run_(self, want, *args, cwd=None, code=0):
-        env = {k: v for k, v in os.environ.items() if k != "GAME_PROFILE"}
-        r = subprocess.run([sys.executable, *args], cwd=cwd or self.game, env=env, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, *args], cwd=cwd or self.game, env=toyrom.outside(), capture_output=True, text=True)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         self.assertIn(want, r.stdout)
         return r.stdout
@@ -179,17 +175,16 @@ class FourMegabytes(unittest.TestCase):
             game = os.path.join(folder, "game")
             with open(os.path.join(folder, "top.sfc"), "wb") as f:
                 f.write(made_up_rom())
-            env = {k: v for k, v in os.environ.items() if k != "GAME_PROFILE"}
-            for args, want in (((PACKAGE, "new", os.path.join(folder, "top.sfc"), game, "--name", "top", "--dirty"), "MATCH: "),
+            for args, want in ((toyrom.new_command(folder, "top.sfc", game, "top"), "MATCH: "),
                                (("tools/dis/trace.py", "--set-run"), "code bytes in ROM: 13 "), (("tools/dis/reloc.py",), ""),
                                (("tools/lint.py",), "lint: 0 error(s)"), (("tools/build.py", "--build-dir", "build/x"), "MATCH: "),
                                (("tools/build.py", "--build-dir", "build/rot", "--shift", "rotate"), "SHIFTED BUILD OK"),
                                (("tools/build.py", "--build-dir", "build/pad", "--shift", "pad=16,data=16"), "SHIFTED BUILD OK")):
-                r = subprocess.run([sys.executable, *args], cwd=folder if args[0] == PACKAGE else game, env=env, capture_output=True, text=True)
+                r = subprocess.run([sys.executable, *args], cwd=game if args[0].startswith("tools/") else folder, env=toyrom.outside(), capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn(want, r.stdout)
         finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            toyrom.remove(folder)
 
 
 if __name__ == "__main__":

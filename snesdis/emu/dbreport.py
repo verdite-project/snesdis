@@ -3,7 +3,7 @@
     python tools/emu/coverage.py report [--out DIR] [--findings FILE] [--reach FILE]
     python tools/emu/dbreport.py        (same)
 
-Reads the code map from db/modules/*/code.txt through tools/snesdis/db.py (tiers, M/X per
+Reads the code map from db/modules/*/code.txt through toolkit/snesdis/db.py (tiers, M/X per
 range, jump tables), the legitimate-state coverage build/emu/coverage/merged.cov.tsv and the
 forced-state coverage merged_forced.cov.tsv (see docs/emulator.md), and writes:
 

@@ -1,10 +1,9 @@
 # The game profile
 
-`game.toml` holds what the tools must be told about the game. Everything else under `tools/` that is
-not named in it works for any cartridge the address map below covers. The directory of `game.toml` is
+`game.toml` holds what the tools must be told about the game. Every command of the toolkit works for any cartridge the address map below covers. The directory of `game.toml` is
 the game root: `db/`, `src/`, `assets/`, `build/` and the ROM are there. The tools look for it beside
-the `tools/` directory; the environment variable `GAME_PROFILE` (a file, or a directory with a
-`game.toml`) names another one, so one copy of the tools can work on several games.
+`toolkit/` and `tools/`; the environment variable `GAME_PROFILE` (a file, or a directory with a
+`game.toml`) names another one, so one checkout of the tools can work on several games.
 
 The tools need Python 3.11 or newer (`tomllib`).
 

@@ -30,17 +30,42 @@ You need your own copy of the game. This repository holds no game, and what it m
 
 `python -m snesdis` lists all commands, `python -m snesdis COMMAND -h` explains one.
 
-## The copy in a game
+## The link in a game
 
-A game holds a copy of `snesdis/` in `tools/snesdis/`, and thin files in `tools/` that call it, so that it builds in ten years
-from its own repository. `tools/snesdis.version` says which commit of this toolkit it is, with a hash of every file.
+A game has this repository as the git submodule `toolkit/`, pinned to one commit, and thin files in `tools/` that call it. `new` sets that up.
+The assembler and the emulator are put in the game's own `tools/ext/`; nothing but Python's caches is written into `toolkit/`.
 
 ```
-python tools/kit.py verify               # the copy is unmodified (part of `make check`)
-python tools/kit.py sync ../snesdis     # take the toolkit's current commit
+git clone --recursive <game>             # or, in a clone or a new worktree where toolkit/ is empty: git submodule update --init
+git submodule update                     # after a pull that moved the pin
+python tools/kit.py verify               # toolkit/ is the pinned commit, unmodified (part of `make check`)
+python tools/kit.py sync                 # pin the newest commit of main here; or: sync COMMIT, sync ../snesdis
 ```
 
-Make changes here, not in the copy, as a pull request against `main`. A change must pass the tests here and, in at least one game, `make check` and the hashes of the moved ROMs.
+- GitHub's "Download ZIP" of a game leaves `toolkit/` out. Such a folder does not build; clone it.
+- A workflow of GitHub Actions needs `submodules: true` for `actions/checkout`.
+- `git worktree remove` wants `--force` for a worktree with a submodule.
+- The game's own scripts use `from snesdis import ...` with `tools/` on `sys.path`: `tools/snesdis.py` finds the package.
+
+`sync` stages the new pin and the thin files and commits nothing.
+
+**A game that still holds a copy** in `tools/snesdis/` is linked with one command, from a checkout of this repository at the commit to be pinned:
+
+```
+python -m snesdis kit link ../my-game
+```
+
+It removes the copy, changes the paths in the game's files, stages everything, and lists the lines that need a person.
+
+**To try a change of the toolkit in a game**, work in a checkout of this repository, not in `toolkit/`, and name it in the environment:
+
+```
+SNESDIS_TOOLKIT=/path/to/snesdis make build          # PowerShell: $env:SNESDIS_TOOLKIT = "C:\path\to\snesdis"
+```
+
+Every command and script of the game then takes the package from there, uncommitted changes included. `kit.py verify` fails as long as it is set.
+
+Make changes here as a pull request against `main`. A change must pass the tests here and, in at least one game, `make check` and the hashes of the moved ROMs.
 
 ## Tests
 

@@ -2,7 +2,7 @@
 
 `game.toml` lies at the top of the game's repository; that directory is the game root, where db/,
 src/, assets/, build/ and the ROM are. The tools find the profile in the environment variable
-GAME_PROFILE, else beside the directory they are in.
+GAME_PROFILE, else at the root of the game they belong to (cli.game()), else above the current directory.
 
     from snesdis import profile as gameprofile
     P = gameprofile.current()        # loads the profile and sets up mapping.M on the first call
@@ -19,10 +19,9 @@ if sys.version_info < (3, 11):
 
 import tomllib
 
-from snesdis import mapping
+from snesdis import cli, mapping
 from snesdis.mapping import M, MapError
 
-TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # tools/ in a game that holds a copy
 FILE = "game.toml"
 
 # section -> {key: (type, default)}; a default of ... = required
@@ -188,9 +187,8 @@ def find():
     p = os.environ.get("GAME_PROFILE")
     if p:
         return os.path.abspath(os.path.join(p, FILE) if os.path.isdir(p) else p)
-    own = os.path.join(os.path.dirname(TOOLS), FILE)
-    if os.path.isfile(own):
-        return own
+    if cli.game():
+        return os.path.join(cli.game(), FILE)
     d = os.getcwd()                             # the package is not in a game: the directory it is run from
     while True:
         if os.path.isfile(os.path.join(d, FILE)):

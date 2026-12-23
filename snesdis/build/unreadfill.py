@@ -10,7 +10,7 @@ it from the free space at the end of each memory area and then from fill runs (3
 one $00/$FF value) inside the area. A run that ends its file or is followed by code is padding and
 may always be taken. A run that ends an object (a label or a typed/codec range starts right after
 it) may be the tail of a table read by computed offsets, so it is taken only when the emulator never
-read or executed any byte of it while running the original ROM (tools/snesdis/source/gen.py,
+read or executed any byte of it while running the original ROM (toolkit/snesdis/source/gen.py,
 Generator.pad_fill_runs). The same goes for the run at the end of a bank when it is not right behind code or
 typed data and no `filler` line names it (Generator._trailing_free). This is the only thing a coverage file decides in a shifted build.
 

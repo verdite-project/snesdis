@@ -2,6 +2,8 @@
 profile, a module map and seeds of its own, and worked on with the same commands as a real game."""
 import hashlib
 import os
+import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -186,6 +188,51 @@ def assemble(folder, source=SOURCE, config=CONFIG):
 
 def at(addr):
     return "%02X:%04X" % (addr >> 16, addr & 0xFFFF)
+
+
+def outside():
+    """The environment without what a game's tools put there: for commands of another game or checkout."""
+    return {k: v for k, v in os.environ.items() if k not in ("GAME_PROFILE", "SNESDIS_GAME", "SNESDIS_TOOLKIT") and not k.startswith("GIT_")}
+
+
+def git(folder, *args):
+    r = subprocess.run(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "protocol.file.allow=always", *args],
+                       env=outside(), capture_output=True, text=True, encoding="utf-8")
+    if r.returncode:
+        raise AssertionError("git %s: %s" % (" ".join(args), r.stderr))
+    return r.stdout.strip()
+
+
+def checkout(folder):
+    """A git checkout of the toolkit in `folder`, with this package as it is now, committed or not, and the assembler."""
+    shutil.copytree(cli.PACKAGE, os.path.join(folder, "snesdis"), ignore=shutil.ignore_patterns("__pycache__"))
+    with open(os.path.join(folder, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("/ext/\n__pycache__/\n")
+    if not os.environ.get("SNESDIS_EXT"):
+        shutil.copytree(toolchain.EXT, os.path.join(folder, "ext", "cc65"))
+    git(folder, "init", "-q", "-b", "main")
+    commit(folder)
+    return folder
+
+
+def commit(folder):
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "test")
+    return git(folder, "rev-parse", "HEAD")
+
+
+def new_command(folder, rom, game, name):
+    """Arguments of Python for `new`, from a checkout made in `folder`."""
+    kit = checkout(os.path.join(folder, "kit"))
+    return os.path.join(kit, "snesdis"), "new", os.path.join(folder, rom), game, "--name", name, "--url", kit
+
+
+def remove(folder):
+    """rmtree, with the read-only files of git."""
+    def again(remove_it, path, _error):
+        os.chmod(path, stat.S_IWRITE)
+        remove_it(path)
+    shutil.rmtree(folder, onerror=again)
 
 
 class Game:

@@ -66,15 +66,16 @@ a base for a port. Mods need stages 7 and 8; a port also needs the list of dead 
 git clone https://github.com/verdite-project/snesdis
 cd snesdis
 python -m snesdis new "path/to/game.sfc" ../my-game --name mygame
-cd ../my-game && git init
+cd ../my-game
 make build
 ```
 
 `new` reads the header, writes the profile (`game.toml`), a first database (`db/`), a Makefile, a README and a
-`.gitignore`, copies the ROM as `baserom.sfc` (ignored by git), puts a copy of this package in `tools/`, and builds. The first source is
+`.gitignore`, copies the ROM as `baserom.sfc` (ignored by git), makes a git repository with the
+toolkit as the submodule `toolkit/` (pinned to the commit you ran it from, [how that works](../README.md#the-link-in-a-game)), writes the commands in `tools/`, and builds. The first source is
 nothing but `.incbin` lines and the vector table, and gives the original ROM.
 
-**Finished when** the build prints `MATCH` with the SHA-1 of the ROM, there and in a fresh clone on another machine (with the ROM put in
+**Finished when** the build prints `MATCH` with the SHA-1 of the ROM, there and in a fresh `git clone --recursive` on another machine (with the ROM put in
 by hand, and `make setup`). It says that no byte was lost, and nothing about how much code was found. `make check` asks for more: it passes from the end of stage 2.
 
 **Traps**
@@ -87,7 +88,7 @@ by hand, and `make setup`). It says that no byte was lost, and nothing about how
   checked against a hash. Keep it so: the emulator's structures differ from version to version, and an assembler update can
   change the size of an operand.
 - *Tests that need the ROM* cannot run in public CI. The package's tests use made-up ROMs and can:
-  `python -m unittest discover -s tools/snesdis/tests -t tools`.
+  `python -m unittest discover -s toolkit/snesdis/tests -t toolkit`.
 
 ## Stage 2: find the code
 
@@ -404,7 +405,7 @@ Tests that take hours are not run. The budget, and the default of this method:
 | after each edit of `db/` | seconds | `python tools/build.py --build-dir build/x`, `python tools/lint.py` | about 10 s |
 | before each commit | a minute | `make check` | under a minute |
 | every day, after a change that can touch an address | 3 minutes | `make sample` | 3 minutes: 114 jobs, 84,000 frames on each of two moved ROMs, 12 processes; 10 s when nothing changed |
-| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh clone, a copy without `.git` | 13 minutes: 286 jobs, 514,000 frames on each of two moved ROMs, 12 processes |
+| at a milestone, after a change of the tools | 15 to 20 minutes, 30 at most | the milestone list, a fresh `git clone --recursive` | 13 minutes: 286 jobs, 514,000 frames on each of two moved ROMs, 12 processes |
 
 When a check outgrows its budget, make the list smaller, not the wait longer.
 

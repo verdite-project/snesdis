@@ -1,4 +1,4 @@
-"""Address conversion for every cartridge mapping, on made-up ROMs: python -m unittest discover -s tools/snesdis/tests -t tools"""
+"""Address conversion for every cartridge mapping, on made-up ROMs: python -m unittest snesdis.tests.test_mapping"""
 import os
 import sys
 import unittest

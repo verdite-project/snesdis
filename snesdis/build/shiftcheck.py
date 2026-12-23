@@ -13,7 +13,7 @@
                 from the ORIGINAL BYTES and the layout map, never from the expression the generator
                 wrote: the original value is resolved to the original byte it addresses, that byte is
                 looked up in the map, and the emitted field must encode the address found there.
-   program that runs from RAM the packed bytes are unpacked (tools/snesdis/build/overlays.py); the result must be the linked
+   program that runs from RAM the packed bytes are unpacked (toolkit/snesdis/build/overlays.py); the result must be the linked
                 image byte for byte, and that image is held to the rules `bytes` and `fields`.
    labels       every label in the linker's label file is at the address the map gives it.
 

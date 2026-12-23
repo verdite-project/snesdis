@@ -82,9 +82,9 @@ def expected_files(lst, name):
 def inputs_of(lists, layouts, roms):
     """Everything the verdict of a run depends on, as JSON values."""
     from snesdis.emu import jobs, mesen, mkstate
-    from snesdis.kit import vendor
+    from snesdis.kit import link
     sha = lambda p: jobcmp._sha(p) if p and os.path.exists(p) else None
-    out = {"package": vendor.tree(cli.PACKAGE), "python": platform.python_version(), "original": sha(ROM), "emulator": sha(mesen.DLL_PATH),
+    out = {"package": link.tree(cli.PACKAGE), "python": platform.python_version(), "original": sha(ROM), "emulator": sha(mesen.DLL_PATH),
            "profile": sha(P.path), "plug-in": {f: sha(P.at(*f.split("/"))) for f in (P.plugin_files["emulator"],) + tuple(jobs.GAME.sources) if f},
            "layouts": layouts, "roms": {n: [sha(r), sha(jobs.shift_map_of(r))] for n, r in roms.items()},
            "states": mkstate.made_from(ROM, None), "lists": {}}
