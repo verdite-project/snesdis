@@ -98,6 +98,9 @@ class MoveError(Exception):
 
 
 class Generator:
+    block_starts = frozenset()               # offsets where a block of --shift shuffle starts
+    _raw_cuts = None                         # sorted offsets where a piece of untyped data starts
+
     def __init__(self, prog, asset_files=None, shift=None, mod=None, out=None, moves=None):
         """asset_files: {(start off, end off): include path} for asset ranges whose built file
         is usable; ranges missing from it fall back to the ROM slice. None = trust every manifest.
@@ -1944,8 +1947,9 @@ class Generator:
         """An `align` line can name a label in the middle of untyped data: a piece starts there, so that padding fits in front.
         A block of --shift shuffle can start there too."""
         out = []
+        cuts = sorted(self._align_starts) if self._raw_cuts is None else self._raw_cuts
         for (a, b, fill) in segs:
-            for c in self._raw_cuts[bisect.bisect_right(self._raw_cuts, a):bisect.bisect_left(self._raw_cuts, b)]:
+            for c in cuts[bisect.bisect_right(cuts, a):bisect.bisect_left(cuts, b)]:
                 out.append((a, c, fill))
                 a = c
             out.append((a, b, fill))
