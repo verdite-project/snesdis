@@ -206,6 +206,27 @@ def trim_tables(tables, first_target={}):
     return out
 
 
+def without(database, tables, size):
+    """The tables found from the code, {offset: (entries, ..)}, without the entries in a `notptr` range; the rest
+    of such a table stays, before and behind it. -> (tables, the lines that kept something out)"""
+    out, used = {}, set()
+    for to, (n, *more) in tables.items():
+        bars = [(o, o + e - a, (f, l)) for (a, e, f, l) in database.notptrs for o in (to_off(a),) if o is not None and o < to + n * size and to < o + e - a]
+        used.update(line for (_o, _z, line) in bars)
+        start = None
+        for i in range(n + 1):
+            o = to + i * size
+            free = i < n and not any(a < o + size and o < z for (a, z, _line) in bars)
+            if free and start is None:
+                start = o
+            elif not free and start is not None:
+                k = (o - start) // size
+                if start not in out or out[start][0] < k:
+                    out[start] = (k, *more)
+                start = None
+    return out, used
+
+
 def render_tables(database, prog, tables, tables24, extra=()):
     per = collections.defaultdict(list)
     rows = [(to, "%s +$%X ptr16 bank=%02X  # %s\n" % (fa(canon(to)), 2 * n, bank, why)) for to, (n, bank, why) in tables.items()]
@@ -293,7 +314,12 @@ def main(argv=None):
                 found[site] = (expr, why)
                 fnd.why[why.split()[0]] += 1
     opers = render_operands(database, prog, found)
-    tabs = render_tables(database, prog, trim_tables(fnd.tables, fnd.first_target), fnd.tables24, codec_pointer_fields(prog))
+    tables, used = without(database, trim_tables(fnd.tables, fnd.first_target), 2)
+    tables24, used24 = without(database, fnd.tables24, 3)
+    for (a, e, path, n) in database.notptrs:
+        if (path, n) not in used | used24:
+            prog.problem("warning", "notptr %s-%s: nothing is taken for a table of pointers there" % (fa(a), fa(e)), path, n)
+    tabs = render_tables(database, prog, tables, tables24, codec_pointer_fields(prog))
     changed = []
     todo = [(mod, AUTO_CTX, text) for mod, text in per.items()] + [(mod, AUTO_OPS, text) for mod, text in opers.items()] + \
         [(mod, AUTO_DATA, text) for mod, text in tabs.items()]

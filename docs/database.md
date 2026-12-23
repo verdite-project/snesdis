@@ -306,6 +306,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
+| `notptr <range>` | `reloc.py` finds tables by the code that reads them, and takes as many words as look like addresses. Nothing in this range is one: for numbers behind a table, also inside a range that a codec rebuilds. A `ptrfield` line or a codec that reports a pointer there is an error |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` (also `<start> +<length>`) | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |

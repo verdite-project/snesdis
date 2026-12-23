@@ -11,6 +11,7 @@ used is recorded in `prog.problems` and the raw form is emitted instead.
 """
 import bisect
 import collections
+import os
 import re
 
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -721,6 +722,11 @@ class Program:
                 continue
             reg = self.region_of(o0)
             odd, nowhere = 0, []
+            for (a, e, nfile, nline) in self.db.notptrs:
+                if a < e0 and s0 < e:
+                    self.problem("error", "pointer field %s-%s lies in the range of `notptr %s-%s` (%s:%d): run tools/dis/reloc.py, and if it "
+                                 "stays, a `ptrfield` line or a codec says that it is a pointer" % (
+                                     fa(s0), fa(e0), fa(a), fa(e), os.path.basename(nfile), nline), file, line)
             for o in range(o0, o0 + (e0 - s0), size):
                 if reg is None or o + size > reg.offend or any(kind[i] for i in range(o, o + size)) or \
                         (typed and typed_at[0] <= o < typed[bisect.bisect_right(typed_at, o) - 1][1]) or o in self.table_at:

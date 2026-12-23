@@ -199,6 +199,7 @@ class DB:
         self.param_ranges = []      # [(start, end)] of the parameter bytes behind them
         self.immslots = []          # (start, end, operand, m, x, minus1): stores of code addresses
         self.ptrfield_seeds = []    # (addr, size, bank, file, line, base bank of a packed pointer (model/packed.py) or None) from `ptrfield`
+        self.notptrs = []           # (start, end, file, line): no table of pointers is guessed there
         self.fillers = []           # (start, end, file, line): unused space, whatever its bytes look like
         self.units = []             # (start, end, file, line): ranges that move only as one piece
         self.aligns = []            # (start, end, n, file, line): ranges that move only by multiples of n
@@ -540,7 +541,7 @@ class DB:
                 size = 2 if pos[0] == "ptr16" else 3
                 for i in range(count):
                     self.ptrfield_seeds.append((a + i * (stride or size), size, bank, path, n, lin))
-            elif cmd in ("unit", "filler") and (len(t) == 1 or len(t) > 2 + (len(t) > 2 and t[2].startswith("+"))):
+            elif cmd in ("unit", "filler", "notptr") and (len(t) == 1 or len(t) > 2 + (len(t) > 2 and t[2].startswith("+"))):
                 self.problem("error", path, n, "want: %s <range>" % cmd)
             elif cmd == "unit":
                 # unit <range>: data addressed as its start + a computed offset (a tile pool): it must
@@ -556,6 +557,11 @@ class DB:
                 rg = self._range(t[1], path, n, *t[2:])
                 if rg is not None:
                     self.fillers.append((rg[0], rg[1], path, n))
+            elif cmd == "notptr":
+                # notptr <range>: tools/dis/reloc.py takes nothing in it for a pointer because of the code that reads it
+                rg = self._range(t[1], path, n, *t[2:])
+                if rg is not None:
+                    self.notptrs.append((rg[0], rg[1], path, n))
             elif cmd == "align":
                 # align <range> <n>: the range keeps its address modulo n (a reader takes meaning from
                 # the low bits of addresses inside it): a shifted or modified build moves it only by a
