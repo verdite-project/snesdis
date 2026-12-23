@@ -1,6 +1,5 @@
 """--shift shuffle=SEED: what is put in another order, what stays together, and what --moved does with a full ROM. Made-up ROM."""
 import os
-import re
 import unittest
 
 from snesdis.build import shuffle
@@ -218,6 +217,48 @@ class Shuffle(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.game.root, "build", "m-pad", "toy.sfc")))
         code, out = self.game.run("build", "--build-dir", "build/m", "-q", "--moved", "pad=pad=16")     # asked for by name: an error as before
         self.assertEqual((code, out.splitlines()[-1]), (1, "MOVED BUILDS FAILED: pad"))
+
+
+HIROM = r"""
+.p816
+.smart -
+.segment "B0"                                       ; 80:8000
+reset:  sei
+        clc
+        xce
+        lda f:low1
+        lda f:low2
+        lda f:middle
+        lda f:high1
+        lda f:high2
+        lda f:next
+stop:   bra stop
+nmi:    rti
+.segment "B2"                                       ; C2:0000
+low1:   .res $3001, $01
+low2:   .res $2002, $02
+middle: .res $6003, $03
+high1:  .res $2004, $04
+high2:  .res $10000 - (* - low1), $05
+.segment "B3"
+next:   .byte "NEXT"
+""" + toyrom.HIROM_HEAD
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class Halves(unittest.TestCase):
+    def test_no_block_goes_to_the_other_half_of_a_bank(self):
+        g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry"], source=HIROM, hirom=True)
+        self.addCleanup(g.close)
+        g.run("trace")
+        g.run("reloc")
+        code, out = g.run("build", "--build-dir", "build/s", "--shift", "shuffle=1,labels")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ON THEIR LOOK ALONE", out)                # the free end of a bank that stays as it is
+        self.assertRegex(out, r"BANK_C2 +shuffled +\d+ byte\(s\) moved; 5 block\(s\), 1 stay in place")
+        with open(os.path.join(g.root, "build", "s", "toy.sfc"), "rb") as f:
+            bank = f.read()[0x20000:0x30000]
+        self.assertEqual(bank, bytes([2]) * 0x2002 + bytes([1]) * 0x3001 + bytes([3]) * 0x6003 + bytes([5]) * 0x2FF6 + bytes([4]) * 0x2004)
 
 
 class Mix(unittest.TestCase):

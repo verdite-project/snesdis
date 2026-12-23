@@ -168,7 +168,8 @@ steps a pointer with `inc lo / bne / inc hi` runs the last instruction where the
 
 What `rotate=256` cannot tell you: it cuts the bank at other places than `rotate`, so look in `shift-report.txt` whether the bytes you suspect moved in both. An address of which only the *low* byte is
 missing in the database is right by luck in this build, so it replaces neither of the other two. It needs three places to cut that are a multiple of 256 apart, or free space; the build lists the banks
-where it found none (`not moved`). Another multiple can be given (`rotate=16`).
+where it found none (`not moved`). Another multiple can be given (`rotate=16`). `--shift shuffle=1,keep=256` does the same with more than two pieces of a bank. In one full ROM of 3 MB, `shuffle=1` left the original at frame 9,688 of
+13,584 behind a pointer carry, and `shuffle=1,keep=256`, with all seven banks of code moved, was equal to the end in every channel, the values the sound CPU read included.
 
 What is left after these is a fault until something else explains it.
 

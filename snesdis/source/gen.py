@@ -403,7 +403,7 @@ class Generator:
             if shift.get("shuffle") is not None:
                 parts = self.shuffled[area[0]] = shuffle.plan(self, area, shift)
                 self.block_starts.update(o for x in parts for o in (x.starts if isinstance(x, shuffle.Run) else [x.off]))
-                self._note_end(area, False, True)
+                self._note_end(area, False, any(isinstance(x, shuffle.Run) and x.movable() for x in parts))
                 continue
             # padding
             want = []
