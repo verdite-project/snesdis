@@ -128,6 +128,8 @@ a little before it. Look in A, X and Y for a value that is the *same* address in
 | a pushed address and `rts` into the middle of something | an operand `.loword(label-1)` and a seed |
 | a base and a computed offset | `unit`, or `fixed` |
 | two typed ranges that are one record or one table, read through one address | `unit` over both |
+| a loop that reads one entry more than the table has, so the next table supplies it (a last colour that is wrong, in no other channel but `ppu`) | `unit` over both |
+| a picture copied from behind the end of its sheet; the bytes differ and the video does not | nothing: the game does not show them. Note it with the known bytes of the game's checks |
 | an address one less than a routine, pushed for `rts` (it names the last byte of the code in front of it) | `codetable ... minus1`, not `ptrfield` |
 | a header in front of code, which the loader steps over | `unit` from the header into the code |
 | a test of low address bits | `align` |
@@ -169,7 +171,8 @@ steps a pointer with `inc lo / bne / inc hi` runs the last instruction where the
 What `rotate=256` cannot tell you: it cuts the bank at other places than `rotate`, so look in `shift-report.txt` whether the bytes you suspect moved in both. An address of which only the *low* byte is
 missing in the database is right by luck in this build, so it replaces neither of the other two. It needs three places to cut that are a multiple of 256 apart, or free space; the build lists the banks
 where it found none (`not moved`). Another multiple can be given (`rotate=16`). `--shift shuffle=1,keep=256` does the same with more than two pieces of a bank. In one full ROM of 3 MB, `shuffle=1` left the original at frame 9,688 of
-13,584 behind a pointer carry, and `shuffle=1,keep=256`, with all seven banks of code moved, was equal to the end in every channel, the values the sound CPU read included.
+13,584 behind a pointer carry, and `shuffle=1,keep=256`, with all seven banks of code moved, was equal to the end in every channel, the values the sound CPU read included. That alone proves no timing: `keep` parts fewer neighbours, so a parted table can vanish with it too.
+Look for the read as well: `audit.py --moved` on the ROM that differs lists the reads that reach another byte.
 
 What is left after these is a fault until something else explains it.
 
