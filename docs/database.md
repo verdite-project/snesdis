@@ -336,7 +336,8 @@ The build takes the file only when it equals the ROM. If the asset tree holds an
 so; if not, a difference is an error. `--strict-assets`: every range must come from its file.
 
 `--mod` is the opposite: the tree is used as it is, sizes may change, what follows moves, the checksum is set anew, and the report lists the
-changes. A size change in a `fixed` file or inside a `unit`, or without room in the bank, stops the build.
+changes. A size change in a `fixed` file or inside a `unit`, or without room in the bank, stops the build. What ranges of the same bank gave up is room for those that grew. Files of
+one bank with different `run=` do not share room: each group starts at a fixed address.
 
 The pointers inside an edited range follow the link too. The build finds them by comparing the old bytes with the new ones, and that says nothing about what lies between the first and the
 last edit: a pointer there stops the build, and it warns that a pointer in added bytes would stay a number. A codec whose files hold pointers says itself where they are, `edited_fields`

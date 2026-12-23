@@ -81,9 +81,11 @@ CODECS = %s()
 
 @unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
 class Mod(unittest.TestCase):
+    source = SOURCE
+
     @classmethod
     def setUpClass(cls):
-        cls.game = g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry", "ptrfield C1:0000 ptr24 lin=80 count=4"], source=SOURCE, hirom=True,
+        cls.game = g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry", "ptrfield C1:0000 ptr24 lin=80 count=4"], source=cls.source, hirom=True,
                                    profile='[plugins]\ncodecs = "plugin.py"\n')
         ends = [g.names[n] & 0x3FFFFF for n in NAMES]
         cls.ranges = list(zip(NAMES, ends, ends[1:] + [ends[-1] + 4]))
@@ -240,6 +242,51 @@ class TwoCodecs(Mod):
         own = (int.from_bytes(two[4:6], "little") + 12).to_bytes(2, "little")
         self.mod(one=long, two=two[:4] + own + two[6:])
         self.assertTrue(self.word("two", 4).startswith(bytes((14, 15, 16, 17))))
+
+
+class FullBank(Mod):
+    """Bank C3 has no free byte: a range that grows needs what another one gave up."""
+    source = SOURCE.replace("        .res $8000, $FF", "        .res $10000 - (* - one), $88")
+
+    @classmethod
+    def plugin(cls, name, result="out"):
+        super().plugin(name, result)
+        cls.game.write("plugin.py", cls.game.read("plugin.py").replace("class Bytes(registry.Codecs):", "class Bytes(registry.Codecs):\n    def padding(self, codec):\n        return 0xEE\n"))
+
+    def grown(self, n):
+        return self.old["two"] + bytes((0x55,)) * n
+
+    def test_no_room(self):
+        self.mod(code=1, want="has no room: .* need 3 more byte", two=self.grown(3))
+
+    def test_a_shorter_range_gives_its_padding(self):
+        """`three` lost 3 of its 4 bytes: two of them are what `two` needs, the third stays padding."""
+        out = self.mod(two=self.grown(2), three=self.old["three"][:1])
+        self.assertRegex(out, r"BANK_C3 .*from ranges that got shorter: Three 2")
+        o = self.starts["three"]
+        self.assertEqual(self.rom[o:o + 6], self.old["three"][:1] + b"\xEE" + b"\x77" * 4)
+        self.assertEqual(self.rom[o - 2:o], b"\x55\x55")
+        self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
+        self.assertTrue(self.far("one", 9).startswith(b"UPPER"))
+        self.assertEqual(self.rom[0x3FFFF], 0x88)
+
+    def test_a_shorter_range_in_front(self):
+        b = self.old["one"]
+        short = b[:16] + b"\xF2" + (int.from_bytes(b[17:19], "little") - 4).to_bytes(2, "little") + b[23:]
+        out = self.mod(one=short, two=self.grown(4))
+        self.assertRegex(out, r"One 4")
+        self.starts = {"one": self.starts["one"], "two": self.starts["one"] + len(short)}
+        self.assertTrue(self.word("one", 17).startswith(bytes((14, 15, 16, 17))))
+        self.assertTrue(self.word("two", 1).startswith(bytes((24, 25))))
+
+    def test_not_enough(self):
+        out = self.mod(code=1, want="has no room", two=self.grown(5), three=self.old["three"][:1])
+        self.assertIn("need 2 more byte(s)", out)
+
+    def test_nothing_moves_without_need(self):
+        self.mod(three=self.old["three"][:1])
+        o = self.ranges[2][1]
+        self.assertEqual(self.rom[o:o + 5], self.old["three"][:1] + b"\xEE" * 3 + b"\x77")
 
 
 class Unit(Mod):

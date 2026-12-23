@@ -140,13 +140,15 @@ def resolve(prog, build_dir, assets_dir, quiet, packed=None):
                 plan.add(ModAsset(prog, o, e, a, inc, old, bytes(blob)))
             continue
         fill = reg.padding(a.codec)
-        if fill is not None and len(data) < e - o:
-            data = data + bytes([fill]) * (e - o - len(data))
+        pad = max(0, e - o - len(data)) if fill is not None else 0
+        if pad:
+            data = data + bytes([fill]) * pad
             with open(full, "wb") as f:
                 f.write(data)
         out[(o, e)] = inc
         if data != old:
             plan.add(ModAsset(prog, o, e, a, inc, old, data))
+            plan.changed[(o, e)].pad = pad
     plan.codec_label_corr(assets_dir)
     plan.ask_codecs(assets_dir)
     return out, plan
@@ -163,6 +165,7 @@ class ModAsset:
         self.inc = inc
         self.old, self.new = old, new
         self.delta = len(new) - len(old)
+        self.pad = 0                # bytes at the end that only fill the range up (Codecs.padding)
         lab = prog.labels.get(o)
         self.name = lab.name if lab is not None else "data_%06X" % canon(o)
         self.window = None          # (start, old end, new end) of the part that differs
@@ -387,6 +390,7 @@ class ModPlan:
         self.undecided = []         # [(changed range, what a pointer holds, starts of the two ranges)]
         self.area_growth = {}       # area name -> bytes
         self.area_room = {}         # area name -> (trailing free, padding taken)
+        self.freed = {}             # area name -> [(name of a range that got shorter, bytes of its padding given up)]
         self._starts = []
 
     def add(self, a):
@@ -500,6 +504,7 @@ class ModPlan:
     # called by gen.Generator._prepare after plan_layout ---------------------------------------
     def plan(self, g):
         p = self.p
+        self._give_up_padding(g)
         # two passes: the first collects the codec's own pointers (which say whether a range was
         # laid out anew), the second places the fields with that knowledge
         for a in self.changed.values():
@@ -590,6 +595,26 @@ class ModPlan:
         return self.TOKEN.sub(sub, text)
 
     # room --------------------------------------------------------------------------------------
+    def _give_up_padding(self, g):
+        """A shorter file is filled up to the size of its range, so nothing behind it moves. When something else in the
+        area got longer than the free end holds, that padding is room: as much of it as is needed is left out."""
+        units = [(uo, uo + ue - us) for (us, ue, _f, _l) in self.p.db.units for uo in (to_off(us),) if uo is not None]
+        for area in g.areas:
+            files = [r for r in area[5] if not getattr(r, "fixed", False)]
+            lst = [a for a in self.changed.values() if any(r.off <= a.o < r.offend for r in files)]
+            lack = sum(a.delta for a in lst) - g.end_room(area)
+            for a in sorted(lst, key=lambda a: (-a.pad, a.o)):
+                if lack <= 0:
+                    break
+                if any(uo < a.e and a.o < ue and a.e != ue for (uo, ue) in units):
+                    continue                                # inside a unit nothing moves
+                k = min(a.pad, lack, len(a.new) - max(a.corr.values(), default=0))
+                if k > 0:
+                    a.new = a.new[:-k]
+                    a.delta -= k
+                    lack -= k
+                    self.freed.setdefault(area[0], []).append((a.name, k))
+
     def _check_room(self, g):
         p = self.p
         area_of = {}
@@ -918,6 +943,8 @@ def report(plan, g, build_dir, built):
         after = size - used[name] if name in segs else None
         tr, taken = plan.area_room.get(name, (before, 0))
         note = (", %d taken from padding runs" % taken) if taken else ""
+        if name in plan.freed:
+            note += ", from ranges that got shorter: %s" % ", ".join("%s %d" % x for x in plan.freed[name])
         lines.append("  %-10s %s: %d -> %s%s" % (name, "fixed" if all(getattr(r, "fixed", False) for r in regs) else "     ",
                                              before, after if after is not None else "?", note))
     # what else moved
