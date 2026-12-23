@@ -63,8 +63,8 @@ a base for a port. Mods need stages 7 and 8; a port also needs the list of dead 
 ## Stage 1: a build that matches, on day one
 
 ```
-git clone <this toolkit> snes-decomp-kit
-cd snes-decomp-kit
+git clone https://github.com/verdite-project/snesdis
+cd snesdis
 python -m snesdis new "path/to/game.sfc" ../my-game --name mygame
 cd ../my-game && git init
 make build

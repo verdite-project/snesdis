@@ -1,4 +1,4 @@
-# snes-decomp-kit
+# snesdis
 
 Tools and a method to turn an SNES ROM into a source tree that builds back into the same ROM, byte for byte, and that can be changed: named,
 with code and data that can move, checked in an emulator.
@@ -6,6 +6,8 @@ with code and data that can move, checked in an emulator.
 **Read [docs/playbook.md](docs/playbook.md) first.** It goes from the ROM to the finished disassembly, stage by stage.
 
 ```
+git clone https://github.com/verdite-project/snesdis
+cd snesdis
 python -m snesdis new "path/to/game.sfc" ../my-game --name mygame     # a new game: must end with MATCH
 cd ../my-game
 python tools/dis/trace.py --set-run      # find the code
@@ -35,10 +37,10 @@ from its own repository. `tools/snesdis.version` says which commit of this toolk
 
 ```
 python tools/kit.py verify               # the copy is unmodified (part of `make check`)
-python tools/kit.py sync ../snes-decomp-kit     # take the toolkit's current commit
+python tools/kit.py sync ../snesdis     # take the toolkit's current commit
 ```
 
-Make changes here, not in the copy. A change must pass the tests here and, in at least one game, `make check` and the hashes of the moved ROMs.
+Make changes here, not in the copy, as a pull request against `main`. A change must pass the tests here and, in at least one game, `make check` and the hashes of the moved ROMs.
 
 ## Tests
 
