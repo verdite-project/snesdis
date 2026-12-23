@@ -104,14 +104,28 @@ def misfiled(database, out):
 
 
 def ram_overlaps(prog, out):
+    """Names of one scope that share bytes. An operand gets the innermost name, so a name inside a larger one takes
+    its bytes from it, and what lies between such names is still called after the larger one."""
     for scope, lst in prog.ram_by_scope.items():
         prev = None
+        inside = {}                                 # the larger symbol -> names inside it
         for (s, e, sym) in lst:
+            part = (sym.args or {}).get("part")
             if prev is not None and s < prev[1] and e > prev[1]:
                 out.append(Problem("warning", sym.file, sym.line, "RAM %s (%s, %d bytes) partly overlaps %s" % (
                     sym.name, fa(s), e - s, prev[2].name)))
+            elif prev is not None and s < prev[1]:
+                if not part:
+                    inside.setdefault(prev, []).append(sym)
+            elif part:
+                out.append(Problem("warning", sym.file, sym.line, "RAM %s (%s) is marked `part`, and no larger name is "
+                                   "around it" % (sym.name, fa(s))))
             if prev is None or e > prev[1]:
                 prev = (s, e, sym)
+        for (s, e, big), syms in inside.items():
+            out.append(Problem("warning", big.file, big.line, "RAM %s (%s, %d bytes) covers %s%s: is it that long? If so, give each "
+                               "name inside it the word `part`, or a scope" % (big.name, fa(s), e - s, ", ".join("%s (%s)" % (
+                                   x.name, fa(x.addr)) for x in syms[:4]), " and %d more" % (len(syms) - 4) if len(syms) > 4 else "")))
 
 
 def context_checks(database, prog, g, out):

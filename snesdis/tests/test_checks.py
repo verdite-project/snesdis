@@ -51,5 +51,33 @@ class Names(unittest.TestCase):
             self.assertTrue(profile.addr_in_name(name), name)
 
 
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class RamRanges(unittest.TestCase):
+    """What lint says about RAM names that share bytes."""
+    def lint(self, *ram):
+        g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry"], ram)
+        self.addCleanup(g.close)
+        for cmd in ("trace", "reloc"):
+            code, out = g.run(cmd)
+            self.assertEqual(code, 0, out)
+        return [l.split("warning: ", 1)[1] for l in g.run("lint")[1].splitlines() if "warning: RAM" in l]
+
+    def test_names_inside_a_larger_one(self):
+        self.assertEqual(self.lint("7E:0100 $20 buffer", "7E:0120 2 after"), [])
+        said, = self.lint("7E:0100 $40 buffer", "7E:0110 2 speed", "7E:0100 2 first", "7E:0140 2 after")
+        self.assertRegex(said, r"^RAM buffer \(7E:0100, 64 bytes\) covers first \(7E:0100\), speed \(7E:0110\): is it that long\?")
+        said, = self.lint("7E:0100 $40 buffer", *("7E:01%02X 2 cell%d" % (0x10 + 2 * i, i) for i in range(6)))
+        self.assertIn("cell3 (7E:0116) and 2 more:", said)
+
+    def test_partly(self):
+        said, = self.lint("7E:0100 $10 one", "7E:010F 2 two")
+        self.assertEqual(said, "RAM two (7E:010F, 2 bytes) partly overlaps one")
+
+    def test_on_purpose(self):
+        self.assertEqual(self.lint("7E:0100 $40 buffer", "7E:0110 2 speed part", "7E:0120 2 other scope=fight"), [])
+        said, = self.lint("7E:0100 $10 buffer", "7E:0110 2 speed part")
+        self.assertEqual(said, "RAM speed (7E:0110) is marked `part`, and no larger name is around it")
+
+
 if __name__ == "__main__":
     unittest.main()

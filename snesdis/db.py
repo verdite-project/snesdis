@@ -1014,7 +1014,7 @@ class DB:
             pos, kv = _kv_note(t[3:])
             r = RamSym()
             r.addr, r.size, r.name = a, size, t[2]
-            r.args = kv
+            r.args = dict(kv, part=True) if "part" in pos else kv
             r.scope = kv.get("scope")
             r.module, r.file, r.line = mod, path, n
             self.ram.append(r)

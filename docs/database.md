@@ -213,10 +213,12 @@ instruction; `eol`: at its end. The address must be the start of an instruction 
 
 ## RAM, records, constants
 
-`ram.txt`: `<address> <size> <name> [scope=A,B | in=WHERE,...] [of=Struct] [note=text]`
+`ram.txt`: `<address> <size> <name> [scope=A,B | in=WHERE,...] [of=Struct] [part] [note=text]`
 
 - `scope=NAME`: visible only in code whose context has that scope. `in=ROUTINE` or `in=<range>`: only there; for scratch cells.
 - `of=Struct`: an array of records; operands inside become `actors+$200+Actor::hp`.
+- `part`: the name lies inside a larger one of the same scope on purpose. The innermost name wins, and the bytes between such names stay
+  `larger+n`. Without the word lint warns: a buffer that was named too long hides the cells behind it.
 - Save RAM is named the same way at its first bank.
 - An operand gets the name when its address is known: a long one always; an absolute one with `DB=`
   (low RAM and hardware registers also without); a direct-page one with `D=`. RAM without a line gets `ram_7E1234`.
