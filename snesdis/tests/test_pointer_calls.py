@@ -51,6 +51,7 @@ class Calls(Case):
         said = self.ok("dispatch")
         for site in ("site1", "site2"):
             self.assertNotRegex(said, "(?m)^" + self.label(site))
+        self.moved()
 
     def test_an_entry_that_was_not_followed_names_the_jump(self):
         """The message gives the address of the jump as the code map does: in a bank from $80 on."""
@@ -58,3 +59,14 @@ class Calls(Case):
         site = at(self.g.names["jumps"] - 8)                                # jsr (jumps,x) : sep #$20 : jmp [$0125]
         self.g.write("db/seeds.txt", "seed 00:8000 m8 x8 t1\ntablelen %s 4\n" % site)
         self.assertIn("jump table of %s: the entry %s " % (site, at(self.g.names["three"])), self.g.run("trace")[1])
+
+    def test_registers_behind_the_call(self):
+        """The code behind the jump belongs to the same routine: DB there is known, and so is D."""
+        self.game(CALLS, seeds=[LINE])
+        text = self.text("context.auto.txt")
+        inside = [tuple(int(w.replace(":", ""), 16) for w in line.split()[0].split("-")) for line in text.splitlines()
+                  if not line.startswith("#") and "D=$0000" in line and "DB=$80" in line]
+        for name in ("back1", "back2", "han1", "han2"):
+            self.assertTrue(any(a <= self.n[name] < e for a, e in inside), name + "\n" + text)
+        self.assertNotIn("sub_%06X" % self.n["back1"], self.g.read("build/s0/src/main/bank80.s") if self.moved() else "")
+        self.assertNotRegex(self.ok("lint"), "%06X.*referenced by nothing" % self.n["back1"])

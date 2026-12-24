@@ -282,9 +282,11 @@ class RegContexts:
             ins = p.insn[off]
             if ins.op in (0x20, 0x22) and ins.tgt is not None and p.kind[ins.tgt] == 1:
                 entries.add(ins.tgt)
+        # `per next-1 : jmp (cell)`: a call through a pointer, of the entries of a table or of an `ijump` line
+        self.pointer_calls = {s for s in self.site_table if s in p.insn and p.insn[s].op in (0x6C, 0xDC) and p.is_call(p.insn[s])}
         jt = set()
         for s, (ents, call) in self.site_table.items():
-            (entries if call else jt).update(ents)
+            (entries if call or s in self.pointer_calls else jt).update(ents)
         self.call_entries = set(entries)
         roots = set()
         self.heuristic = set()                     # roots known only from tier 2/3 seeds
@@ -358,6 +360,14 @@ class RegContexts:
             return
         if op == 0xFC:                              # JSR (a,x)
             succ.append((nxt, self._call_state(st, self.site_table.get(off, ((), True))[0], off, calls)))
+            return
+        if off in self.pointer_calls:
+            # the callee takes the address off the stack, and with an RTL the bank below it
+            st = st.copy()
+            pop(st, 2)
+            if op == 0xDC and st.stk and st.stk[-1] == (1, p.run_bank(off)):
+                pop(st, 1)
+            succ.append((nxt, self._call_state(st, self.site_table[off][0], off, calls)))
             return
         if op in (0x6C, 0xDC) and off in self.ijump_sites:
             for t in self.ijump_sites[off]:
@@ -604,7 +614,7 @@ class RegContexts:
         exits = []
         for (off, sw), st in states.items():
             ins = insn[off]
-            if ins.op in (0x20, 0x22, 0xFC, 0x60, 0x6B):
+            if ins.op in (0x20, 0x22, 0xFC, 0x60, 0x6B) or off in self.pointer_calls:
                 self._step(off, ins, st, [], calls, [] if sw else exits)
         summ = (self._summ([e[0] for e in exits], "D0"), self._summ([e[1] for e in exits], "B0")) if exits else None
         sym = {}
@@ -627,7 +637,7 @@ class RegContexts:
             self._step(off, insn[off], st, succ, [], [])
             for (t, s2) in succ:
                 vout = (s2.d, s2.db)[i]
-                if vout is U or (vout != vin and insn[off].op in (0x20, 0x22, 0xFC)):
+                if vout is U or (vout != vin and (insn[off].op in (0x20, 0x22, 0xFC) or off in self.pointer_calls)):
                     ins = insn[off]
                     why = OPS[ins.op][0] + (" (switched stack)" if sw else "")
                     if ins.op in (0x20, 0x22) and ins.tgt is not None:
@@ -650,7 +660,7 @@ class RegContexts:
             succ = []
             self._step(off, ins, State(D0, B0, 0, (), U, U, U, U), succ, [], [])
             return out + [t for (t, _s) in succ]
-        elif op in END_OPS or op in (0x60, 0x6B, 0x7C):
+        elif (op in END_OPS or op in (0x60, 0x6B, 0x7C)) and off not in self.pointer_calls:
             return out
         out.append(off + ins.ln)
         return out
