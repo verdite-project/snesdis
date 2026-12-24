@@ -119,6 +119,29 @@ one2:   lda a:.loword(wordsB)
         for n in (0x20, 0x21, 0x22):
             self.assertIn(".byte $%02X, $80" % n, source)
 
+    def test_handler_that_joins_a_common_way_out(self):
+        """It comes there with an 8-bit A, all others with 16 bits; the way out begins with `rep #$20`."""
+        self.game("""
+extra:  lda #.loword(first)
+        sta a:$0140
+        lda #.loword(second)
+        sta a:$0140
+        rts
+first:  lda a:$0010
+out:    rep #$20
+        lda #$1234
+        rts
+second: sep #$20
+.a8
+        lda a:$0011
+        bne @on
+        jmp out
+@on:    rep #$20
+.a16
+        rts
+""", seeds=["immslot {extra}-{first} $0140 m16 x16"])
+        self.assertIn("immptr %s %s" % (at(self.n["extra"] + 6), self.label("second")), self.text("code.txt"))
+
     def test_code_behind_a_call_with_setmx(self):
         """What follows a call is followed when it decodes; the widths a `setmx` line gives a place in it count there."""
         self.game("""

@@ -127,6 +127,7 @@ Read the handler to get these facts. The trace writes a
 `copargs` line in `code.txt` for each such `COP`; the parameters move with it, and its addresses are relocated.
 
 What the trace could not follow without being wrong anywhere is listed as `not followed`, with the place that did not decode.
+A guessed address must not join traced code in a state that code never runs in, unless the code there begins with the `REP` or `SEP` that sets it.
 An entry there is mostly the best hint at a missing line.
 
 ```
