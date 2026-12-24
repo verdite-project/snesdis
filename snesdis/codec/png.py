@@ -72,14 +72,23 @@ def _unfilter(raw, width_bytes, height, bpp):
                 pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                 line[i] = (line[i] + pr) & 255
         elif ft != 0:
-            raise ValueError("png.read: bad filter type %d" % ft)
+            raise ValueError("png.read: bad filter type %d: the PNG file is damaged" % ft)
         out[y * width_bytes:(y + 1) * width_bytes] = line
         prev = line
     return out
 
 
 def read(path):
-    data = open(path, "rb").read()
+    """-> (width, height, pixels, palette, text); a file that is cut off or damaged is a ValueError that names it."""
+    try:
+        return _read(path)
+    except (struct.error, zlib.error, IndexError, TypeError):
+        raise ValueError("%s: the PNG file is cut off or damaged" % path) from None
+
+
+def _read(path):
+    with open(path, "rb") as f:
+        data = f.read()
     if data[:8] != SIG:
         raise ValueError("%s: not a PNG file" % path)
     pos = 8
@@ -109,7 +118,10 @@ def read(path):
     if interlace:
         raise ValueError("%s: interlaced PNG is not supported" % path)
     wb = (width * depth + 7) // 8
-    raw = _unfilter(zlib.decompress(b"".join(idat)), wb, height, 1)
+    raw = zlib.decompress(b"".join(idat))
+    if len(raw) < (wb + 1) * height:
+        raise ValueError("%s: the PNG file is cut off or damaged" % path)
+    raw = _unfilter(raw, wb, height, 1)
     if depth == 8:
         pixels = bytes(raw)
     else:
