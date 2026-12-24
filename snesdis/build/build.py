@@ -119,9 +119,30 @@ def unchecked(name):
     return stem + "." + UNCHECKED + ext[1:]
 
 
+def inside(path, folder):
+    path, folder = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def check_places(args):
+    """The build empties directories of its own. Nobody's edited files may lie there."""
+    build_dir = os.path.abspath(args.build_dir)
+    if inside(ROOT, build_dir):
+        raise SystemExit("the build directory must not hold the game's own files: use one like build/default")
+    tree = os.path.abspath(args.assets or os.path.join(ROOT, "assets"))
+    for name in ("assets", "fresh-assets"):
+        own = os.path.join(build_dir, name)
+        if inside(tree, own):
+            raise SystemExit("the asset tree %s lies in %s, which the build empties and writes itself: "
+                             "give the tree or the build directory another place. Nothing was changed" % (tree, own))
+    if args.clean and inside(tree, build_dir):
+        raise SystemExit("--clean would delete the asset tree %s, which is in the build directory. Nothing was changed" % tree)
+
+
 def drop_outputs(args):
     """Before anything can fail: take away what an earlier build left for the comparisons. A ROM and its shift map get
     their names back when this build has passed (publish)."""
+    check_places(args)
     build_dir = os.path.abspath(args.build_dir)
     if os.path.normcase(build_dir) == os.path.normcase(os.path.join(ROOT, "build")):
         raise SystemExit("use a sub-directory of build/ (for example --build-dir build/%s)" % "default")
