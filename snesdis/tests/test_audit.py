@@ -1,6 +1,7 @@
 """`emu audit` on made-up traces: where an address came from, and what the database has to say about it. The trace rows
 are written by hand, so neither an emulator nor a ROM is needed, only a C compiler."""
 import array
+import json
 import os
 import subprocess
 import tempfile
@@ -32,6 +33,38 @@ class Batteries(unittest.TestCase):
             self.assertEqual(audit.batteries(["a", "b", "c"], [two, "-", one]), [two, None, one])
             for bad in ([one, two], [os.path.join(d, "missing.srm")]):
                 self.assertRaises(SystemExit, audit.batteries, ["a", "b", "c"], bad)
+
+
+class JobFiles(unittest.TestCase):
+    """--list: which jobs are played, and from which state."""
+    def files(self, d, ids=None, states=None):
+        lst = os.path.join(d, "l.jsonl")
+        with open(lst, "w", encoding="utf-8") as f:
+            for j in ({"id": "one", "state": "made/base/party.mss", "frames": 9}, {"id": "two", "sram": "x.srm", "frames": 7},
+                      {"id": "three", "state": "made/base/other.mss", "frames": 5}):
+                f.write(json.dumps(j) + "\n")
+        out = []
+        for p in audit.job_files([lst], ids, states, d):
+            with open(p, encoding="utf-8") as f:
+                out.append(json.load(f))
+        return out
+
+    def test_all_as_they_are(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = self.files(d)
+            self.assertEqual([j["id"] for j in got], ["one", "two", "three"])
+            self.assertEqual(got[0]["state"], "made/base/party.mss")
+
+    def test_wanted_ones_from_a_folder_of_states(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = self.files(d, "two,three", os.path.join(d, "states"))
+            self.assertEqual([j["id"] for j in got], ["two", "three"])
+            self.assertNotIn("state", got[0])
+            self.assertEqual(got[1]["state"], os.path.join(os.path.abspath(d), "states", "other.mss"))
+
+    def test_unknown_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertRaises(SystemExit, self.files, d, "one,four")
 
 
 @unittest.skipUnless(audit.compiler(), "no C compiler")

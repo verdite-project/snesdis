@@ -92,11 +92,13 @@ Two ROMs of one layout, `--strict`, and channels you name yourself are always co
 
 ```
 python tools/emu/audit.py --inputs S.inp [--inputs T.inp] [--sram F.srm] [--moved build/rot] [--frames N] [--all] [--banks] [--seeds FILE]
+python tools/emu/audit.py --list LIST [--ids ID,ID|@FILE] [--states DIR] ...        the jobs of a list; DIR: the start states of the original
 ```
 
 Plays the original and follows every byte from the ROM through registers, work RAM, stack, block moves and DMA to the place where it is used in an address of the ROM.
 Lists what the database does not know ([relocation.md](relocation.md#2-ask-the-running-game)); exit status 0 when there is nothing. About 1 minute for 4,000 frames. Its accounting is a
-small C program, compiled once with the compiler that built the assembler. A run starts at power-on: a save state would hold addresses whose origin is not known.
+small C program, compiled once with the compiler that built the assembler. An input starts at power-on. A job
+starts from a state, and the addresses that lie in it are of unknown origin: `80:1234 jump through it` under "no origin" can be such a one.
 
 Not followed: values made by shifts and by the multiplier, addresses inside HDMA tables that are built in RAM by those, save RAM, and what the sound CPU does.
 

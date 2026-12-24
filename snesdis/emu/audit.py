@@ -2,6 +2,7 @@
 
     python tools/emu/audit.py --inputs SCRIPT [--inputs SCRIPT ...] [--sram FILE.srm ...] [--rom ROM] [--frames N]
                               [--moved BUILD_DIR ...] [--banks] [--all] [--workers N] [--out DIR]
+    python tools/emu/audit.py --list LIST [--ids ID,ID...|@FILE] [--states DIR] ...      the jobs of a list (jobcmp.py)
 
 The static check of a moved ROM (docs/relocation.md) sees only the addresses the database knows. This
 plays the ORIGINAL once, from power-on, follows every byte from the ROM through registers, work RAM,
@@ -22,7 +23,8 @@ stack, block moves and DMA, and lists what the database is missing:
 with the line for db/ that would say so, where one follows. Each finding is an address a moved ROM gets
 wrong when the thing it points at has moved. With --moved, the findings whose target did move in that build
 are listed first: those are the faults to expect there. Exit status 0: nothing missing. It speaks for the
-code this input ran and for nothing else. A missing `unit` (a table reached from its neighbour's address) shows
+code this input ran and for nothing else. A job starts from a state: what work RAM held before it is of unknown
+origin, so an address that was loaded by then is not reported. A missing `unit` (a table reached from its neighbour's address) shows
 only with --moved, and only where that build moved the two apart: give it the padded and the rotated one.
 
 `ramptr.tsv` in the output folder lists the work RAM that held addresses, for `wramptr.py decl --seen`.
@@ -35,6 +37,7 @@ built the assembler, into the ext/ folder.
 import argparse
 import collections
 import hashlib
+import json
 import os
 import shutil
 import struct
@@ -165,16 +168,42 @@ def merge(results):
 
 
 # -------------------------------------------------------------------------------- one run
+class _Pipe:
+    """What jobs.run_job begins when the start state is loaded, and ends behind the last frame."""
+    def __init__(self, pipe):
+        self.pipe = pipe
+
+    def begin(self, m, _emulation):
+        m.trace_options(FORMAT)
+        m.dll.StartLogTraceToFile(self.pipe.encode("ascii"))
+        m._trace_on = True
+
+    def end(self, m):
+        m.trace_stop()
+
+
 def record(rom, inputs, frames, config, out, sram=None):
-    """Play the ROM with the trace going into the C program."""
+    """Play the ROM with the trace going into the C program. inputs: a script (.inp), or a file with one job (.json)."""
     from snesdis.emu import inputs as inp
-    from snesdis.emu import mesen
+    from snesdis.emu import jobs, mesen
     pipe = r"\\.\pipe\%saudit_%d" % (P.name, os.getpid())
     p = subprocess.Popen([program(), config, out, pipe], stdout=subprocess.PIPE, text=True)
     m = None
     try:
         if p.stdout.readline().strip() != "ready":
             raise SystemExit("origins did not start")
+        trace = _Pipe(pipe)
+        if inputs.endswith(".json"):
+            with open(inputs, encoding="utf-8") as f:
+                job = json.load(f)
+            jobs.use_rom(rom)
+            m = mesen.Mesen(out + ".home")
+            m.set_port2(job.get("port2", "none"))
+            m.load(rom)
+            jobs.run_job(m, dict(job, frames=min(frames or job["frames"], job["frames"])), tracer=trace)
+            if p.wait(600):
+                raise SystemExit("origins failed")
+            return
         src = inp.InputSource.from_file(inputs)
         frames = frames or src.total_frames()
         ctx = type("Ctx", (), {})()
@@ -186,11 +215,9 @@ def record(rom, inputs, frames, config, out, sram=None):
         def on_frame(m_, _f):
             ctx.frame += 1
             m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
-        m.trace_options(FORMAT)
-        m.dll.StartLogTraceToFile(pipe.encode("ascii"))
-        m._trace_on = True
+        trace.begin(m, 0)
         m.run(on_frame, frames)
-        m.trace_stop()
+        trace.end(m)
         if p.wait(600):
             raise SystemExit("origins failed")
     finally:
@@ -198,7 +225,27 @@ def record(rom, inputs, frames, config, out, sram=None):
             m.close()
         if p.poll() is None:
             p.kill()                                # our own child
-    shutil.rmtree(out + ".home", ignore_errors=True)
+        shutil.rmtree(out + ".home", ignore_errors=True)
+
+
+def job_files(lists, ids, states, out):
+    """One file for each wanted job, its start state taken from the folder `states` when there is one."""
+    from snesdis.emu import jobcmp
+    todo = [j for f in lists for j in jobcmp.load_list(f)]
+    if ids:
+        want = jobcmp.want_ids(ids)
+        lost = want - {j["id"] for j in todo}
+        if lost:
+            raise SystemExit("in no list (--list): %s" % ", ".join(sorted(lost)))
+        todo = [j for j in todo if j["id"] in want]
+    files = []
+    for n, j in enumerate(todo):
+        if states and j.get("state") and not j.get("sram"):
+            j = dict(j, state=os.path.abspath(os.path.join(states, os.path.basename(j["state"]))))
+        files.append(os.path.join(out, "job%d.json" % n))
+        with open(files[-1], "w", encoding="utf-8", newline="\n") as f:
+            json.dump(j, f)
+    return files
 
 
 # ----------------------------------------------------------------------------- the database
@@ -535,7 +582,10 @@ def main(argv=None):
         record(argv[1], argv[2], int(argv[3]), argv[4], argv[5], *argv[6:7])
         return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--inputs", action="append", required=True)
+    ap.add_argument("--inputs", action="append", default=[])
+    ap.add_argument("--list", action="append", default=[], help="job list; repeatable")
+    ap.add_argument("--ids", help="only these jobs of the lists (comma-separated, or @FILE)")
+    ap.add_argument("--states", metavar="DIR", help="folder with the start states of the original (default: as the jobs name them)")
     ap.add_argument("--sram", action="append", default=[], metavar="FILE.srm",
                     help="battery RAM to start with: once for all inputs, or once for each in their order (- for none)")
     ap.add_argument("--rom", default=ROM, help="the original (default: the profile's ROM)")
@@ -547,8 +597,12 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "emu", "audit"))
     a = ap.parse_args(argv)
+    if not a.inputs and not a.list:
+        ap.error("--inputs or --list")
     srams = batteries(a.inputs, a.sram)
     os.makedirs(a.out, exist_ok=True)
+    plays = a.inputs + job_files(a.list, a.ids, a.states, a.out)
+    srams += [None] * (len(plays) - len(a.inputs))
     with open(a.rom, "rb") as f:
         rom = f.read()
     if rom != P.read_rom():
@@ -557,8 +611,8 @@ def main(argv=None):
     program()
     config = os.path.join(a.out, "config.bin")
     write_config(config, rom, known.bytes, [load_build(d) for d in a.moved])
-    outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(a.inputs))]
-    todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o, *([b] if b else [])) for s, o, b in zip(a.inputs, outs, srams)]
+    outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(plays))]
+    todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o, *([b] if b else [])) for s, o, b in zip(plays, outs, srams)]
     for i in range(0, len(todo), max(1, a.workers)):
         ps = [subprocess.Popen(c) for c in todo[i:i + max(1, a.workers)]]
         if any([p.wait() for p in ps]):
