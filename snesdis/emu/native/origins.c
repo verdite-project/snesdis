@@ -15,7 +15,7 @@ the ROM, one byte per ROM byte: 0 = the database says it is a number, 1 = part o
 part of a 16-bit address in the bank that starts at file offset n << shift. Then u32 number of moved builds
 and for each: u32 size, its ROM, u32 new[ROM size] (file offset of each byte in it, FFFFFFFF = left out).
 With a moved build, every address made of parts the database does know is also worked out for that
-build: it has to reach the same byte there. If not, a table was cut (`apart`).
+build: it has to reach the same byte there. If not, a table was cut (`apart`). A block that DMA reads has to be in one piece.
 
 It is an account, not an emulation: values come from the trace, and only work RAM is kept beside it.
 Loads from work RAM are compared with that copy; "mismatch" in the output counts where they differ. */
@@ -225,6 +225,22 @@ static Cell code(u32 pc, int half) {
 }
 static void push_code(u16 *s, u32 a) { push(s, code(a, 1), a >> 8); push(s, code(a, 0), a); }
 
+/* A DMA reads its block in one go: in a moved build every byte has to be as far from the first as in the original.
+   The first byte itself is what address() looks at. */
+static void in_one_piece(u32 pc, const Part *p, u32 src, u32 n, int step) {
+    u32 b, i, first = rom_off(src);
+    if (first == NONE || first >= size || !step) return;
+    for (b = 0; b < nbuilds; b++) {
+        const u32 *to = builds[b].to;
+        if (to[first] == NONE) continue;
+        for (i = 1; i < n; i++) {
+            u32 a = (src & 0xFF0000) | ((src + i * step) & 0xFFFF), o = rom_off(a);
+            if (o == NONE || o >= size) break;                       /* it ran out of the ROM */
+            if (to[o] == NONE || to[o] - to[first] != o - first) { found(U_APART, pc, p->lo, p->hi, none, a, p->value); return; }
+        }
+    }
+}
+
 /* the bytes a DMA or HDMA channel reads: its source address */
 static void dma(const Row *r, u8 mask, int hdma) {
     int ch;
@@ -261,6 +277,7 @@ static void dma(const Row *r, u8 mask, int hdma) {
             continue;
         }
         if (!n) n = 0x10000;
+        if (nbuilds && !(v[0] & 0x80)) in_one_piece(r->pc, &p, src, n, step);
         if (!(v[0] & 0x80) && v[1] < 0x40)
             for (i = 0; i < n; i++) {
                 u32 a = (src & 0xFF0000) | ((src + i * step) & 0xFFFF);

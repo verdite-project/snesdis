@@ -271,6 +271,22 @@ class Origins(unittest.TestCase):
                         row(0x80800C, (0xA9, 0x01), a=0x928D, p=0x20), row(0x80800E, (0x8D, 0x0B, 0x42), a=0x9201, p=0x20, ea=0x80420B))
         self.assertEqual((audit.USES[f.use], f.org, f.tmin), ("DMA source", TABLE, 0x8D9234))
 
+    def test_dma_block_cut_in_a_moved_build(self):
+        """lda #$9234 : sta $4302, bank $8D, 16 bytes: the start moves with its address, and all 16 bytes have to go along."""
+        self.known[CONST:CONST + 2] = bytes([2 + 0xD]) * 2
+        rows = (row(0x808100, (0xA9, 0x34, 0x92)), row(0x808103, (0x8D, 0x02, 0x43), a=0x9234, ea=0x804302),
+                row(0x808106, (0xA9, 0x8D, 0x10), a=0x9234), row(0x808109, (0x8D, 0x04, 0x43), a=0x108D, ea=0x804304),
+                row(0x80810C, (0xA9, 0x00, 0x80), a=0x108D), row(0x80810F, (0x8D, 0x00, 0x43), a=0x8000, ea=0x804300),
+                row(0x808112, (0xA9, 0x01), a=0x8000, p=0x20), row(0x808114, (0x8D, 0x0B, 0x42), a=0x8001, p=0x20, ea=0x80420B))
+        image = bytearray(self.rom)
+        image[CONST] = 0x44
+        for size, want in ((0x10, []), (0x0F, [0x8D9243]), (8, [0x8D923C])):
+            with self.subTest(moved=size):
+                to = array.array("I", range(HIROM.size))
+                to[0xD9234:0xD9234 + size] = array.array("I", range(0xD9244, 0xD9244 + size))
+                self.builds = [(image, to.tobytes())]
+                self.assertEqual([(f.use, f.pc, f.tmin) for f in self.finds(*rows)], [(audit.APART, 0x8114, t) for t in want])
+
 
 class Report(unittest.TestCase):
     def test_rows(self):
