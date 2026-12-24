@@ -626,10 +626,11 @@ def edited_value(n, form, old, addr, d, own):
     return new & (1 << 8 * n) - 1
 
 
-def check_accounting(img, lay, areas, built, res):
+def check_accounting(img, lay, areas, built, res, free=()):
     """Every original ROM byte is placed or left-out filler (runs of $00 or $FF: what a shrunk run gave up
     and the free end of a bank can lie side by side); the pieces do not overlap; what no piece
-    covers in the new ROM is filler. areas: [(file offset, size, filler byte)]."""
+    covers in the new ROM is filler. areas: [(file offset, size, filler byte)]. free: [(start, end)] of what the
+    `filler` lines name, which may hold any bytes."""
     pos = 0
     new = []
     for c in lay.changed:
@@ -643,7 +644,11 @@ def check_accounting(img, lay, areas, built, res):
             res.bad("overlap", a, "original bytes placed twice")
         if a > pos:
             res.count["dropped"] += a - pos
-            runs = [(b, len(list(g))) for (b, g) in itertools.groupby(img[pos:a])]
+            left = bytearray(img[pos:a])
+            for (o, e) in free:
+                if o < a and e > pos:
+                    left[max(o, pos) - pos:min(e, a) - pos] = bytes([0xFF]) * (min(e, a) - max(o, pos))
+            runs = [(b, len(list(g))) for (b, g) in itertools.groupby(left)]
             if not all(b in (0x00, 0xFF) and (n >= 8 or len(runs) == 1) for (b, n) in runs):
                 res.bad("unmapped", pos, "%d original byte(s) that are not filler are in no piece" % (a - pos))
         pos = max(pos, b)
@@ -713,7 +718,7 @@ def verify(prog, g, built, overlays=(), labels=None):
         return built[fo:fo + n] if fo is not None and fo + n <= size else None
 
     img = bytes(prog.img)
-    check_accounting(img, lay, [(file_off(a[1]), a[2], a[4]) for a in getattr(g, "all_areas", g.areas) if a[3] == "rom"], built, res)
+    check_accounting(img, lay, [(file_off(a[1]), a[2], a[4]) for a in getattr(g, "all_areas", g.areas) if a[3] == "rom"], built, res, g._filler_ranges())
 
     # a blob with a verifier: its bytes are explained by the image it decodes to, nothing else is
     masked = bytearray(img)

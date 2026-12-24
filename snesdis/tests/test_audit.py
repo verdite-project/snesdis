@@ -1,6 +1,7 @@
 """`emu audit` on made-up traces: where an address came from, and what the database has to say about it. The trace rows
 are written by hand, so neither an emulator nor a ROM is needed, only a C compiler."""
 import array
+import json
 import os
 import subprocess
 import tempfile
@@ -19,6 +20,51 @@ def row(pc, code, a=0, x=0, y=0, ea=None, s=0x1FF0, db=0x80, p=0x00, d=0):
     b = " ".join("%02X" % v for v in code)
     t = "%06X  %-11s %02X %04X %04X %02X %04X %04X %04X" % (pc, b, p, s, d, db, a, x, y)
     return ("%-60s" % (t + (" [$%06X]" % ea if ea is not None else ""))) + "\n"
+
+
+class Batteries(unittest.TestCase):
+    def test_which_input_gets_which(self):
+        with tempfile.TemporaryDirectory() as d:
+            one, two = (os.path.join(d, n) for n in ("one.srm", "two.srm"))
+            for f in (one, two):
+                open(f, "wb").close()
+            self.assertEqual(audit.batteries(["a", "b"], []), [None, None])
+            self.assertEqual(audit.batteries(["a", "b"], [one]), [one, one])
+            self.assertEqual(audit.batteries(["a", "b", "c"], [two, "-", one]), [two, None, one])
+            for bad in ([one, two], [os.path.join(d, "missing.srm")]):
+                self.assertRaises(SystemExit, audit.batteries, ["a", "b", "c"], bad)
+
+
+class JobFiles(unittest.TestCase):
+    """--list: which jobs are played, and from which state."""
+    def files(self, d, ids=None, states=None):
+        lst = os.path.join(d, "l.jsonl")
+        with open(lst, "w", encoding="utf-8") as f:
+            for j in ({"id": "one", "state": "made/base/party.mss", "frames": 9}, {"id": "two", "sram": "x.srm", "frames": 7},
+                      {"id": "three", "state": "made/base/other.mss", "frames": 5}):
+                f.write(json.dumps(j) + "\n")
+        out = []
+        for p in audit.job_files([lst], ids, states, d):
+            with open(p, encoding="utf-8") as f:
+                out.append(json.load(f))
+        return out
+
+    def test_all_as_they_are(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = self.files(d)
+            self.assertEqual([j["id"] for j in got], ["one", "two", "three"])
+            self.assertEqual(got[0]["state"], "made/base/party.mss")
+
+    def test_wanted_ones_from_a_folder_of_states(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = self.files(d, "two,three", os.path.join(d, "states"))
+            self.assertEqual([j["id"] for j in got], ["two", "three"])
+            self.assertNotIn("state", got[0])
+            self.assertEqual(got[1]["state"], os.path.join(os.path.abspath(d), "states", "other.mss"))
+
+    def test_unknown_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertRaises(SystemExit, self.files, d, "one,four")
 
 
 @unittest.skipUnless(audit.compiler(), "no C compiler")
@@ -258,6 +304,22 @@ class Origins(unittest.TestCase):
                         row(0x80800C, (0xA9, 0x01), a=0x928D, p=0x20), row(0x80800E, (0x8D, 0x0B, 0x42), a=0x9201, p=0x20, ea=0x80420B))
         self.assertEqual((audit.USES[f.use], f.org, f.tmin), ("DMA source", TABLE, 0x8D9234))
 
+    def test_dma_block_cut_in_a_moved_build(self):
+        """lda #$9234 : sta $4302, bank $8D, 16 bytes: the start moves with its address, and all 16 bytes have to go along."""
+        self.known[CONST:CONST + 2] = bytes([2 + 0xD]) * 2
+        rows = (row(0x808100, (0xA9, 0x34, 0x92)), row(0x808103, (0x8D, 0x02, 0x43), a=0x9234, ea=0x804302),
+                row(0x808106, (0xA9, 0x8D, 0x10), a=0x9234), row(0x808109, (0x8D, 0x04, 0x43), a=0x108D, ea=0x804304),
+                row(0x80810C, (0xA9, 0x00, 0x80), a=0x108D), row(0x80810F, (0x8D, 0x00, 0x43), a=0x8000, ea=0x804300),
+                row(0x808112, (0xA9, 0x01), a=0x8000, p=0x20), row(0x808114, (0x8D, 0x0B, 0x42), a=0x8001, p=0x20, ea=0x80420B))
+        image = bytearray(self.rom)
+        image[CONST] = 0x44
+        for size, want in ((0x10, []), (0x0F, [0x8D9243]), (8, [0x8D923C])):
+            with self.subTest(moved=size):
+                to = array.array("I", range(HIROM.size))
+                to[0xD9234:0xD9234 + size] = array.array("I", range(0xD9244, 0xD9244 + size))
+                self.builds = [(image, to.tobytes())]
+                self.assertEqual([(f.use, f.pc, f.tmin) for f in self.finds(*rows)], [(audit.APART, 0x8114, t) for t in want])
+
 
 class Report(unittest.TestCase):
     def test_rows(self):
@@ -309,6 +371,14 @@ class Diverge(unittest.TestCase):
         loop = [(1, "STA $10"), (2, "BNE")]
         end = [(3, "RTS"), (4, "NOP")]
         self.assertEqual(self.first(loop * 5 + end, loop * 2 + end)[:2], (4, 4))
+
+    def test_a_shift_of_the_accumulator_stores_nothing(self):
+        """lda $4212 : lsr : bcs -. The same with a cell is a store."""
+        end = [(4, "RTS"), (5, "NOP")]
+        for op, same in (("LSR", True), ("LSR $10", False)):
+            with self.subTest(op=op):
+                loop = [(1, "LDA $4212"), (2, op), (3, "BCS")]
+                self.assertEqual(self.first(loop * 5 + end, loop * 2 + end), None if same else (6, 6, mock.ANY))
 
     def test_line_of_the_emulator(self):
         """The log has the address twice, and one to four code bytes in front of the mnemonic."""

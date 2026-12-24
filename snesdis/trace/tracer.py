@@ -72,6 +72,7 @@ class Tracer:
         self.noexit = set()                   # RTS/RTL that are not a return of their routine
         self.returns = {}                     # run address of a routine -> (m, x) its caller goes on with
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
+        self.inline = {}                      # offset of a routine -> (m, x): it jumps through the table of words behind the call (`inlinetable`)
         self.services = {}                    # (opcode of COP or BRK, second byte or None for any) -> [db.Service]: `cop` and `brk` lines
         self.anybank = set()                  # offsets of code that is known to run in more than one bank
         self.copargs = {}                     # offset of a COP or BRK -> what service() says
@@ -251,6 +252,8 @@ class Tracer:
                             self.pl_fail = (pc, 63); return False
                         if op == 0x20 and operand >= 0x2000:
                             self.pl_fail = (pc, 908); return False  # call into the I/O area
+                    elif to in self.inline:
+                        break                  # a table comes next, not code
                     elif t in self.blacklist or t in self.preserve:
                         pass
                     elif self.bad_op(to) or self.kind[to] == 2:
@@ -342,6 +345,24 @@ class Tracer:
             for (em, ex) in list(self.summary[cctx]):
                 self.cont(ret_pc, em, ex, pst, ctx, m, x, target)
         self.work.append((target, m, x, (), cctx, (site_pc, 'call', m, x)))
+
+    def inline_table(self, target, m, x, table, pst, ctx, site_off, long, site_pc):
+        """A call of a routine that jumps through the table of words behind the call: the routine is code, what
+        follows the call is a jump table, and its entries return for the caller."""
+        toff = to_off(target)
+        (self.jsl_t if long else self.jsr_t)[toff].add(site_off)
+        self.func_tier.setdefault(toff, self.cur_tier)
+        self.work.append((target, m, x, (), None, (site_pc, 'call', m, x)))
+        self.defer(table, *self.inline[toff], pst, ctx, site_pc, site_off, table, False)
+
+    def defer(self, table, m, x, pst, ctx, pc, site_off, nxt, is_call):
+        """Jump tables are read only when no straight-line work is left, lowest table first: by then the code
+        reached directly (which often follows the table) is marked and bounds the table."""
+        at = to_off(table)
+        key = (at, site_off, m, x, pst, ctx)
+        if key not in self._deferred_seen:
+            self._deferred_seen.add(key)
+            self.deferred.append((at if at is not None else -1, site_off, table >> 16, table & 0xFFFF, m, x, pst, ctx, pc, nxt, is_call))
 
     def do_return(self, m, x, ctx):
         if ctx is None:
@@ -503,12 +524,18 @@ class Tracer:
                         self.ram_calls[t] += 1
                         if 0x2000 <= operand < 0x8000:
                             self.diag["io_call"].append((pc, t))     # not RAM, not ROM: wrong bank or not code
+                    elif to_off(t) in self.inline:
+                        self.inline_table(t, m, x, nxt, pst, ctx, off, False, pc)
+                        break
                     else:
                         self.call(t, m, x, nxt, pst, ctx, off, False, pc)
                         break
                 elif op == 0x22:
                     if to_off(operand) is None:
                         self.ram_calls[operand] += 1
+                    elif to_off(operand) in self.inline:
+                        self.inline_table(operand, m, x, nxt, pst, ctx, off, True, pc)
+                        break
                     else:
                         self.call(operand, m, x, nxt, pst, ctx, off, True, pc)
                         break
@@ -540,21 +567,16 @@ class Tracer:
                         pc = (pc & 0xFF0000) | t
                         prev_op = op
                         continue
-                    if not self.pushed_next(prev_op, nxt):
+                    if not self.pushed_next(hist, nxt):
                         break
+                    hist = []                 # the callee took the address off the stack
                 elif op == 0xDC:
                     self.diag["jml_ind"].append((pc, operand))
-                    if not self.pushed_next(prev_op, nxt):
+                    if not self.pushed_next(hist, nxt):
                         break
+                    hist = []                 # the callee took the address off the stack
                 elif op == 0x7C or op == 0xFC:
-                    # Jump tables are read only when no straight-line work is left, lowest table
-                    # first: by then the code reached directly (which often follows the table)
-                    # is marked and bounds the table.
-                    key = (to_off((bank << 16) | operand), off, m, x, pst, ctx)
-                    if key not in self._deferred_seen:
-                        self._deferred_seen.add(key)
-                        self.deferred.append((key[0] if key[0] is not None else -1, off, bank, operand, m, x,
-                                              pst, ctx, pc, nxt, op == 0xFC))
+                    self.defer((bank << 16) | operand, m, x, pst, ctx, pc, off, nxt, op == 0xFC)
                     break
                 elif op == 0xF4:
                     self.pea.append((pc, operand))
@@ -564,10 +586,14 @@ class Tracer:
                 origin = (pc, 'seq', pm, px)
                 pc = nxt
 
-    def pushed_next(self, prev_op, nxt):
-        """`pea next-1 : jml [cell]` is a call through a pointer: the code after it runs when the callee
-        returns. The register widths there are taken to be those of the jump."""
-        return prev_op == 0xF4 and self.pea[-1][1] == (nxt - 1) & 0xFFFF
+    def pushed_next(self, hist, nxt):
+        """`pea next-1 : jml [cell]` is a call through a pointer, and so is `ldx #next-1 : phx : jmp (cell)`: the code
+        after it runs when the callee returns. The register widths there are taken to be those of the jump."""
+        ops = [(0, 0, 0, 0), (0, 0, 0, 0)] + hist[-3:-1]
+        op, operand, m, x = ops[-1]
+        if op in (0xDA, 0x5A, 0x48) and not (m if op == 0x48 else x):
+            op, operand = 0xF4 if ops[-2][0] == {0xDA: 0xA2, 0x5A: 0xA0, 0x48: 0xA9}[op] else 0, ops[-2][1]
+        return op == 0xF4 and operand == (nxt - 1) & 0xFFFF
 
     # ------------------------------------------------------------------
     def table_data_bytes(self):

@@ -89,7 +89,7 @@ def inputs_of(lists, layouts, roms):
            "layouts": layouts, "roms": {n: [sha(r), sha(jobs.shift_map_of(r))] for n, r in roms.items()},
            "states": mkstate.made_from(ROM, None), "lists": {}}
     for lst in lists:
-        out["lists"][os.path.relpath(lst, ROOT).replace("\\", "/")] = {
+        out["lists"][jobcmp.short_path(lst)] = {
             "file": sha(lst), "jobs": [[j["id"], jobcmp.job_sha(j)] for j in jobcmp.load_list(lst)],
             "expected": {n: [sha(f) for f in expected_files(lst, n)] for n in layouts}}
     return json.loads(json.dumps(out))

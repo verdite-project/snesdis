@@ -55,7 +55,8 @@ class Finder:
         self.t, self.img, self.db = t, img, database
         self.starts = sorted(o for o in t.iflags if t.kind[o] == 1)
         self.funcs = sorted(set(t.func_tier) | {to_off(s[0]) for s in database.seeds if to_off(s[0]) is not None})
-        self.sites = {to_off(c[6]): c for c in database.codetables if c[6] is not None}
+        self.sites = {to_off(c[6]): "codetable" for c in database.codetables if c[6] is not None}
+        self.sites.update({to_off(v[2]): "inlinetable" for v in database.inlinetables.values() if v[2] is not None})
         self.ijumps = {to_off(j[0]) for j in database.ijumps}
         self.ijump_slots = {j[1] for j in database.ijumps if j[1] is not None}
         self.stores = None
@@ -305,6 +306,8 @@ class Finder:
                 a = v if op in (0x22, 0x5C) else self.bank(o) << 16 | v
                 if to_off(a) is None and (a & 0xFFFF < 0x2000 or a >> 16 in (0x7E, 0x7F)):
                     out.append(self.into_ram(o, op, a))
+                elif op in (0x20, 0x22) and to_off(a) in self.t.inline:
+                    out.append(self.inline_table(o, op))
         for op in (0x00, 0x02):
             if op not in c816.TRAPS:                           # those with a `cop` or `brk` line are not in the log
                 for pc in sorted({b[0] for b in self.t.badlog if self.img[to_off(b[0])] == op}):
@@ -317,7 +320,7 @@ class Finder:
         bank = self.run_addr(o) >> 16
         known, lines, how = None, [], "pushed address"
         if o in self.sites:
-            known = "codetable"
+            known = self.sites[o]
         elif o in self.ijumps:
             known = "ijump"
         elif self.img[push] in (0xF4, 0x62):
@@ -353,15 +356,20 @@ class Finder:
         cell, (m, x) = self.operand(o), self.width(o)
         rom = to_off(cell) if cell >= 0x8000 else None
         if o in self.sites or o in self.ijumps:
-            known, lines = "codetable" if o in self.sites else "ijump", []
+            known, lines = self.sites.get(o, "ijump"), []
         elif rom is not None:
             known, lines = "pointer in ROM", []
         else:
             known, lines = self.cell_lines(o, cell, 0, m, x)
         return Place(o, op, self.text(o), "through RAM" if rom is None else "through ROM", known, lines)
 
-    def jump_table(self, o, op):
-        v, (m, x) = self.operand(o), self.width(o)
+    def inline_table(self, o, op):
+        """A call of a routine with an `inlinetable` line: the table is behind the call."""
+        to = to_off(self.operand(o) if op == 0x22 else self.bank(o) << 16 | self.operand(o))
+        return self.jump_table(o, op, self.run_addr(o) + (4 if op == 0x22 else 3) & 0xFFFF, self.t.inline[to])
+
+    def jump_table(self, o, op, v=None, widths=None):
+        v, (m, x) = self.operand(o) if v is None else v, widths or self.width(o)
         ents = self.t.tables.get(o, (0, (), 0))[1]
         bank = self.run_addr(o) >> 16
         how = "table at %02X:%04X" % (bank, v)

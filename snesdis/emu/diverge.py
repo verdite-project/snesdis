@@ -1,6 +1,7 @@
 """diverge.py -- the first instruction at which a moved ROM leaves the path of the original.
 
     python tools/emu/diverge.py --a ORIGINAL --b MOVED --inputs SCRIPT --frame N [--frames K] [--context 12]
+                                [--sram FILE.srm]     battery RAM for both runs, as compare.py takes it
 
 compare.py names the frame in which two ROMs first differ. This plays both up to K frames before frame
 N (default 5), logs every instruction of those K frames, turns the addresses of B back into those of
@@ -40,13 +41,13 @@ from snesdis.emu.env import M, ROOT, claim
 FORMAT = "[PC,6h] [ByteCode,11h] [Disassembly][Align,48] A:[A,4h] X:[X,4h] Y:[Y,4h] S:[SP,4h] D:[D,4h] DB:[DB,2h] P:[P,8] [P,2h] [EffectiveAddress]"
 
 
-def record(rom, inputs, start, frames, out):
+def record(rom, inputs, start, frames, out, sram=None):
     from snesdis.emu import inputs as inp
     from snesdis.emu import mesen
     src = inp.InputSource.from_file(inputs)
     ctx = type("Ctx", (), {})()
     m = mesen.Mesen(out + ".home")
-    m.load(rom)
+    m.load(rom, sram=sram)
     ctx.m, ctx.frame, ctx.rom = m, 0, rom
     m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
 
@@ -160,6 +161,7 @@ def first(a, b, entries, lines_a, lines_b, strict=False, passed=None):
 
 
 STORES = ("ST", "INC", "DEC", "ASL", "LSR", "ROL", "ROR", "TSB", "TRB", "PH", "PE", "MV", "JS")
+IN_A = re.compile(r"(INC|DEC|ASL|LSR|ROL|ROR)(?! +[$(\[])")                # the same names on the accumulator store nothing
 
 
 HEAD = re.compile(r"^(?:[0-9A-F]{6} +){1,2}(?:\$[0-9A-F]{2} +){0,4}")      # the emulator writes the address twice
@@ -223,7 +225,7 @@ def waited(s, i, back_at, entries, lines, want):
         if s[q] == back_at and q > i:
             return q if _axy(lines(q)) == want else None
         seen.add(s[q])
-        if len(seen) > 16 or _op(lines(q)).startswith(STORES):
+        if len(seen) > 16 or _op(lines(q)).startswith(STORES) and not IN_A.match(_op(lines(q))):
             return None
         q += 1
     return None
@@ -440,7 +442,8 @@ def window(a, start, frames, d, entries):
     "shown", the same instructions and another picture;
     "out", the two are apart before the first instruction logged; "here", the difference is inside."""
     logs = [os.path.join(d, n + ".txt") for n in "ab"]
-    ps = [subprocess.Popen(command("emu diverge", "record", os.path.abspath(rom), os.path.abspath(a.inputs), str(start), str(frames), log))
+    ps = [subprocess.Popen(command("emu diverge", "record", os.path.abspath(rom), os.path.abspath(a.inputs), str(start), str(frames), log,
+                                   *([os.path.abspath(a.sram)] if a.sram else [])))
           for rom, log in zip((a.a, a.b), logs)]
     if any([p.wait() for p in ps]):
         raise SystemExit(2)
@@ -465,7 +468,7 @@ def window(a, start, frames, d, entries):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["record"]:
-        record(argv[1], argv[2], int(argv[3]), int(argv[4]), argv[5])
+        record(argv[1], argv[2], int(argv[3]), int(argv[4]), *argv[5:])
         return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--a", required=True, help="the original")
@@ -474,6 +477,7 @@ def main(argv=None):
     ap.add_argument("--frame", type=int, required=True, help="a frame that differs (compare.py)")
     ap.add_argument("--frames", type=int, default=5, help="frames to log at a time")
     ap.add_argument("--context", type=int, default=12, help="instructions to print before and after")
+    ap.add_argument("--sram", metavar="FILE.srm", help="battery RAM for both runs")
     ap.add_argument("--strict", action="store_true", help="pass over nothing: moved interrupts, wait loops, pointer carries")
     a = ap.parse_args(argv)
     d = claim(os.path.join(ROOT, "build", "emu", "diverge"))      # a second one at the same time gets diverge-2

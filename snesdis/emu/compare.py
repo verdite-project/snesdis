@@ -33,6 +33,8 @@ Channels:
                hashed in blocks of 1,024 reads (lua/spcio.lua). Equal means the sound CPU ran
                the same instructions cycle for cycle; it does not depend on where a video
                frame ends, which the per-frame `spc` hash does
+    sram       (on request) the save RAM that the two runs leave behind, byte by byte: for a script
+               that saves the game. It says nothing about when a byte was written
 
 A ROM whose code has moved (padding inserted, routines relocated) legitimately differs in
 `wram`: return addresses on the stack and stored code pointers change. Use the default
@@ -179,6 +181,24 @@ def compare_spcio(dir_a, dir_b):
     return n, None, None, ea, eb
 
 
+def left_sram(run):
+    """The save RAM a run left in its folder; empty when the ROM has none."""
+    d = os.path.join(run, "home", "Saves")
+    files = [f for f in (os.listdir(d) if os.path.isdir(d) else ()) if f.endswith(".srm")]
+    if len(files) > 1:
+        raise RuntimeError("%s: more than one .srm" % d)
+    if not files:
+        return b""
+    with open(os.path.join(d, files[0]), "rb") as f:
+        return f.read()
+
+
+def compare_sram(a, b):
+    """The offsets at which two save RAMs differ; a missing end counts as different."""
+    n = min(len(a), len(b))
+    return [i for i in range(n) if a[i] != b[i]] + list(range(n, max(len(a), len(b))))
+
+
 def learn_pages(dir_a, dir_b, out):
     import numpy as np
     pa = np.fromfile(os.path.join(dir_a, "wram_pages.bin"), dtype=np.uint32).reshape(-1, 512)
@@ -226,11 +246,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     channels = ["video", "apu", "spc", "wram", "wram_safe"] if args.strict else [c.strip() for c in args.channels.split(",") if c.strip()]
     for c in channels:
-        if c not in COLS and c != "spcio":
+        if c not in COLS and c not in ("spcio", "sram"):
             print("unknown channel", c)
             return 2
     spcio = "spcio" in channels
-    channels = [c for c in channels if c != "spcio"]
+    sram = "sram" in channels
+    channels = [c for c in channels if c not in ("spcio", "sram")]
     extra = []
     if "ppu" in channels:
         extra += ["--ppu"]
@@ -286,6 +307,19 @@ def main(argv=None):
             print("  %-9s FIRST DIFFERENCE in block %d (reads %d-%d), about frame %d" % ("spcio", bad + 1, bad * 1024 + 1, (bad + 1) * 1024, hint))
             differs["spcio"] = hint
             first["spcio"] = hint
+    if sram:
+        try:
+            ba, bb = left_sram(da), left_sram(db)
+        except RuntimeError as e:
+            print("error:", e)
+            return 2
+        if not ba and not bb:
+            print("error: channel sram: no run left a save RAM")
+            return 2
+        bad = compare_sram(ba, bb)
+        print("  %-9s %s" % ("sram", "%d byte(s) differ, the first at $%04X" % (len(bad), bad[0]) if bad else "identical, %d bytes" % len(ba)))
+        if bad:
+            differs["sram"] = first["sram"] = n
     if args.list:
         for c, fl in differing_frames(os.path.join(da, "frames.tsv"), os.path.join(db, "frames.tsv"), channels).items():
             print("  %-9s %d differing frame(s)%s" % (c, len(fl), ": " + frame_ranges(fl) if fl else ""))
@@ -305,8 +339,8 @@ def main(argv=None):
         print("WRAM pages that ever differed: %d -> %s" % (len(pages), args.learn))
     if differs:
         f = min(differs.values())
-        print("RESULT: behaviour differs, first at frame %d (%s)%s" % (f, ", ".join(c for c in list(channels) + ["spcio"] * spcio if first.get(c) == f), note))
+        print("RESULT: behaviour differs, first at frame %d (%s)%s" % (f, ", ".join(c for c in list(channels) + ["spcio"] * spcio + ["sram"] * sram if first.get(c) == f), note))
         print("  run directories kept: %s , %s" % (da, db))
         return 1
-    print("RESULT: no difference in %s over %d frames%s" % (",".join(list(channels) + ["spcio"] * spcio), n, note))
+    print("RESULT: no difference in %s over %d frames%s" % (",".join(list(channels) + ["spcio"] * spcio + ["sram"] * sram), n, note))
     return 0

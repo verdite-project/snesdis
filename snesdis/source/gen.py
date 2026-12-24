@@ -306,6 +306,19 @@ class Generator:
         why = self.end_runs[(o, e)] = self._judge(o, e, o - 1 if labelled else o)
         return e if why in KEPT else o
 
+    def _named_free(self, reg):
+        """The same for a `filler` line whose bytes are no such run: an erased chip with random bits, or what is left of another version. Its bytes
+        are left out only when a layout needs the room, since the linker cannot fill them in again. -> offset (reg.offend when none)."""
+        p = self.p
+        for (a, z) in self._filler_ranges():
+            a = max(a, reg.off)
+            if z == reg.offend <= p.n and z - a >= FREE_MIN and not any(p.kind[a:z]) and not self._in_unit(a, z):
+                i = bisect.bisect_left(self.lab_offs, a)
+                j = bisect.bisect_right(self._special_offs, z - 1) - 1
+                if (i == len(self.lab_offs) or self.lab_offs[i] >= z) and (j < 0 or self._special[self._special_offs[j]][1] <= a):
+                    return a
+        return reg.offend
+
     def padding_run(self, fo, fe, stop):
         """How a fill run inside an area is judged when it is one that ends its file or is followed by code (only
         those may be padding without evidence), else None. `stop`: where its file ends."""
@@ -411,12 +424,17 @@ class Generator:
             fs = self._trailing_free(last)
             self.stop[last.off] = fs
             free = self.end_room(area)
-            crowded = False
+            growth = 0
             if self.mod is not None:            # what got longer needs the room first
                 growth = sum(a.delta for a in self.mod.changed.values() if any(r.off <= a.o < r.offend for r in regs))
-                crowded, free = growth > free, max(0, free - max(0, growth))
-            if last.offend > fs:
+            named = self._named_free(last) if area[3] == "rom" and (shift or growth > free) else last.offend
+            if named < fs:                      # not one run of one byte: the bytes are gone when the space is used
+                self.stop[last.off] = fs = named
+                self.end_runs[(fs, last.offend)] = "filler"
+                free = self.end_room(area)
+            elif last.offend > fs:
                 area[4] = p.img[last.offend - 1]
+            crowded, free = growth > free, max(0, free - max(0, growth))
             if area[3] != "rom":
                 continue
             if shift.get("areas") and area[0] not in shift["areas"]:
@@ -2073,7 +2091,7 @@ class Generator:
             self.__dict__.pop("_piece_starts", None)
         self._keep_alignment()
         self._align_starts = set(to_off(s) for (s, _e, _n, _f, _l) in self.db.aligns)
-        self._raw_cuts = sorted(self._align_starts | self.block_starts)
+        self._raw_cuts = sorted(self._align_starts | self.block_starts | {b for three in self.rot_three.values() for b in three})
         self.item_starts = set()
         self._align_done = set()
 

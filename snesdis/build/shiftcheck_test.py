@@ -94,7 +94,7 @@ def program():
     pieces = [(0, A, 0xC00000), (A, B, NEW[A]), (B, C, NEW[B]), (C, C + 0x100, NEW[C]),
               (C + 0x100, M.size, canon(C + 0x100)), (OV, OV + 5, 0x7E8000)]
     g = NS(pieces=pieces, sym_sites=set(o for o in insn if insn[o].ln > 1), sym_data=set(w[0] for w in WORDS), bank_at={},
-           areas=[["BANK_%02X" % (0xC0 + b), 0xC00000 + (b << 16), 0x10000, "rom", 0xFF, []] for b in range(32)])
+           areas=[["BANK_%02X" % (0xC0 + b), 0xC00000 + (b << 16), 0x10000, "rom", 0xFF, []] for b in range(32)], _filler_ranges=lambda: [])
     return p, g
 
 

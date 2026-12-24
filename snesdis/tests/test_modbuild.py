@@ -5,8 +5,10 @@ import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from snesdis.build import modbuild, shiftcheck
+from snesdis.mapping import Mapping
 from snesdis.model import packed
 from snesdis.tests import toyrom
 from snesdis.tests.test_packed import SOURCE as PACKED
@@ -36,6 +38,14 @@ goal:   .byte "GOAL"
         .res $8000, $FF
 """ + toyrom.HIROM_HEAD
 NAMES = ("one", "two", "three")
+
+
+def setUpModule():
+    """The made-up game is HiROM; the game whose check runs these tests may be another."""
+    patch = mock.patch.object(packed, "M", Mapping("hirom", 0x40000, mirrors=(0x80, 0x00)))
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
 
 CODEC = '''
 import os, sys
