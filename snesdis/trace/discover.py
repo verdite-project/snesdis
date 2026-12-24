@@ -36,6 +36,7 @@ from snesdis import db as dbmod
 from snesdis.trace import run as tracemod
 
 AUTO = "seeds.auto.txt"
+LONG_LOADS = frozenset(range(0x0F, 0x100, 0x10)) - {0x8F, 0x9F}         # ora, and, eor, adc, lda, cmp, sbc with a long address
 DAMAGE_KEYS = ("overlap", "flag_conflict", "forbidden", "io_call", "bank_conflict")
 
 
@@ -58,6 +59,20 @@ def instr_at_end(t, img, a):
 
 
 _DB = None
+
+
+def known_data(t, img):
+    """Bytes that are no code: the jump tables found and declared (`codetable`), and what traced code loads by a long address,
+    `lda $C61234,x`. Data stands right behind the routine that reads it, and short records decode as well as code does."""
+    out = t.table_data_bytes()
+    for (s, e, *_rest) in getattr(t, "codetables", ()):
+        out.update(range(to_off(s), to_off(s) + (e - s)))
+    for o in t.iflags:
+        if o < M.size and t.kind[o] == 1 and img[o] in LONG_LOADS:
+            to = to_off(int.from_bytes(img[o + 1:o + 4], "little"))
+            if to is not None and to < M.size:
+                out.update((to, to + 1) if any(f[0] == 0 for f in t.iflags[o]) else (to,))
+    return out
 
 
 def region_bank(off):
@@ -127,7 +142,7 @@ def probable_pass(t, img, banned, verbose, max_iter=80):
     for it in range(max_iter):
         snap = t.snapshot()
         acc0 = len(accepted)
-        t.tabledata = t.table_data_bytes()
+        t.tabledata = known_data(t, img)
         tab_end = {}
         for site, (tab, ents, _) in t.tables.items():
             to = to_off(tab)
@@ -164,7 +179,7 @@ def probable_pass(t, img, banned, verbose, max_iter=80):
                             break
                         if r == "accepted":
                             new += 1
-                            t.tabledata = t.table_data_bytes()
+                            t.tabledata = known_data(t, img)
                             break
             o += 1
         if rolled:
@@ -201,7 +216,7 @@ def interior_pass(t, img, banned, verbose, kinds="ab", max_iter=40, min_llr=0.6)
     for it in range(max_iter):
         snap = t.snapshot()
         acc0 = len(accepted)
-        t.tabledata = t.table_data_bytes()
+        t.tabledata = known_data(t, img)
         cands = []
         # (a) 16-bit immediates and PEA operands of traced code that point at an untraced byte of the same bank
         for o in (range(M.size) if "a" in kinds else ()):

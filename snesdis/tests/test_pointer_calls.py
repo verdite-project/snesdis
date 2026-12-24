@@ -1,5 +1,6 @@
 """Calls through a pointer in RAM, `per next-1 : jmp (cell)`: one table for several jumps, what the registers hold behind
 the call, and code or tables beside them that are easily taken for one another."""
+import os
 import unittest
 
 from snesdis.tests import toyrom
@@ -155,3 +156,28 @@ helper: rts
 """, seeds=["setmx {wide} m16"])
         self.assertNotIn("not followed", self.ok("trace"))
         self.assertRegex(self.text("code.txt"), r"(?m)^code %s-\S+ m16 x16 t1" % self.label("wide"))
+
+    def discovered(self):
+        self.ok("discover")
+        path = os.path.join(self.g.root, "db", "modules", "main", "seeds.auto.txt")
+        return [line.split()[1] for line in self.text("seeds.auto.txt").splitlines() if line.startswith("seed")] if os.path.exists(path) else []
+
+    def test_discover_leaves_what_is_read(self):
+        """Behind a routine stands a table that it loads from by a long address, or nobody reads; the bytes decode as code."""
+        for operand, want in (("levels", []), ("wordsA", ["levels"])):
+            self.game("""
+extra:  lda f:%s,x
+        rts
+levels: .byte $AD, $10, $00, $0A, $60               ; lda $0010 : asl a : rts
+""" % operand)
+            self.assertEqual(self.discovered(), [self.label(name) for name in want])
+            self.g.close()
+
+    def test_discover_leaves_a_declared_table(self):
+        """The first word of the `codetable` begins with $60, an RTS."""
+        self.game(CALLS, seeds=[LINE])
+        room = 0x160 - (self.n["han1"] & 0xFF)
+        self.g.close()
+        self.game(CALLS.replace("han1:", "        .res %d, $FF\nhan1:" % room), seeds=[LINE])
+        self.assertEqual(self.n["han1"] & 0xFF, 0x60)
+        self.assertNotIn(self.label("tab"), self.discovered())

@@ -137,6 +137,8 @@ python tools/dis/dispatch.py           # jumps whose targets are not known, with
 python tools/dis/discover.py           # propose code in the gaps
 ```
 
+`discover.py` proposes nothing in a declared `codetable`, nor at bytes that traced code loads by a long address.
+
 Exit status 1 on damage: a bad opcode, overlapping instructions, an operand-width conflict, a call into the I/O area, code that runs
 into `notcode`.
 
