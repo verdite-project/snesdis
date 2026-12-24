@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INNER = os.environ.get("SNESDIS_INNER_TEST") == "faults"
@@ -97,6 +98,32 @@ class Faults(unittest.TestCase):
         self.assertEqual(len(jobcmp.join_parts([whole, whole])), 2)
         self.assertEqual(jobcmp.missing({"j": ([x("rot")], [])}, "j", ["rot", "pad"]), ["pad"])
         self.assertEqual(jobcmp.missing({}, "j", []), ["base"])
+
+    def test_list_on_another_drive(self):
+        """The name of a list in the note of a run: from the game's folder, or whole when no way leads there."""
+        from snesdis.emu import jobcmp, mkstate, movedcheck
+        from snesdis.kit import link
+        with tempfile.TemporaryDirectory() as d:
+            lst = os.path.join(d, "l.jsonl")
+            with open(lst, "w", encoding="utf-8") as f:
+                f.write('{"id": "one", "frames": 5}\n')
+            for error, name in ((ValueError("path is on mount 'C:', start on mount 'E:'"), lst), (None, "lists/l.jsonl")):
+                with mock.patch.object(jobcmp.os.path, "relpath", side_effect=error, return_value="lists/l.jsonl"), \
+                        mock.patch.object(link, "tree", return_value={}), \
+                        mock.patch.object(mkstate, "made_from", return_value={}), mock.patch.object(jobcmp, "job_sha", return_value="55"):
+                    x = movedcheck.inputs_of([lst], {"rot": "rotate"}, {})
+                self.assertEqual(list(x["lists"]), [name])
+
+    def test_save_ram_left_by_a_run(self):
+        from snesdis.emu import compare
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(compare.left_sram(d), b"")
+            os.makedirs(os.path.join(d, "home", "Saves"))
+            with open(os.path.join(d, "home", "Saves", "x.srm"), "wb") as f:
+                f.write(b"abcd")
+            self.assertEqual(compare.left_sram(d), b"abcd")
+        self.assertEqual(compare.compare_sram(b"abcd", b"abcd"), [])
+        self.assertEqual(compare.compare_sram(b"abcd", b"aXc"), [1, 3])
 
     def test_passed_before(self):
         """A run is not repeated only when everything it depends on is the same."""

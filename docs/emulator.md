@@ -59,6 +59,7 @@ Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc
 | `wram`, `wram_safe` | work RAM; without the ranges of `[emulator] wram_exclude` |
 | `ppu` | video memory, palette, sprites at each frame end |
 | `spcio` | every value the sound CPU read from its ports, in order, whatever the frame |
+| `sram` | the save RAM that both runs leave behind (on request, for a script that saves) |
 
 The region comes from the header of the cartridge: a European game runs with 312 lines and 50 frames a second. All counts are in frames, so an input script is
 good for one version of a game only.
