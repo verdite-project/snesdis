@@ -430,9 +430,7 @@ When a check outgrows its budget, make the list smaller, not the wait longer.
 ## What the kit does not support
 
 - **Coprocessors**: SA-1, SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
-- **LoROM has been tried on one real game** (SlowROM, 1 MB, code in the `$00` view; its save RAM was not looked at): it builds, moves and plays the same with its
-  four program banks moved. Not tried on a real one: code in the `$80` view, 2 MB and more, data banks that move.
-- **ExHiROM has never been tried on a real game.** Building a made-up program is tested. Expect faults, first in the rules that find pointers.
+- **ExHiROM is being tried on its first real game** (6 MB, FastROM): it builds, and is traced, audited and moved with the same tools. Expect faults, first in the rules that find pointers.
 - **`--move` is not a proof.** Moving a file into a new bank changes every address in it that the database knows. Bank numbers
   that are computed or stand in data are not found. The build says `NOT PROVED`; test it in the emulator.
 - **The emulator part runs on Windows only** (it loads the library of a pinned Mesen version). Building, tracing and checking do not need it.

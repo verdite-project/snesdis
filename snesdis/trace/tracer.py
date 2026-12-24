@@ -587,12 +587,15 @@ class Tracer:
                 pc = nxt
 
     def pushed_next(self, hist, nxt):
-        """`pea next-1 : jml [cell]` is a call through a pointer, and so is `ldx #next-1 : phx : jmp (cell)`: the code
-        after it runs when the callee returns. The register widths there are taken to be those of the jump."""
+        """`pea next-1 : jml [cell]` is a call through a pointer, and so are `per next-1 : jmp (cell)` and
+        `ldx #next-1 : phx : jmp (cell)`: the code after it runs when the callee returns. The register widths there
+        are taken to be those of the jump."""
         ops = [(0, 0, 0, 0), (0, 0, 0, 0)] + hist[-3:-1]
         op, operand, m, x = ops[-1]
         if op in (0xDA, 0x5A, 0x48) and not (m if op == 0x48 else x):
             op, operand = 0xF4 if ops[-2][0] == {0xDA: 0xA2, 0x5A: 0xA0, 0x48: 0xA9}[op] else 0, ops[-2][1]
+        if op == 0x62:                        # relative to the jump behind it, which has three bytes
+            op, operand = 0xF4, nxt - 3 + operand & 0xFFFF
         return op == 0xF4 and operand == (nxt - 1) & 0xFFFF
 
     # ------------------------------------------------------------------

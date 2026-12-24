@@ -58,7 +58,7 @@ static u32 size, shift, page[2048];
 static u8 op_of[256], mode_of[256], *rom, *known;
 static u32 handlers[32], nhandlers;
 static Cell wram[0x20000], ca[2], cx[2], cy[2], cd[2], cdb, io[0x80];
-static u8 val[0x20000], held[0x20000][33], iov[0x80], exec_[1 << 22];
+static u8 val[0x20000], held[0x20000][33], iov[0x80], exec_[1 << 23];
 static u32 wmadd, *from_, prev_pc = NONE;
 static u64 rows, loads, mismatch, nframes;
 static struct { u32 size, *to; u8 *rom; } builds[8]; static u32 nbuilds;
@@ -529,7 +529,7 @@ int main(int argc, char **argv) {
     need(magic, 4, f);
     if (memcmp(magic, "ORG1", 4)) { fprintf(stderr, "origins: not a config\n"); return 2; }
     need(&size, 4, f); need(page, sizeof page, f); need(op_of, 256, f); need(mode_of, 256, f); need(&nhandlers, 4, f);
-    if (size > sizeof exec_ * 2 || nhandlers < 1 || nhandlers > 32) { fprintf(stderr, "origins: bad config\n"); return 2; }
+    if (size > sizeof exec_ || nhandlers < 1 || nhandlers > 32) { fprintf(stderr, "origins: bad config\n"); return 2; }
     need(handlers, 4 * nhandlers, f); need(&shift, 4, f);
     if (shift != 15 && shift != 16) { fprintf(stderr, "origins: bad config\n"); return 2; }
     rom = malloc(size); known = malloc(size); finds = calloc(HASH, sizeof *finds); from_ = calloc(size, 4);

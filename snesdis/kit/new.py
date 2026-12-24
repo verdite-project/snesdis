@@ -112,7 +112,7 @@ def profile_text(name, title, rom, mode, h, stops):
              "FastROM: code normally runs in $80 and up" if fast else "SlowROM: code normally runs below $80"),
          "mirrors = [%s]" % ("0x00" if mode == "lorom" else "0x80, 0x00" if fast else "0x00, 0x80"), ""]
     if mode == "exhirom":
-        t[-2] = "mirrors = [0x80]"
+        t[-2] = "mirrors = [0x80, 0x00]"            # the first 4 MB and the rest
     if kind & 0x0F in (1, 2) and 0 < sram <= 8:
         t += ["[sram]", "size = 0x%X" % (1024 << sram), ""]
     t += ["[trace]"]
@@ -142,7 +142,7 @@ def module_map(m, size):
             half = m.canon(off + 0x8000)
             out.append("%s-%s  unsorted  unsorted/%s_lo.s" % (fmt(a), fmt(half), name))
             out.append("%s-%s  system  system/%s_hi.s  run=%02X" % (
-                fmt(half), fmt(m.canon(m.header - 0x10)), name, 0x80 if 0x80 in m.mirrors else 0x00))
+                fmt(half), fmt(m.canon(m.header - 0x10)), name, 0x80 if 0x80 in m.mirrors and m.mode != "exhirom" else 0x00))
         if off <= m.header < off + step:            # the 16 bytes before it: maker and game code
             out.append("%s-%s  system  system/header.s  run=00  fixed" % (fmt(m.canon(m.header - 0x10)), fmt(end)))
     return "\n".join(out) + "\n"
@@ -199,7 +199,7 @@ def create(rom_path, root, name=None, title=None, mode=None, url=link.URL):
                 raise
             wrong = True
         m = mapping.Mapping(mode, len(rom), canonical=CANON[mode],
-                            mirrors=(0x80,) if mode == "exhirom" or rom[h + 0x15] & 0x10 else (0x00,))
+                            mirrors=(0x80, 0x00) if mode == "exhirom" else (0x80,) if rom[h + 0x15] & 0x10 else (0x00,))
     except mapping.MapError as e:
         raise SystemExit(str(e))
     if os.path.isdir(root) and os.listdir(root):
