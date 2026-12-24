@@ -88,3 +88,33 @@ page:   stz z:$00
         rts
 """)
         self.assertRegex(self.text("context.auto.txt"), r"(?m)^%s-\S+ D=\$4300" % self.label("page"))
+
+    def test_table_with_other_words_between(self):
+        """Every second word is a number, which looks like an address in the bank; the table is a declared one."""
+        self.game("""
+extra:  phk
+        plb
+        lda a:$0010
+        asl a
+        asl a
+        tax
+        lda f:mixed,x
+        sta z:$88
+        per back-1
+site:   jmp ($0088)
+back:   rts
+mixed:  .addr .loword(one1)
+        .word $8020
+        .addr .loword(one2)
+        .word $8021
+        .addr .loword(one1)
+mixend: .word $8022
+one1:   lda a:.loword(wordsA)
+        rts
+one2:   lda a:.loword(wordsB)
+        rts
+""", seeds=["codetable {mixed}-{mixend} m16 x16 stride=4 site={site}"])
+        self.moved()
+        source = self.g.read("build/s0/src/main/bank80.s")
+        for n in (0x20, 0x21, 0x22):
+            self.assertIn(".byte $%02X, $80" % n, source)

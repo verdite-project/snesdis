@@ -296,7 +296,7 @@ For a source that can move, each address must be a label. `python tools/dis/relo
 
 - pointer constants (`operands.auto.txt`): pushed return addresses, the halves of a handler address stored in a hook, low word and bank stored in a cell used as `[cell]`,
   `MVN` sources, an index into a table at the start of a bank, `JML` built in RAM;
-- pointer tables inside data (`data.auto.txt`): words the code loads and uses as addresses;
+- pointer tables inside data (`data.auto.txt`): words the code loads and uses as addresses; none at an entry of a `codetable`, whose line gives the true length and distance;
 - pointers the codecs report.
 
 With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator saw being read. For the rest, in `db/seeds.txt`:

@@ -227,6 +227,13 @@ def without(database, tables, size):
     return out, used
 
 
+def undeclared(database, tables):
+    """The tables found from the code, without those that begin at an entry of a `codetable`: the declared one has the true
+    length, and with `stride` the words between its entries are no addresses."""
+    entries = {o for (s, e, *more) in database.codetables for size in (more[7],) for o in range(to_off(s), to_off(s) + e - s, size)}
+    return {to: t for to, t in tables.items() if to not in entries}
+
+
 def render_tables(database, prog, tables, tables24, extra=()):
     per = collections.defaultdict(list)
     rows = [(to, "%s +$%X ptr16 bank=%02X  # %s\n" % (fa(canon(to)), 2 * n, bank, why)) for to, (n, bank, why) in tables.items()]
@@ -314,8 +321,8 @@ def main(argv=None):
                 found[site] = (expr, why)
                 fnd.why[why.split()[0]] += 1
     opers = render_operands(database, prog, found)
-    tables, used = without(database, trim_tables(fnd.tables, fnd.first_target), 2)
-    tables24, used24 = without(database, fnd.tables24, 3)
+    tables, used = without(database, undeclared(database, trim_tables(fnd.tables, fnd.first_target)), 2)
+    tables24, used24 = without(database, undeclared(database, fnd.tables24), 3)
     for (a, e, path, n) in database.notptrs:
         if (path, n) not in used | used24:
             prog.problem("warning", "notptr %s-%s: nothing is taken for a table of pointers there" % (fa(a), fa(e)), path, n)
