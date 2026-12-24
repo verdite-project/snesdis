@@ -62,7 +62,7 @@ Both get the same buttons. Exit status 0: equal. Default channels `video,apu,spc
 
 The region comes from the header of the cartridge: a European game runs with 312 lines and 50 frames a second. All counts are in frames, so an input script is
 good for one version of a game only.
-`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both, or else the first byte that is not the same on its way to the PPU ([relocation.md](relocation.md#3-compare)).
+`diverge.py --a A --b B --inputs S.inp --frame N` finds the first instruction that is not the same place in both, or else the first byte that is not the same on its way to the PPU ([relocation.md](relocation.md#3-compare)). `--sram FILE.srm` starts both with a battery file.
 
 Each comparison writes to a folder of its own. When a second one starts while the first is running, it takes the next free name (`compare-2`) and says so; `--name` chooses one. The
 same holds for `diverge.py`.
