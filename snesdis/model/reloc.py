@@ -228,9 +228,15 @@ def without(database, tables, size):
 
 
 def undeclared(database, tables):
-    """The tables found from the code, without those that begin at an entry of a `codetable`: the declared one has the true
-    length, and with `stride` the words between its entries are no addresses."""
+    """The tables found from the code, without those that begin at an entry of a `codetable`, or of a `ptrfield` line with
+    `stride`: the declared one has the true length, and the words between its entries are no addresses."""
     entries = {o for (s, e, *more) in database.codetables for size in (more[7],) for o in range(to_off(s), to_off(s) + e - s, size)}
+    lines = collections.defaultdict(list)
+    for (a, size, _bank, path, n, _form) in database.ptrfield_seeds:
+        lines[path, n].append((to_off(a), size))
+    for fields in lines.values():
+        if len(fields) > 1 and None not in fields[0] and fields[1][0] != sum(fields[0]):
+            entries.update(o for o, _size in fields)
     return {to: t for to, t in tables.items() if to not in entries}
 
 

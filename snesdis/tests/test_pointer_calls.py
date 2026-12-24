@@ -120,6 +120,35 @@ one2:   lda a:.loword(wordsB)
         for n in (0x20, 0x21, 0x22):
             self.assertIn(".byte $%02X, $80" % n, source)
 
+    def test_pointers_with_other_words_between(self):
+        """Records of an address and two numbers that look like addresses of the bank; a `ptrfield` line says which are."""
+        seeds = []
+        for want in (7, 1):
+            self.game("""
+extra:  lda a:$0010
+        asl a
+        asl a
+        asl a
+        tax
+load:   lda f:recs,x
+        sta z:$10
+        lda #$0080
+        sta z:$12
+        lda [$10]
+        rts
+recs:   .addr .loword(one1)
+        .word $8020, $8021, 0
+        .addr .loword(one2)
+        .word $8022, $8023, 0
+one1:   .word 1
+one2:   .word 2
+""", seeds=seeds)
+            fields = [line for line in self.text("data.auto.txt").splitlines() if line.startswith((self.label("recs"), at(self.n["recs"] + 8)))]
+            self.assertEqual(len(fields), 1 if want == 7 else 2, fields)
+            self.assertIn("+$%X " % (2 * want), fields[0])
+            seeds = ["ptrfield {recs} ptr16 bank=80 stride=8 count=2"]
+            self.g.close()
+
     def test_handler_that_joins_a_common_way_out(self):
         """It comes there with an 8-bit A, all others with 16 bits; the way out begins with `rep #$20`."""
         self.game("""
