@@ -144,6 +144,47 @@ class Mod(unittest.TestCase):
         return b[:4] + b"\x99" + b[4:14] + b"\x98\x97" + b[14:17] + own + b[19:]
 
 
+class Places(Mod):
+    """An edited tree where the build empties directories: refused, and every file of it is still there."""
+
+    def refused(self, tree, build, want, *more):
+        for n in NAMES:
+            self.game.write("%s/%s.txt" % (tree, n), "aa bb")
+        for mode in ((), ("--mod",)):
+            code, out = self.game.run("build", "--build-dir", build, *mode, "--assets", tree, *more)
+            self.assertNotEqual(code, 0, out)
+            self.assertRegex(out, want)
+            self.assertEqual([self.game.read(*tree.split("/"), n + ".txt") for n in NAMES], ["aa bb"] * 3)
+
+    def test_the_directory_the_build_writes(self):
+        self.refused("build/clash/assets", "build/clash", "the build empties")
+
+    def test_inside_of_it(self):
+        self.refused("build/deep/assets/mine", "build/deep", "the build empties")
+
+    def test_around_it(self):
+        """The build empties only its own part of such a tree."""
+        text = bytes(self.old["one"]).hex()
+        self.game.write("build/around/one.txt", text)
+        code, out = self.game.run("build", "--build-dir", "build/around", "--mod", "--assets", "build/around")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.game.read("build", "around", "one.txt"), text)
+
+    def test_the_fresh_extraction(self):
+        self.refused("build/fresh/fresh-assets", "build/fresh", "the build empties")
+
+    def test_clean(self):
+        self.refused("build/clean/edited", "build/clean", "--clean would delete", "--clean")
+
+    def test_the_game_as_build_directory(self):
+        self.refused("edited", ".", "must not hold the game")
+
+    def test_beside_it(self):
+        self.game.write("build/beside/edited/one.txt", bytes(self.old["one"]).hex())
+        code, out = self.game.run("build", "--build-dir", "build/beside", "--mod", "--assets", "build/beside/edited")
+        self.assertEqual(code, 0, out)
+
+
 class Told(Mod):
     def tearDown(self):
         self.plugin("Told")
