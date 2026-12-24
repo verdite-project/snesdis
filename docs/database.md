@@ -394,6 +394,6 @@ always.
 
 - Widths are stated: `.a8`, `.i16` after each `REP`/`SEP` and after a global label.
 - Every memory operand carries its size: `z:` direct page, `a:` absolute, `f:` long.
-- Labels are 24-bit; a reference through a mirror is `Label & $3FFFFF`.
+- Labels are 24-bit; a reference through a mirror is `Label & $3FFFFF`; the bank byte of a `$C0`-`$FF` label seen through `$80`-`$BF` is `^(Label) & $3F | $80`.
 - `BRK`, `COP`, `WDM` are `.byte` with the mnemonic in a comment.
 - The linker takes 255 input files at most; with more than 240 source files the build assembles several as one object.

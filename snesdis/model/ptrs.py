@@ -93,6 +93,8 @@ def _bank_byte_form(E, V, val):
     for high in (0x80, 0xC0):                   # the FastROM or whole-bank view of a label that runs below $80
         if (vb | high) == val:
             return "^(%s) | $%02X" % (E, high)
+    if (vb & 0x3F | 0x80) == val:                # the FastROM view of a label that runs in $C0-$FF
+        return "^(%s) & $3F | $80" % E
     return None
 
 
