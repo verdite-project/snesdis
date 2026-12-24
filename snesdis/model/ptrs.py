@@ -588,7 +588,10 @@ class Finder:
             for c, ks in cu.items():
                 glob[c] |= ks
         gextra = {}
+        numbers = gameprofile.current().number_cells      # ... unless routines also take plain numbers there
         for c, ks in glob.items():
+            if c in numbers:
+                continue
             if ("l",) in ks:
                 gextra[c] = {("l",)}
             else:

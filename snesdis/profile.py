@@ -32,7 +32,7 @@ KEYS = {
     "run": {"mirrors": (list, [])},
     "sram": {"size": (int, 0), "bank": (int, None)},
     "trace": {"trap": (list, []), "max_drop": (float, 1.0)},
-    "pointers": {"ffff_is_end": (bool, False), "bank_without_base": (bool, False)},
+    "pointers": {"ffff_is_end": (bool, False), "bank_without_base": (bool, False), "number_cells": (list, [])},
     "output": {"expand": (int, 0), "numbers": (int, 0)},
     "plugins": {"codecs": (str, None), "overlays": (str, None), "emulator": (str, None)},
     "emulator": {"boot": (list, []), "wram_exclude": (str, None), "sample": (str, None)},
@@ -97,6 +97,9 @@ class Profile:
         self.max_drop = val["trace", "max_drop"]
         self.ffff_is_end = val["pointers", "ffff_is_end"]
         self.bank_without_base = val["pointers", "bank_without_base"]
+        self.number_cells = frozenset(val["pointers", "number_cells"])
+        if not all(isinstance(c, int) and 0 <= c <= 0xFFFF for c in self.number_cells):
+            raise ProfileError("%s: [pointers] number_cells: want addresses of work RAM, 0 to 0xFFFF" % where)
         self.expand = val["output", "expand"]
         self.numbers = val["output", "numbers"]
         self.plugin_files = {k: val["plugins", k] for k in KEYS["plugins"]}
