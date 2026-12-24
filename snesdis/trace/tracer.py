@@ -171,6 +171,8 @@ class Tracer:
         while stack and n < budget:
             pc, m, x = stack.pop()
             while n < budget:
+                if n and pc in self.mxforce:
+                    break                      # `setmx`: read by hand, and run() goes on with the widths given there
                 if (pc, m, x) in seen:
                     break
                 seen.add((pc, m, x))

@@ -101,7 +101,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `preserve <routine>` | returns with the caller's widths |
 | `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
 | `skipcall <address>` | do not follow this call target |
-| `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it |
+| `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it; also when the trace tries whether an address leads to code |
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
 | `overlay <ram> <packing> <rom>` | a packed program that runs from RAM |

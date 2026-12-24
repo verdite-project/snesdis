@@ -118,3 +118,17 @@ one2:   lda a:.loword(wordsB)
         source = self.g.read("build/s0/src/main/bank80.s")
         for n in (0x20, 0x21, 0x22):
             self.assertIn(".byte $%02X, $80" % n, source)
+
+    def test_code_behind_a_call_with_setmx(self):
+        """What follows a call is followed when it decodes; the widths a `setmx` line gives a place in it count there."""
+        self.game("""
+extra:  jsr helper
+        sep #$20
+        bra wide
+wide:   lda #$4242                                  ; with 8 bits: lda #$42 : wdm
+        rep #$20
+        rts
+helper: rts
+""", seeds=["setmx {wide} m16"])
+        self.assertNotIn("not followed", self.ok("trace"))
+        self.assertRegex(self.text("code.txt"), r"(?m)^code %s-\S+ m16 x16 t1" % self.label("wide"))
