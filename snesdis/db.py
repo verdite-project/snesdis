@@ -211,6 +211,7 @@ class DB:
         self.hooks = []             # (RAM cell, m, x, minus1): 24-bit cells that hold the address of code
         self.immargs = []           # (routine, register, slot, m, x, bank register): routines that store a register into a code slot
         self.codetables = []        # (start, end, bank, m, x, minus1, site, file, line, bytes of an entry, targets are routines?): tables of code addresses by hand
+        self.inlinetables = {}      # routine -> (m, x, site of its jump or None): it jumps through a table of words behind each call
         self.ijumps = []            # (site, slot or None, [targets], file, line): indirect jump targets
         self.entries = []           # (addr, {"D": v, "DB": v}, file, line): asserted entry states
         self.copfields = []         # pointer fields among those parameters
@@ -276,7 +277,7 @@ class DB:
                         if pos not in (["ptr16"], ["ptr24"]) or form is not None and (pos == ["ptr16"] or "bank" in kv):
                             raise ValueError
                     except ValueError:
-                        self.problem("error", path, n, "want: <range> ptr16|ptr24 [bank=BB], or ptr24 [lin=BB|base=BB] [flags=MASK]")
+                        self.problem("error", path, n, "want: <range> ptr16|ptr24 [bank=BB], or ptr24 [lin=BB|base=BB [org=$8000]] [flags=MASK]")
                         continue
                     self.ptrfields.append((rg[0], rg[1], 2 if pos[0] == "ptr16" else 3, int(kv["bank"], 16) if "bank" in kv else None, path, n, form))
         self.ptrfields = self.copfields + self.ptrfields
@@ -519,7 +520,7 @@ class DB:
                 if rg is not None:
                     self.anybank.append(rg)
             elif cmd == "ptrfield" and len(t) >= 3:
-                # ptrfield <addr> ptr16|ptr24 [bank=BB|lin=BB|base=BB] [flags=MASK] [stride=N count=K]: pointer words inside data
+                # ptrfield <addr> ptr16|ptr24 [bank=BB|lin=BB|base=BB [org=$8000]] [flags=MASK] [stride=N count=K]: pointer words inside data
                 # (also inside codec ranges), proved from the code that reads them; tools/dis/reloc.py
                 # copies them into data.auto.txt
                 a = self._addr(t[1], path, n)
@@ -539,7 +540,7 @@ class DB:
                 except ValueError:
                     a = None
                 if a is None or pos not in (["ptr16"], ["ptr24"]):
-                    self.problem("error", path, n, "want: ptrfield <addr> ptr16|ptr24 [bank=BB|bankat=+N] [stride=N count=K], or ptr24 [lin=BB|base=BB] [flags=$800000] [stride=N count=K]")
+                    self.problem("error", path, n, "want: ptrfield <addr> ptr16|ptr24 [bank=BB|bankat=+N] [stride=N count=K], or ptr24 [lin=BB|base=BB [org=$8000]] [flags=$800000] [stride=N count=K]")
                     continue
                 size = 2 if pos[0] == "ptr16" else 3
                 for i in range(count):
@@ -739,6 +740,19 @@ class DB:
                 for s, e in [rg] if step == size else [(s, s + size) for s in range(rg[0], rg[1], step)]:
                     self.codetables.append((s, e, int(bank, 16) if bank else rg[0] >> 16, mx["m"], mx["x"], int("minus1" in pos), site, path, n,
                                             size, "entry" not in pos))
+            elif cmd == "inlinetable" and len(t) >= 2:
+                # inlinetable <routine> m8 x16 [site=<jump>]: a call of the routine is followed by a table of words, addresses of
+                # code in the bank of the caller; the routine takes its return address as the base, jumps to one of them with
+                # these widths, and never comes back. site: the jump that does it. `tablelen <the call> <n>` gives a length
+                a = self._addr(t[1], path, n)
+                pos, kv = _kv(t[2:])
+                mx = dict(filter(None, map(parse_mx, pos)))
+                if len(mx) != 2 or len(pos) != 2 or set(kv) - {"site"}:
+                    self.problem("error", path, n, "want: inlinetable <routine> m8|m16 x8|x16 [site=<jump>]")
+                    continue
+                site = self._addr(kv["site"], path, n) if "site" in kv else None
+                if a is not None:
+                    self.inlinetables[a] = (mx["m"], mx["x"], site)
             elif cmd == "ijump" and len(t) >= 3:
                 # ijump <site> slot=<operand> | <target> ...: targets of the JMP (abs) at <site>
                 a = self._addr(t[1], path, n)

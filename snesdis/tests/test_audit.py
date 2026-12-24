@@ -21,6 +21,19 @@ def row(pc, code, a=0, x=0, y=0, ea=None, s=0x1FF0, db=0x80, p=0x00, d=0):
     return ("%-60s" % (t + (" [$%06X]" % ea if ea is not None else ""))) + "\n"
 
 
+class Batteries(unittest.TestCase):
+    def test_which_input_gets_which(self):
+        with tempfile.TemporaryDirectory() as d:
+            one, two = (os.path.join(d, n) for n in ("one.srm", "two.srm"))
+            for f in (one, two):
+                open(f, "wb").close()
+            self.assertEqual(audit.batteries(["a", "b"], []), [None, None])
+            self.assertEqual(audit.batteries(["a", "b"], [one]), [one, one])
+            self.assertEqual(audit.batteries(["a", "b", "c"], [two, "-", one]), [two, None, one])
+            for bad in ([one, two], [os.path.join(d, "missing.srm")]):
+                self.assertRaises(SystemExit, audit.batteries, ["a", "b", "c"], bad)
+
+
 @unittest.skipUnless(audit.compiler(), "no C compiler")
 class Origins(unittest.TestCase):
     def setUp(self):

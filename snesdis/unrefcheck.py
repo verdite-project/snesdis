@@ -135,6 +135,12 @@ def classify(p):
             i += 1
         return False
 
+    def behind_its_call(o):
+        """A table that the routine called in front of it reads (`inlinetable`)"""
+        site = p.table_at[o].site if o in p.table_at else None
+        ins = p.insn.get(to_off(site)) if site is not None else None
+        return ins is not None and ins.op in (0x20, 0x22) and ins.off + ins.ln == o
+
     glob = sorted(o for o, lb in p.labels.items() if not lb.cheap)
     counts = {}
     rows = []
@@ -153,6 +159,8 @@ def classify(p):
             why = "referenced"
         elif p.kind[o] == 1 and p.falls_into(o):
             why = "code entered by fall-through"
+        elif behind_its_call(o):
+            why = "read by the call in front of it"
         else:
             u = next(((a, b) for (a, b) in units if a <= o < b), None)
             r = range_of(o)

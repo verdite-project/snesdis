@@ -351,6 +351,11 @@ class RegContexts:
         if op in NEUTRAL:
             succ.append((nxt, st))
             return
+        if op in (0x20, 0x22) and off in self.site_table:
+            # `inlinetable`: the routine takes the return address off the stack and jumps to an entry of the table behind the call
+            st = self._call_state(st, [ins.tgt] if ins.tgt is not None and p.kind[ins.tgt] == 1 else [], off, calls)
+            succ.extend((t, st) for t in self.site_table[off][0])
+            return
         if op == 0x20 or op == 0x22:
             tg = [ins.tgt] if ins.tgt is not None and p.kind[ins.tgt] == 1 else []
             succ.append((nxt, self._call_state(st, tg, off, calls)))

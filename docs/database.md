@@ -96,6 +96,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
 | `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`, `sta $7F1000,x`) are code addresses; `minus1` as above |
 | `codetable <range> m16 x16 [bank=BB\|ptr24] [stride=N] [minus1] [entry] [site=<jump>]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`. It makes the seeds and the pointer fields at once. `ptr24`: entries of three bytes with the bank; `stride=N`: an entry every N bytes and other data between them (the range ends with an entry or with the bytes behind it); `entry`: the targets are places inside a routine and do not become routines |
+| `inlinetable <routine> m8 x16 [site=<jump>]` | every call of this routine is followed by a table of words, code addresses in the bank of the call. The routine takes its return address as the base of the table, jumps to one entry with these widths, and never comes back: the entry returns for the caller. Each table ends where the first code behind it begins; `tablelen <the call> <n>` gives another length. `site`: the jump inside that does it, which then counts as settled |
 | `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM. `dispatch.py` then counts the jump as settled |
 | `preserve <routine>` | returns with the caller's widths |
 | `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
@@ -303,10 +304,10 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 |---|---|
 | `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller. A cell of the direct page can be written `$66`; the constant may also be the base in `adc #base / sta $66` |
 | `ptrimm <address> bank=BB\|@<address> [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less). `bank=@C2:8010`: the bank is the constant of the instruction at C2:8010 (`adc #low / sta $66 ... lda #bank / sta $68`), and both halves become expressions of the same label |
-| `filler <range>` | unused space, also when it is not one run of one byte (stripes of `$00` and `$FF`, for example). Moved builds take their room from it, so be sure that nothing reads it |
+| `filler <range>` | unused space, also when it is not one run of one byte: stripes of `$00` and `$FF`, memory that was never written, what is left of another version of the code. Moved builds and longer edits take their room from it, so be sure that nothing reads it. When it ends its file and is not one run, all of its bytes are left out once the room is needed; the plain build keeps them |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
-| `ptrfield <address> ptr24 [base=BB\|lin=BB] [flags=$800000] [stride=N count=K]` | `base`: the third byte is the bank minus `BB`. `flags`: these bits of the value are no part of the address (below) |
+| `ptrfield <address> ptr24 [base=BB [org=$8000]\|lin=BB] [flags=$800000] [stride=N count=K]` | `base`: the third byte is the bank minus `BB`; with `org`, the low word counts from there too. `flags`: these bits of the value are no part of the address (below) |
 | `notptr <range>` | `reloc.py` finds tables by the code that reads them, and takes as many words as look like addresses. Nothing in this range is one: for numbers behind a table, also inside a range that a codec rebuilds. A `ptrfield` line or a codec that reports a pointer there is an error |
 | `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
 | `unit <range>` (also `<start> +<length>`) | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
@@ -315,7 +316,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 
 **Packed pointers.** Some games store an address as `(bank - BB) * $8000 + (address & $7FFF)`, so that a value plus a length is again a value. Their reader does `bank = BB + (value >> 15)`
 and sets bit 15 of the address, except from bank `$C0` on. `BB` is mostly the bank of the table or of the file that holds the pointers: read it in the code. In the source they are `packedptr Label, $BB`, a macro.
-This form names the upper half of a bank below `$C0` and the lower half of a bank from `$C0` on, and nothing before bank `BB`. When a moved or modified build puts the target
+This form names the upper half of a bank below `$C0` and the lower half of a bank from `$C0` on, and nothing before bank `BB`. With LoROM every bank is meant with its upper half, also from `$C0` on. When a moved or modified build puts the target
 somewhere else, the build stops at the link and says which line of the source it is; `run=` for the file of the target keeps it in its half. A codec reports such a field with a fourth item, `"ptr24 lin=86"`
 ([profile.md](profile.md)), and gets the value to write from `snesdis.model.packed.value(address, BB)`.
 
@@ -323,6 +324,9 @@ somewhere else, the build stops at the link and says which line of the source it
 it before it uses the rest as an address; `lin=C0 flags=$800000` and `base=D9 flags=$800000` say both. Each pointer keeps the flags it has. In the source they are
 `bankptr Label, $D9, $800000, $000000` (and `packedptr` with the same two): the mask, and the flags of this one. An address that is before bank `BB` or needs one of these bits stops the build at the link. For
 a codec: `packed.value(address, "ptr24 base=D9 flags=$800000", flags)`.
+
+**Counted from the start of a LoROM bank.** `base=87 org=$8000`: the value is the distance from `87:8000`, bank and low word apart, and the reader adds `$87` to the one and `$8000` to the other. In the source it is
+`distptr Label, $87, $8000`. A target in front of either stops the build at the link.
 
 **Distances.** A value that is the distance from the field, or from the start of a table, has no form here. Where both ends lie in the same codec range or `unit`, it does not change when they move. Where they do
 not, the bank edges between them, the sign and the size are different in every game: let the codec build the value of an edit, and put both ends in one `unit`.

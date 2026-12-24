@@ -1,6 +1,6 @@
 """audit.py -- what does the running game use that the database does not know?
 
-    python tools/emu/audit.py --inputs SCRIPT [--inputs SCRIPT ...] [--rom ROM] [--frames N]
+    python tools/emu/audit.py --inputs SCRIPT [--inputs SCRIPT ...] [--sram FILE.srm ...] [--rom ROM] [--frames N]
                               [--moved BUILD_DIR ...] [--banks] [--all] [--workers N] [--out DIR]
 
 The static check of a moved ROM (docs/relocation.md) sees only the addresses the database knows. This
@@ -165,7 +165,7 @@ def merge(results):
 
 
 # -------------------------------------------------------------------------------- one run
-def record(rom, inputs, frames, config, out):
+def record(rom, inputs, frames, config, out, sram=None):
     """Play the ROM with the trace going into the C program."""
     from snesdis.emu import inputs as inp
     from snesdis.emu import mesen
@@ -179,7 +179,7 @@ def record(rom, inputs, frames, config, out):
         frames = frames or src.total_frames()
         ctx = type("Ctx", (), {})()
         m = mesen.Mesen(out + ".home")
-        m.load(rom)
+        m.load(rom, sram=sram)
         ctx.m, ctx.frame, ctx.rom = m, 0, rom
         m.set_input(inp.mask_to_names(src.next(ctx)[0] or 0))
 
@@ -518,13 +518,26 @@ def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False
     return lines, total
 
 
+def batteries(inputs, srams):
+    """The battery file of each input script: none, the same for all, or one for each in their order (`-`: none)."""
+    if len(srams) not in (0, 1, len(inputs)):
+        raise SystemExit("error: %d --sram for %d --inputs: give none, one for all, or one for each (- for none)" % (len(srams), len(inputs)))
+    each = srams if len(srams) == len(inputs) else (srams or ["-"]) * len(inputs)
+    for f in each:
+        if f != "-" and not os.path.isfile(f):
+            raise SystemExit("error: no battery file %s" % f)
+    return [None if f == "-" else os.path.abspath(f) for f in each]
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["record"]:
-        record(argv[1], argv[2], int(argv[3]), argv[4], argv[5])
+        record(argv[1], argv[2], int(argv[3]), argv[4], argv[5], *argv[6:7])
         return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--inputs", action="append", required=True)
+    ap.add_argument("--sram", action="append", default=[], metavar="FILE.srm",
+                    help="battery RAM to start with: once for all inputs, or once for each in their order (- for none)")
     ap.add_argument("--rom", default=ROM, help="the original (default: the profile's ROM)")
     ap.add_argument("--frames", type=int, default=0, help="default: the length of the script")
     ap.add_argument("--moved", action="append", default=[], metavar="BUILD_DIR", help="a build of tools/build.py --shift: list first what moved there")
@@ -534,6 +547,7 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "emu", "audit"))
     a = ap.parse_args(argv)
+    srams = batteries(a.inputs, a.sram)
     os.makedirs(a.out, exist_ok=True)
     with open(a.rom, "rb") as f:
         rom = f.read()
@@ -544,7 +558,7 @@ def main(argv=None):
     config = os.path.join(a.out, "config.bin")
     write_config(config, rom, known.bytes, [load_build(d) for d in a.moved])
     outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(a.inputs))]
-    todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o) for s, o in zip(a.inputs, outs)]
+    todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o, *([b] if b else [])) for s, o, b in zip(a.inputs, outs, srams)]
     for i in range(0, len(todo), max(1, a.workers)):
         ps = [subprocess.Popen(c) for c in todo[i:i + max(1, a.workers)]]
         if any([p.wait() for p in ps]):

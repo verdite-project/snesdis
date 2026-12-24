@@ -91,7 +91,7 @@ Two ROMs of one layout, `--strict`, and channels you name yourself are always co
 ## Audit
 
 ```
-python tools/emu/audit.py --inputs S.inp [--inputs T.inp] [--moved build/rot] [--frames N] [--all] [--banks] [--seeds FILE]
+python tools/emu/audit.py --inputs S.inp [--inputs T.inp] [--sram F.srm] [--moved build/rot] [--frames N] [--all] [--banks] [--seeds FILE]
 ```
 
 Plays the original and follows every byte from the ROM through registers, work RAM, stack, block moves and DMA to the place where it is used in an address of the ROM.

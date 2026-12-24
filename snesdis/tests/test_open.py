@@ -159,6 +159,23 @@ class Builds(unittest.TestCase):
         self.assertNotIn("NOT taken", out)
         self.assertNotEqual(moved[0xFFC0:0xFFE0], rom[0xFFC0:0xFFE0])
 
+    def test_named_free_space_of_any_bytes(self):
+        """The end of a bank that was never written, or holds what is left of another version: a `filler` line makes it room."""
+        rom = bytearray(self.game.rom)
+        rom[0xC000:0x10000] = bytes((i * i >> 5) & 0x7F | 1 for i in range(0x4000))
+        self.other(rom)
+        spec = ("--shift", "pad=16,data=16,areas=BANK_81")
+        code, out, _moved, _f = self.build(*spec)
+        self.assertEqual(code, 1, out)
+        self.assertIn("not shifted for want of room: BANK_81", out)
+        self.seeds("filler 81:F000-82:0000")
+        code, out, moved, _f = self.build(*spec)
+        self.assertEqual(code, 0, out)
+        self.assertIn("SHIFTED BUILD OK", out)
+        self.assertNotEqual(moved[0x8000:0xF000], rom[0x8000:0xF000])
+        code, out, same, _f = self.build()                              # where nothing needs the room the bytes stay
+        self.assertEqual((code, same), (0, bytes(rom)), out)
+
     def other(self, rom):
         """Work on another ROM with the same code for the length of a test."""
         import hashlib
@@ -190,6 +207,21 @@ class Builds(unittest.TestCase):
         self.assertTrue([r for r in rows if r[0] != r[2]], out)
         self.assertEqual([r for r in rows if (r[0] - r[2]) & 0xFF], [])
         self.assertEqual(sum(b - a for a, b, _n in rows), 0x8000)
+
+    def test_rotate_by_256_behind_a_unit_over_the_edge(self):
+        """The end of a unit is a place to cut although no label is there."""
+        rom = bytearray(self.game.rom)
+        rom[0x18100:0x20000] = (b"\x33\x44\x35" * 0x4000)[:0x7F00]
+        self.other(rom)
+        self.game.write("db/modules/data/data.txt", "83:9100 +$10 bytes\n83:9110 +$10 bytes\n83:A100 +$10 bytes\n83:A110 +$10 bytes\n")
+        self.addCleanup(self.game.write, "db/modules/data/data.txt", "")
+        self.seeds("unit %s-83:8100" % toyrom.at(self.game.names["over"]))
+        code, out, _rom, folder = self.build("--shift", "rotate=256,areas=BANK_83")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("unexplained", out)
+        rows = [r for r in self.pieces(folder) if r[0] >> 16 == 0x83]
+        self.assertTrue([r for r in rows if r[0] != r[2]], out)
+        self.assertEqual([r for r in rows if (r[0] - r[2]) & 0xFF], [])
 
     def test_rotate_by_n_stands_alone(self):
         for spec in ("rotate=256,pad=16", "rotate=1"):

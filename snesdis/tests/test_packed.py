@@ -230,7 +230,7 @@ class Fields(Case):
                      "ptrfield C1:0000 ptr24 lin=180", "ptrfield C1:0000 ptr24 lin=x", "ptrfield C1:0000 ptr24 lin=80 base=80",
                      "ptrfield C1:0000 ptr16 flags=$8000", "ptrfield C1:0000 ptr24 flags=0", "ptrfield C1:0000 ptr24 flags=$1000000", "ptrfield C1:0000 ptr24 base=C0 bank=C1"):
             g.write("db/seeds.txt", SEEDS[0] + "\n" + line + "\n")
-            self.assertIn("or ptr24 [lin=BB|base=BB]", self.ok("", "lint", code=1), line)
+            self.assertIn("or ptr24 [lin=BB|base=BB [org=$8000]]", self.ok("", "lint", code=1), line)
         g.write("db/seeds.txt", "\n".join(SEEDS) + "\n")
         g.write("db/modules/data/data.txt", "C1:0000 +$C ptr24 lin=80\n")
         self.ok("lin= belongs to a `ptrfield` line", "lint", code=1)

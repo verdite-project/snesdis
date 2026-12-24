@@ -76,6 +76,7 @@ def new_tracer(img, database, prev_summary, bases):
     t.nobranch |= database.nobranch
     t.noexit |= database.noexit
     t.mxforce.update(database.mxforce)
+    t.inline.update({to_off(a): v[:2] for a, v in database.inlinetables.items() if to_off(a) is not None})
     t.services.update(database.services)
     for site, n in database.tablelen.items():
         o = to_off(site)

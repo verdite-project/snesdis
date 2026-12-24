@@ -284,7 +284,7 @@ class Finder:
     def retaddr(self):
         """`pea imm` / `lda #imm : pha` with imm+1 the start of a labelled instruction in the bank the
         code runs in, or `pea imm : jml [hook]` with imm+1 the instruction after the jump: a return address pushed for a later RTS/RTL (the value is label-1).
-        The same through X or Y only when the RTS follows and imm+1 is the instruction after it."""
+        The same through X or Y only when the RTS, or a jump through a pointer, follows and imm+1 is the instruction after it."""
         p = self.p
         for off in p.insn_offs:
             ins = p.insn[off]
@@ -301,14 +301,14 @@ class Finder:
                 continue
             jump = p.insn.get(off + ins.ln)         # `pea next-1 : jml [hook]`: a call through a pointer, no label needed
             called = ins.op == 0xF4 and jump is not None and OPS[jump.op][0] in ("JMP", "JML") and jump.off + jump.ln == t
-            if ins.op != 0xF4:                      # `ldy #next-1 : phy : pha : rts`: the RTS calls what A holds
+            if ins.op != 0xF4:                      # `ldy #next-1 : phy : pha : rts`: the RTS calls what A holds; `ldx #next-1 : phx : jmp (cell)`
                 q, last = off + ins.ln, None
                 for _ in range(8):
                     last = p.insn.get(q)
                     if last is None or OPS[last.op][0] in STOP - {"REP", "SEP"}:
                         break
                     q += last.ln
-                called = last is not None and last.op in (0x60, 0x6B) and last.off + last.ln == t
+                called = last is not None and last.op in (0x60, 0x6B, 0x6C, 0xDC) and last.off + last.ln == t
                 jump = last if called else jump
             if not called and (t not in p.labels or ins.op in (0xA2, 0xA0)):
                 continue                            # `ldx #$0002 : phx` saves a count far more often
