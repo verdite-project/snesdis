@@ -257,7 +257,7 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 | `scope=` | `a,b` or `+a` | which scoped RAM names are visible; `+` in front of the outer ones |
 | any | `?` | unknown again |
 
-`reloc.py` finds most of `D` and `DB` itself (`context.auto.txt`), and `D=frame-$0D` for code on a stack frame.
+`reloc.py` finds most of `D` and `DB` itself (`context.auto.txt`), also from two halves (`lda #$43 : xba : lda #$00 : tcd`), and `D=frame-$0D` for code on a stack frame.
 `per next-1 : jmp (cell)`, or the same with `PEA`, is a call when a `codetable` or `ijump` line gives its targets: what follows is part of the same routine and keeps its registers. Write only what the code
 or a trace proves. A line inside a routine may give one of the two: the other stays what the code before it says. Where nothing leads to
 the line, or an `entry` line names the place, a register it does not give is unknown.

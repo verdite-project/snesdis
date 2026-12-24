@@ -81,6 +81,8 @@ def set_low(old, b):
         return U
     if isinstance(old, int):
         return (old & 0xFF00) | b
+    if isinstance(old, tuple) and old[0] == "hi":
+        return old[1] << 8 | b
     return ("lo", b)
 
 
@@ -439,7 +441,7 @@ class RegContexts:
             if m:
                 push(st, 1, st.a if st.a == A0 else lowbyte(st.a))
             else:
-                push(st, 2, U if (isinstance(st.a, tuple) and st.a[0] == "lo") else st.a)
+                push(st, 2, U if (isinstance(st.a, tuple) and st.a[0] in ("lo", "hi")) else st.a)
         elif op == 0x68:                            # PLA
             st.a = set_low(st.a, pop(st, 1)) if m else pop(st, 2)
         elif op in (0xDA, 0x5A):                    # PHX / PHY
@@ -447,7 +449,7 @@ class RegContexts:
             if x:
                 push(st, 1, lowbyte(r))
             else:
-                push(st, 2, U if (isinstance(r, tuple) and r[0] == "lo") else r)
+                push(st, 2, U if (isinstance(r, tuple) and r[0] in ("lo", "hi")) else r)
         elif op in (0xFA, 0x7A):                    # PLX / PLY
             r = pop(st, 1) if x else pop(st, 2)
             if x:
@@ -508,7 +510,10 @@ class RegContexts:
         elif op == 0xBB:
             st.x = st.y
         elif op == 0xEB:                            # XBA
-            st.a = (((st.a & 0xFF) << 8) | (st.a >> 8)) if isinstance(st.a, int) else U
+            if isinstance(st.a, tuple) and st.a[0] in ("lo", "hi"):      # `lda #$43 : xba : lda #$00 : tcd`
+                st.a = ({"lo": "hi", "hi": "lo"}[st.a[0]], st.a[1])
+            else:
+                st.a = (((st.a & 0xFF) << 8) | (st.a >> 8)) if isinstance(st.a, int) else U
         elif op in (0x1A, 0x3A):                    # INC A / DEC A
             n = 1 if op == 0x1A else -1
             if m:

@@ -70,3 +70,21 @@ class Calls(Case):
             self.assertTrue(any(a <= self.n[name] < e for a, e in inside), name + "\n" + text)
         self.assertNotIn("sub_%06X" % self.n["back1"], self.g.read("build/s0/src/main/bank80.s") if self.moved() else "")
         self.assertNotRegex(self.ok("lint"), "%06X.*referenced by nothing" % self.n["back1"])
+
+    def test_direct_page_of_two_halves(self):
+        """`lda #$43 : xba : lda #$00 : tcd` makes D $4300."""
+        self.game("""
+extra:  phd
+        sep #$20
+.a8
+        lda #$43
+        xba
+        lda #$00
+        tcd
+page:   stz z:$00
+        rep #$20
+.a16
+        pld
+        rts
+""")
+        self.assertRegex(self.text("context.auto.txt"), r"(?m)^%s-\S+ D=\$4300" % self.label("page"))
