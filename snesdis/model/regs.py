@@ -247,16 +247,12 @@ class RegContexts:
         p = self.p
         self.site_table = {}                       # dispatch site off -> ([target offs], is_call)
         for o, tb in p.table_at.items():
-            if tb.site is None:
-                continue
-            s = to_off(tb.site)
-            if s is None:
-                continue
-            ents = [t for t in (tb.entries or ()) if t is not None and p.kind[t] == 1]
-            old = self.site_table.get(s)
-            if old:
-                ents = old[0] + [t for t in ents if t not in old[0]]
-            self.site_table[s] = (ents, tb.call)
+            for s in filter(lambda s: s is not None, map(to_off, tb.sites)):
+                ents = [t for t in (tb.entries or ()) if t is not None and p.kind[t] == 1]
+                old = self.site_table.get(s)
+                if old:
+                    ents = old[0] + [t for t in ents if t not in old[0]]
+                self.site_table[s] = (ents, tb.call)
         # indirect jumps with declared targets (db/seeds.txt `ijump`): the targets are reached by
         # flow from the jump, like jump-table entries
         slot_targets = collections.defaultdict(set)

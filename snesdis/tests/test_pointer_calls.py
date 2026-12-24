@@ -1,0 +1,53 @@
+"""Calls through a pointer in RAM, `per next-1 : jmp (cell)`: one table for several jumps, what the registers hold behind
+the call, and code or tables beside them that are easily taken for one another."""
+import unittest
+
+from snesdis.tests import toyrom
+from snesdis.tests.test_pointers import Case, at
+
+LINE = "codetable {tab}-{tabend} m16 x16 site={site1},{site2}"
+
+# the same two routines are called from two places, through the same table
+CALLS = """
+extra:  phk
+        plb
+        lda a:$0010
+        asl a
+        tax
+        lda f:tab,x
+        sta z:$88
+        per back1-1
+site1:  jmp ($0088)
+back1:  lda a:.loword(wordsA),x
+        lda a:$0012
+        asl a
+        tax
+        lda f:tab,x
+        sta z:$88
+        per back2-1
+site2:  jmp ($0088)
+back2:  lda a:.loword(wordsB),x
+        rts
+tab:    .addr .loword(han1), .loword(han2)
+tabend:
+han1:   lda a:.loword(wordsA)
+        rts
+han2:   lda a:.loword(wordsB)
+        rts
+"""
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
+class Calls(Case):
+    def text(self, name):
+        return self.g.read("db/modules/main/" + name)
+
+    def label(self, name):
+        return at(self.n[name])
+
+    def test_one_table_for_two_jumps(self):
+        self.game(CALLS, seeds=[LINE])
+        self.assertIn("jumptable %s-%s site=%s,%s " % tuple(map(self.label, ("tab", "tabend", "site1", "site2"))), self.text("code.txt"))
+        said = self.ok("dispatch")
+        for site in ("site1", "site2"):
+            self.assertNotRegex(said, "(?m)^" + self.label(site))

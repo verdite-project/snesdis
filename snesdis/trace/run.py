@@ -102,10 +102,10 @@ def run_trace(img, database, verbose=False, immslots=True):
     tier1 = [s for s in database.seeds if s[3] <= 1]
     later = sorted((s for s in database.seeds if s[3] > 1),
                    key=lambda s: (1, s[8], 0) if s[8] else (0, s[3], s[0]))
-    tables = [(s, e, bank, m, x, less, site, [
+    tables = [(s, e, bank, m, x, less, sites, [
         None if w & 0xFFFF in (0, 0xFFFF) else (w & 0xFF0000 if size == 3 else bank << 16) | (w + less) & 0xFFFF for w in (
             int.from_bytes(img[o:o + size], "little") for o in range(to_off(s), to_off(s) + (e - s), size))], size, func)
-        for (s, e, bank, m, x, less, site, _f, _l, size, func) in database.codetables if to_off(s) is not None]
+        for (s, e, bank, m, x, less, sites, _f, _l, size, func) in database.codetables if to_off(s) is not None]
     prev_summary = None
     bases = set()
     go_on = set()
@@ -121,7 +121,7 @@ def run_trace(img, database, verbose=False, immslots=True):
         t.go_on = go_on
         for (a, m, x, tier, func, *_rest) in tier1:
             t.seed(a, m, x, as_func=func)
-        for (s, e, _bank, m, x, _less, _site, targets, _size, func) in tables:
+        for (s, e, _bank, m, x, _less, _sites, targets, _size, func) in tables:
             t.table_bases.add(to_off(s))
             t.tabledata.update(range(to_off(s), to_off(s) + (e - s)))
             for a in targets:
@@ -452,15 +452,15 @@ def render(t, img, database):
             fa(cs), fa(cs + 2 * len(ents)), fa(canon(site)), tab >> 16, 8 if sm else 16, 8 if sx else 16,
             " call" if is_call else "")))
     rets = set(e[0] for e in t.diag["push_ret_trick"])
-    for (s, e, bank, m, x, less, site, _targets, size, func) in getattr(t, "codetables", ()):
+    for (s, e, bank, m, x, less, sites, _targets, size, func) in getattr(t, "codetables", ()):
         cs = canon(to_off(s))
         reg = database.region_at(cs)
         if reg is None:
             warns.append("code table at %s is outside every range of db/modules.txt" % fa(cs))
             continue
-        call = site is not None and to_off(site) in set(map(to_off, rets))
+        call = any(to_off(a) in set(map(to_off, rets)) for a in sites)
         lines.setdefault(reg.module, []).append((cs, "jumptable %s-%s%s%s m%d x%d%s%s%s" % (
-            fa(cs), fa(cs + (e - s)), "" if site is None else " site=" + fa(canon(to_off(site))), " ptr24" if size == 3 else " bank=%02X" % bank,
+            fa(cs), fa(cs + (e - s)), " site=" + ",".join(fa(canon(to_off(a))) for a in sites) if sites else "", " ptr24" if size == 3 else " bank=%02X" % bank,
             8 if m else 16, 8 if x else 16, " minus1" if less else "", " call" if call else "", "" if func else " entry")))
     for (site, target, slot) in getattr(t, "immptrs", ()):
         cs = canon(site)
