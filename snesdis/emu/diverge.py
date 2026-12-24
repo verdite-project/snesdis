@@ -161,6 +161,7 @@ def first(a, b, entries, lines_a, lines_b, strict=False, passed=None):
 
 
 STORES = ("ST", "INC", "DEC", "ASL", "LSR", "ROL", "ROR", "TSB", "TRB", "PH", "PE", "MV", "JS")
+IN_A = re.compile(r"(INC|DEC|ASL|LSR|ROL|ROR)(?! +[$(\[])")                # the same names on the accumulator store nothing
 
 
 HEAD = re.compile(r"^(?:[0-9A-F]{6} +){1,2}(?:\$[0-9A-F]{2} +){0,4}")      # the emulator writes the address twice
@@ -224,7 +225,7 @@ def waited(s, i, back_at, entries, lines, want):
         if s[q] == back_at and q > i:
             return q if _axy(lines(q)) == want else None
         seen.add(s[q])
-        if len(seen) > 16 or _op(lines(q)).startswith(STORES):
+        if len(seen) > 16 or _op(lines(q)).startswith(STORES) and not IN_A.match(_op(lines(q))):
             return None
         q += 1
     return None

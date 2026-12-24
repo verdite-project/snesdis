@@ -339,6 +339,14 @@ class Diverge(unittest.TestCase):
         end = [(3, "RTS"), (4, "NOP")]
         self.assertEqual(self.first(loop * 5 + end, loop * 2 + end)[:2], (4, 4))
 
+    def test_a_shift_of_the_accumulator_stores_nothing(self):
+        """lda $4212 : lsr : bcs -. The same with a cell is a store."""
+        end = [(4, "RTS"), (5, "NOP")]
+        for op, same in (("LSR", True), ("LSR $10", False)):
+            with self.subTest(op=op):
+                loop = [(1, "LDA $4212"), (2, op), (3, "BCS")]
+                self.assertEqual(self.first(loop * 5 + end, loop * 2 + end), None if same else (6, 6, mock.ANY))
+
     def test_line_of_the_emulator(self):
         """The log has the address twice, and one to four code bytes in front of the mnemonic."""
         for head in ("8CCA26  8CCA26 $E6 $07     ", "8EE543  8EE543 $22 $1E $E4 $8E ", "8CCA28  8CCA28 $4A         ", "8CCA26  "):
