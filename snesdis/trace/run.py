@@ -594,7 +594,7 @@ def main(argv=None):
     for (site, target, at) in sorted(set(t.diag["table_entry_left"]))[:20]:
         if t.kind[to_off(target)] != 1:
             print("  jump table of %s: the entry %s was not followed, because of what comes at %s" % (
-                fa(canon_or(site)), fa(target), fa(canon_or(at))))
+                fa(canon(site)), fa(target), fa(canon_or(at))))
     if any(img[to_off(b[0])] in (0x00, 0x02) for b in t.badlog):
         print("  (if the game calls its BRK or COP handler on purpose, `lda #n : cop #0`: `cop any 0` or `brk any 0` in db/seeds.txt)")
     for (site, target) in sorted(t.immslot_rejected):

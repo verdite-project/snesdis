@@ -51,3 +51,10 @@ class Calls(Case):
         said = self.ok("dispatch")
         for site in ("site1", "site2"):
             self.assertNotRegex(said, "(?m)^" + self.label(site))
+
+    def test_an_entry_that_was_not_followed_names_the_jump(self):
+        """The message gives the address of the jump as the code map does: in a bank from $80 on."""
+        self.g = toyrom.Game(source=toyrom.SOURCE.replace("three:  brk ", "three:  .byte $42       ; "))
+        site = at(self.g.names["jumps"] - 8)                                # jsr (jumps,x) : sep #$20 : jmp [$0125]
+        self.g.write("db/seeds.txt", "seed 00:8000 m8 x8 t1\ntablelen %s 4\n" % site)
+        self.assertIn("jump table of %s: the entry %s " % (site, at(self.g.names["three"])), self.g.run("trace")[1])
