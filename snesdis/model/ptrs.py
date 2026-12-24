@@ -21,7 +21,7 @@ import collections
 import os
 
 from snesdis import profile as gameprofile
-from snesdis.c816 import OPS, to_off, canon, fa
+from snesdis.c816 import OPS, TERMINATORS, to_off, canon, fa
 from snesdis.mapping import M
 
 IND_SHORT = ("di", "diy", "dxi")
@@ -93,6 +93,8 @@ def _bank_byte_form(E, V, val):
     for high in (0x80, 0xC0):                   # the FastROM or whole-bank view of a label that runs below $80
         if (vb | high) == val:
             return "^(%s) | $%02X" % (E, high)
+    if (vb & 0x3F | 0x80) == val:                # the FastROM view of a label that runs in $C0-$FF
+        return "^(%s) & $3F | $80" % E
     return None
 
 
@@ -403,10 +405,10 @@ class Finder:
                     # the bank is the immediate last stored to that register (`lda #bb : sta $4374`)
                     cellw = int(bank[1:], 16)
                     b = None
-                    q = off
+                    q = start                          # not the call: this way into it has its own bank
                     for _ in range(40):
                         q = self.prev(q)
-                        if q is None:
+                        if q is None or p.insn[q].op in TERMINATORS:
                             break
                         pi = p.insn[q]
                         if pi.op in ST_REG and (cell(pi, q, cellw) or OPS[pi.op][1] == "a" and pi.val == cellw):
@@ -586,7 +588,10 @@ class Finder:
             for c, ks in cu.items():
                 glob[c] |= ks
         gextra = {}
+        numbers = gameprofile.current().number_cells      # ... unless routines also take plain numbers there
         for c, ks in glob.items():
+            if c in numbers:
+                continue
             if ("l",) in ks:
                 gextra[c] = {("l",)}
             else:

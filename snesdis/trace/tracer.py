@@ -155,6 +155,15 @@ class Tracer:
             self.pl_count, self.pl_known_calls, self.pl_llr = cnt, kc, lr
         return ok
 
+    def _sets_state(self, off, m, x):
+        """Traced code at off that begins with a REP or SEP after which it runs in a state it is known in, whatever state it is
+        reached in: a common way out that several routines jump to."""
+        op, bits = self.rom[off], self.rom[off + 1]
+        if op not in (0xC2, 0xE2):
+            return False
+        v = int(op == 0xE2)
+        return (v if bits & 0x20 else m, v if bits & 0x10 else x) in self.iflags.get(off + 2, ())
+
     def _plausible(self, pc, m, x, budget=300):
         """Speculative bounded trace (branches followed, calls assumed flag-preserving).
         Reject on BRK/COP/STP/WDM (unless the profile declares them as traps), non-ROM flow, FF-run decode, or landing inside a known operand."""
@@ -171,6 +180,8 @@ class Tracer:
         while stack and n < budget:
             pc, m, x = stack.pop()
             while n < budget:
+                if n and pc in self.mxforce:
+                    break                      # `setmx`: read by hand, and run() goes on with the widths given there
                 if (pc, m, x) in seen:
                     break
                 seen.add((pc, m, x))
@@ -182,7 +193,7 @@ class Tracer:
                     self.pl_fail = (pc, 18); return False
                 if k == 1 and (m, x) in self.iflags.get(off, ()):
                     break                      # joins already-traced code in the same mode
-                if k == 1 and self.strict:
+                if k == 1 and self.strict and not self._sets_state(off, m, x):
                     self.pl_fail = (pc, 910); return False      # joins traced code in a state it never runs in
                 op = rom[off]
                 if self.bad_op(off):

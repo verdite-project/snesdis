@@ -107,7 +107,7 @@ class CodeRange:
 
 
 class Table:
-    __slots__ = ("start", "end", "site", "call", "module", "bank", "m", "x", "entries", "minus1", "size", "func")
+    __slots__ = ("start", "end", "site", "sites", "call", "module", "bank", "m", "x", "entries", "minus1", "size", "func")
 
 
 class ImmPtr:
@@ -210,7 +210,7 @@ class DB:
         self.wramstack_seeds = []   # (first RAM address, last RAM address, (banks), file, line): stack memory
         self.hooks = []             # (RAM cell, m, x, minus1): 24-bit cells that hold the address of code
         self.immargs = []           # (routine, register, slot, m, x, bank register): routines that store a register into a code slot
-        self.codetables = []        # (start, end, bank, m, x, minus1, site, file, line, bytes of an entry, targets are routines?): tables of code addresses by hand
+        self.codetables = []        # (start, end, bank, m, x, minus1, (site, ...), file, line, bytes of an entry, targets are routines?): tables of code addresses by hand
         self.inlinetables = {}      # routine -> (m, x, site of its jump or None): it jumps through a table of words behind each call
         self.ijumps = []            # (site, slot or None, [targets], file, line): indirect jump targets
         self.entries = []           # (addr, {"D": v, "DB": v}, file, line): asserted entry states
@@ -716,7 +716,7 @@ class DB:
             elif cmd == "codetable" and len(t) >= 2:
                 # codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]: every word is the address of code in the bank
                 # (default: the table's own), or with minus1 the address before it, as RTS takes it.
-                # site: the RTS, RTL or JMP that goes to the entries. ptr24: three bytes each, with the bank. stride: from
+                # site: the RTS, RTL or JMP that goes to the entries; several with commas. ptr24: three bytes each, with the bank. stride: from
                 # one entry to the next, where other bytes lie between them. entry: a place inside a routine, not one of its own
                 plus = len(t) > 2 and t[2].startswith("+")
                 rg = self._range(t[1], path, n, t[2] if plus else None)
@@ -733,12 +733,12 @@ class DB:
                 if step < size or (rg[1] - rg[0]) % step not in (0, size) or len(mx) != 2 or \
                         [w for w in pos if parse_mx(w) is None and w not in ("minus1", "ptr24", "entry")] or \
                         set(kv) - {"bank", "site", "stride"} or (bank and (size == 3 or not re.match(r"^[0-9A-Fa-f]{2}$", bank))):
-                    self.problem("error", path, n, "want: codetable <range> m8|m16 x8|x16 [bank=BB|ptr24] [stride=N] [minus1] [entry] [site=<jump>]; "
+                    self.problem("error", path, n, "want: codetable <range> m8|m16 x8|x16 [bank=BB|ptr24] [stride=N] [minus1] [entry] [site=<jump>[,<jump>...]]; "
                                  "the range is a whole number of entries")
                     continue
-                site = self._addr(kv["site"], path, n) if "site" in kv else None
+                sites = tuple(a for a in (self._addr(w, path, n) for w in kv["site"].split(",")) if a is not None) if "site" in kv else ()
                 for s, e in [rg] if step == size else [(s, s + size) for s in range(rg[0], rg[1], step)]:
-                    self.codetables.append((s, e, int(bank, 16) if bank else rg[0] >> 16, mx["m"], mx["x"], int("minus1" in pos), site, path, n,
+                    self.codetables.append((s, e, int(bank, 16) if bank else rg[0] >> 16, mx["m"], mx["x"], int("minus1" in pos), sites, path, n,
                                             size, "entry" not in pos))
             elif cmd == "inlinetable" and len(t) >= 2:
                 # inlinetable <routine> m8 x16 [site=<jump>]: a call of the routine is followed by a table of words, addresses of
@@ -820,7 +820,8 @@ class DB:
                 tb.size = 3 if "ptr24" in pos else 2
                 tb.func = "entry" not in pos        # its targets are routines
                 try:
-                    tb.site = parse_addr(kv["site"]) if "site" in kv else None
+                    tb.sites = tuple(parse_addr(w) for w in kv["site"].split(",")) if "site" in kv else ()
+                    tb.site = tb.sites[0] if tb.sites else None
                     tb.bank = int(kv["bank"], 16) if "bank" in kv else (tb.start >> 16)
                 except ValueError:
                     self.problem("error", path, n, "bad jumptable field")

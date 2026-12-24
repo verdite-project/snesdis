@@ -95,13 +95,13 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `hook $0125 [ptr16] m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `ptr16`: the cell is only a word (`jmp ($0125)`), and what is stored behind it is something else. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
 | `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`, `sta $7F1000,x`) are code addresses; `minus1` as above |
-| `codetable <range> m16 x16 [bank=BB\|ptr24] [stride=N] [minus1] [entry] [site=<jump>]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`. It makes the seeds and the pointer fields at once. `ptr24`: entries of three bytes with the bank; `stride=N`: an entry every N bytes and other data between them (the range ends with an entry or with the bytes behind it); `entry`: the targets are places inside a routine and do not become routines |
+| `codetable <range> m16 x16 [bank=BB\|ptr24] [stride=N] [minus1] [entry] [site=<jump>[,<jump>...]]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`, or by each of several jumps that use the same table. It makes the seeds and the pointer fields at once. `ptr24`: entries of three bytes with the bank; `stride=N`: an entry every N bytes and other data between them (the range ends with an entry or with the bytes behind it); `entry`: the targets are places inside a routine and do not become routines |
 | `inlinetable <routine> m8 x16 [site=<jump>]` | every call of this routine is followed by a table of words, code addresses in the bank of the call. The routine takes its return address as the base of the table, jumps to one entry with these widths, and never comes back: the entry returns for the caller. Each table ends where the first code behind it begins; `tablelen <the call> <n>` gives another length. `site`: the jump inside that does it, which then counts as settled |
 | `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM. `dispatch.py` then counts the jump as settled |
 | `preserve <routine>` | returns with the caller's widths |
 | `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
 | `skipcall <address>` | do not follow this call target |
-| `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it |
+| `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it; also when the trace tries whether an address leads to code |
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
 | `overlay <ram> <packing> <rom>` | a packed program that runs from RAM |
@@ -127,6 +127,7 @@ Read the handler to get these facts. The trace writes a
 `copargs` line in `code.txt` for each such `COP`; the parameters move with it, and its addresses are relocated.
 
 What the trace could not follow without being wrong anywhere is listed as `not followed`, with the place that did not decode.
+A guessed address must not join traced code in a state that code never runs in, unless the code there begins with the `REP` or `SEP` that sets it.
 An entry there is mostly the best hint at a missing line.
 
 ```
@@ -135,6 +136,8 @@ python tools/dis/trace.py              # write it; stops at CODE LOST (more than
 python tools/dis/dispatch.py           # jumps whose targets are not known, with a line to paste for each; untraced bytes that look like code
 python tools/dis/discover.py           # propose code in the gaps
 ```
+
+`discover.py` proposes nothing in a declared `codetable`, nor at bytes that traced code loads by a long address.
 
 Exit status 1 on damage: a bad opcode, overlapping instructions, an operand-width conflict, a call into the I/O area, code that runs
 into `notcode`.
@@ -257,7 +260,8 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 | `scope=` | `a,b` or `+a` | which scoped RAM names are visible; `+` in front of the outer ones |
 | any | `?` | unknown again |
 
-`reloc.py` finds most of `D` and `DB` itself (`context.auto.txt`), and `D=frame-$0D` for code on a stack frame. Write only what the code
+`reloc.py` finds most of `D` and `DB` itself (`context.auto.txt`), also from two halves (`lda #$43 : xba : lda #$00 : tcd`), and `D=frame-$0D` for code on a stack frame.
+`per next-1 : jmp (cell)`, or the same with `PEA`, is a call when a `codetable` or `ijump` line gives its targets: what follows is part of the same routine and keeps its registers. Write only what the code
 or a trace proves. A line inside a routine may give one of the two: the other stays what the code before it says. Where nothing leads to
 the line, or an `entry` line names the place, a register it does not give is unknown.
 
@@ -295,14 +299,14 @@ For a source that can move, each address must be a label. `python tools/dis/relo
 
 - pointer constants (`operands.auto.txt`): pushed return addresses, the halves of a handler address stored in a hook, low word and bank stored in a cell used as `[cell]`,
   `MVN` sources, an index into a table at the start of a bank, `JML` built in RAM;
-- pointer tables inside data (`data.auto.txt`): words the code loads and uses as addresses;
+- pointer tables inside data (`data.auto.txt`): words the code loads and uses as addresses; none at an entry of a `codetable` or of a `ptrfield` with `stride`, whose line gives the true length and distance;
 - pointers the codecs report.
 
 With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator saw being read. For the rest, in `db/seeds.txt`:
 
 | Line | Use |
 |---|---|
-| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller. A cell of the direct page can be written `$66`; the constant may also be the base in `adc #base / sta $66` |
+| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller. A cell of the direct page can be written `$66`; the constant may also be the base in `adc #base / sta $66`. Of two ways that branch to one call each gets its own bank |
 | `ptrimm <address> bank=BB\|@<address> [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less). `bank=@C2:8010`: the bank is the constant of the instruction at C2:8010 (`adc #low / sta $66 ... lda #bank / sta $68`), and both halves become expressions of the same label |
 | `filler <range>` | unused space, also when it is not one run of one byte: stripes of `$00` and `$FF`, memory that was never written, what is left of another version of the code. Moved builds and longer edits take their room from it, so be sure that nothing reads it. When it ends its file and is not one run, all of its bytes are left out once the room is needed; the plain build keeps them |
 | `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer |
@@ -390,6 +394,6 @@ always.
 
 - Widths are stated: `.a8`, `.i16` after each `REP`/`SEP` and after a global label.
 - Every memory operand carries its size: `z:` direct page, `a:` absolute, `f:` long.
-- Labels are 24-bit; a reference through a mirror is `Label & $3FFFFF`.
+- Labels are 24-bit; a reference through a mirror is `Label & $3FFFFF`; the bank byte of a `$C0`-`$FF` label seen through `$80`-`$BF` is `^(Label) & $3F | $80`.
 - `BRK`, `COP`, `WDM` are `.byte` with the mnemonic in a comment.
 - The linker takes 255 input files at most; with more than 240 source files the build assembles several as one object.

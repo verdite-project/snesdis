@@ -55,7 +55,7 @@ class Finder:
         self.t, self.img, self.db = t, img, database
         self.starts = sorted(o for o in t.iflags if t.kind[o] == 1)
         self.funcs = sorted(set(t.func_tier) | {to_off(s[0]) for s in database.seeds if to_off(s[0]) is not None})
-        self.sites = {to_off(c[6]): "codetable" for c in database.codetables if c[6] is not None}
+        self.sites = {to_off(a): "codetable" for c in database.codetables for a in c[6]}
         self.sites.update({to_off(v[2]): "inlinetable" for v in database.inlinetables.values() if v[2] is not None})
         self.ijumps = {to_off(j[0]) for j in database.ijumps}
         self.ijump_slots = {j[1] for j in database.ijumps if j[1] is not None}

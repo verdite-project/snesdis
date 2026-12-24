@@ -273,6 +273,66 @@ shows:  lda [$66]
             self.assertRegex(ops[at(self.n[high])], r"^\^")
         self.moved()
 
+    def test_ptrarg_with_two_ways_to_one_call(self):
+        """Each way has the address and the bank of its own block."""
+        ops = self.game("""
+extra:  sep #$20
+.a8
+        lda a:$0040
+        beq other
+low:    ldy #.loword(blob+4)
+        sty z:$66
+high:   lda #^blob
+        sta z:$68
+        bra both
+other:
+low2:   ldy #.loword(wordsA)
+        sty z:$66
+high2:  lda #^wordsA
+        sta z:$68
+both:   jsr shows
+        rep #$20
+.a16
+        rts
+.a8
+shows:  lda [$66]
+        rts
+""", seeds=["ptrarg {shows} $66 bank=$68"])
+        for name, want in (("low", r"^\.loword\(data_82\w+(\+4)?\)$"), ("high", r"^\^data_82"), ("low2", r"^\.loword\(data_80\w+\)$"), ("high2", r"^\^data_80")):
+            self.assertRegex(ops[at(self.n[name])], want)
+        self.moved()
+
+    def test_cells_that_take_numbers_too(self):
+        """`[pointers] number_cells`: one routine takes an address in the cell, another a place on the screen."""
+        code = """
+extra:  lda #.loword(blob)                          ; by chance
+        sta z:$66
+        lda #$0082
+        sta z:$68
+        jsr puts
+        jsr own
+        rts
+puts:   lda z:$66
+        clc
+        adc z:$68
+        sta a:$0140
+        rts
+own:    lda #.loword(blob+4)
+        sta z:$66
+        lda #^blob
+        sta z:$68
+        lda [$66]
+        rts
+"""
+        ops = self.game(code)
+        self.assertIn(at(self.n["extra"]), ops)
+        with open(os.path.join(self.g.root, "game.toml"), "a", encoding="utf-8") as f:
+            f.write("\n[pointers]\nnumber_cells = [0x66]\n")
+        ops = self.reloc()
+        self.assertNotIn(at(self.n["extra"]), ops)
+        self.assertRegex(ops[at(self.n["own"])], r"^\.loword\(data_82\w+(\+4)?\)$")
+        self.moved()
+
     def test_address_in_two_halves(self):
         code = """
 extra:  clc

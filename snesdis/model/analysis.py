@@ -778,6 +778,24 @@ class Program:
         p = self.prev_insn(off)
         return p is not None and p.op not in TERMINATORS
 
+    def is_call(self, jump):
+        """The JMP (a) or JML [a] stands behind a PEA or PER, or LDX # : PHX, that pushes the address of the instruction after
+        it, less 1: a call through a pointer, which comes back there."""
+        push = self.prev_insn(jump.off)
+        if push is None:
+            return False
+        back = jump.off + jump.ln - 1
+        if push.op == 0x62:
+            return push.off + 3 + (push.val - 0x10000 if push.val > 0x7FFF else push.val) == back
+        if push.op in (0xDA, 0x5A, 0x48):
+            load = self.prev_insn(push.off)
+            if load is None or load.ln != 3 or load.op != {0xDA: 0xA2, 0x5A: 0xA0, 0x48: 0xA9}[push.op]:
+                return False
+            push = load
+        elif push.op != 0xF4:
+            return False
+        return push.val == self.value(jump.off) + jump.ln - 1 & 0xFFFF
+
     def _find_routines(self):
         kind = self.kind
         forced_not = set()
@@ -797,8 +815,9 @@ class Program:
             elif lb.kind in ("entry", "local"):
                 forced_not.add(o)
         # every block of code that nothing falls into and nothing references starts a routine; what goes on behind the
-        # parameters of a COP or BRK is no such block
+        # parameters of a COP or BRK is no such block, nor is what a call through a pointer returns to
         self.resumed = {to_off(a) + 2 + size for a, (size, _bank, _code) in self.db.copargs.items() if size is not None and to_off(a) is not None}
+        self.resumed.update(off + self.insn[off].ln for off in self.insn_offs if self.insn[off].op in (0x6C, 0xDC) and self.is_call(self.insn[off]))
         prev = None
         for off in self.insn_offs:
             ins = self.insn[off]
