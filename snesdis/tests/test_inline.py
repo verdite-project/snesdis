@@ -8,6 +8,7 @@ from snesdis.mapping import Mapping
 from snesdis.model import packed
 from snesdis.tests import toyrom
 from snesdis.tests.toyrom import at
+from snesdis.trace import tracer
 
 SOURCE = r"""
 .p816
@@ -95,6 +96,23 @@ away:   .byte "FAR AWAY"
         .res $40, $ED
 """ + toyrom.SOURCE[toyrom.SOURCE.index('.segment "HEAD"'):]
 LOROM = Mapping("lorom", 0x280000, mirrors=(0x00,))
+
+
+class PushedNext(unittest.TestCase):
+    """The last two instructions of a path end in a jump through a cell; the code after it is at $1234."""
+
+    def after(self, *path):
+        return tracer.Tracer.pushed_next(None, [(op, operand, 0, 0) for op, operand in path], 0xC41234)
+
+    def test_forms(self):
+        for jump in ((0x6C, 0x88), (0xDC, 0x88)):
+            self.assertTrue(self.after((0xF4, 0x1233), jump))                       # pea next-1
+            self.assertTrue(self.after((0x62, 2), jump))                            # per next-1
+            self.assertTrue(self.after((0xA2, 0x1233), (0xDA, 0), jump))            # ldx #next-1 : phx
+            self.assertFalse(self.after((0xF4, 0x1234), jump))
+            self.assertFalse(self.after((0x62, 3), jump))                           # the address of another place
+            self.assertFalse(self.after((0x62, 2), (0xEA, 0), jump))
+            self.assertFalse(self.after(jump))
 
 
 class Values(unittest.TestCase):
