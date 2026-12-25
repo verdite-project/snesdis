@@ -5,6 +5,8 @@
 
 Default: the profile's sample ([emulator] sample) on two moved ROMs, `rot=rotate` and
 `pad=pad=16,data=16`; in a ROM without free space, where padding moves no code, `shuffle=shuffle=1` in place of the second.
+For a cartridge with an SA-1 `even=shuffle=1,keep=2` and `pad`: by an even distance the clocks of that processor stay, and a
+difference is a fault and not another moment (docs/relocation.md). In place of `pad` it is `even2=shuffle=2,keep=2` there.
 In DIR:
 
     <name>/         the ROM of each layout, `tools/build.py --shift SPEC` (built anew each time,
@@ -40,11 +42,18 @@ import sys
 import time
 
 from snesdis import cli
-from snesdis.build.build import MOVED, instead
+from snesdis.build.build import INSTEAD, MOVED, instead
 from snesdis.cli import command
-from snesdis.emu.env import P, ROM, ROOT
+from snesdis.emu.env import M, P, ROM, ROOT
 
 from snesdis.emu import jobcmp
+
+
+def default_layouts():
+    """({name: SPEC} of the moved ROMs that are played when none are named, {name: what takes its place when it moves no code})"""
+    if M.mode == "sa1":             # the clocks of the SA-1 depend on whether an address is odd and on the half of the bank
+        return {"even": "shuffle=1,keep=2", "pad": MOVED["pad"]}, {"pad": ("even2", "shuffle=2,keep=2")}
+    return dict(MOVED), INSTEAD
 
 
 def start(cmd, log):
@@ -72,12 +81,6 @@ def said(log):
         return ""
     with open(log, encoding="utf-8", errors="replace") as f:
         return f.read()
-
-
-def expected_files(lst, name):
-    """The files with the recorded results of a list, or of the lists a sample is taken from."""
-    return [os.path.splitext(p)[0] + "_%s.tsv" % name for p in
-            (dict.fromkeys(p for p, _ in jobcmp.sample_lines(lst)) if jobcmp.sample_of(lst) else (lst,))]
 
 
 def lint(lists):
@@ -118,7 +121,7 @@ def inputs_of(lists, layouts, roms):
     for lst in lists:
         out["lists"][jobcmp.short_path(lst)] = {
             "file": sha(lst), "jobs": [[j["id"], jobcmp.job_sha(j)] for j in jobcmp.load_list(lst)],
-            "expected": {n: [sha(f) for f in expected_files(lst, n)] for n in layouts}}
+            "expected": {n: [sha(f) for f in jobcmp.expected_files(lst, n)] for n in layouts}}
     return json.loads(json.dumps(out))
 
 
@@ -162,7 +165,7 @@ def main(argv=None):
             raise SystemExit("the profile names no sample ([emulator] sample): give --list")
         lists = [P.at(*P.sample.split("/"))]
     lint(lists)
-    layouts = dict(x.split("=", 1) for x in a.layout) or dict(MOVED)
+    layouts = dict(x.split("=", 1) for x in a.layout) or default_layouts()[0]
     d = os.path.abspath(a.dir)
     os.makedirs(os.path.join(d, "states"), exist_ok=True)
     t0 = time.time()
@@ -173,7 +176,7 @@ def main(argv=None):
     for n in list(layouts):
         if n in building:
             building[n].wait()
-        other = None if a.layout else instead(n, said(log(n)))
+        other = None if a.layout else instead(n, said(log(n)), default_layouts()[1])
         if other:
             m, spec, why = other
             print("%s %s: %s (%s) in its place" % (n, why, m, spec))
@@ -260,7 +263,7 @@ def main(argv=None):
             print("\n".join(l for l in f.read().splitlines() if " frames p" in l or l.startswith(("worker", "PROBLEM", "restarted"))), flush=True)
         rc = rc or run.returncode
         for n in layouts:
-            files = expected_files(lst, n)
+            files = jobcmp.expected_files(lst, n)
             known = all(os.path.exists(f) for f in files)
             same = known and all(jobcmp.load_expect(f)[1] in (None, jobcmp._sha(roms[n])) for f in files)
             r = subprocess.run(command("emu jobcmp", "summary", out, "--list", lst, "--b", n) + (["--expect", "auto"] if known else []) +

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate, ram
+from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate, ram, samereads
 from snesdis.mapping import Mapping
 from snesdis.tests import toyrom
 
@@ -420,6 +420,104 @@ class WorkRam(unittest.TestCase):
         self.assertEqual(self.summary(c, rows=row("*", *["?"] * 7) + row("j", *["?"] + ["="] * 6))[0], 1)        # its own row counts
         with self.assertRaisesRegex(SystemExit, "neither"):
             self.summary(c, rows=row("*", *"? ?5 = = = = =".split()))
+
+    def test_recorded_rows_of_a_sample(self):
+        """Those in the files of its lists; when it has a file of its own, that one alone."""
+        with tempfile.TemporaryDirectory() as d:
+            def write(name, text):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+                return os.path.join(d, name)
+            job = json.dumps({"id": "j", "frames": 20}) + "\n"
+            write("one.jsonl", job)
+            write("two.jsonl", job.replace('"j"', '"k"'))
+            sample = write("few.txt", "one.jsonl j\ntwo.jsonl k\n")
+            write("manifest.json", json.dumps({"roms": {"base": {"rom": "0"}, "rot": {"rom": "12"}}, "jobs": {i: jobcmp.job_sha({"id": i, "frames": 20}) for i in "jk"}}))
+            write("results_0.jsonl", "".join(json.dumps({"id": i, "a": {}, "part": ["rot"], "wall": 1, "rot": dict(self.result(*c), b={})}) + "\n"
+                                             for i, c in (("j", [(5, 0)]), ("k", []))))
+
+            def summary():
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    rc = jobcmp.main(["summary", d, "--list", sample, "--b", "rot", "--expect", "auto"])
+                return rc, said.getvalue()
+            same, picture = "*\t?\t=\t=\t=\t=\t=\t=\n", "j\t?\t?@5\t=\t=\t=\t=\t=\n"
+            one, two = write("one_rot.tsv", same), write("two_rot.tsv", same)
+            self.assertEqual(jobcmp.expected_files(sample, "rot"), [one, two])
+            self.assertEqual(summary()[0], 1)
+            write("one_rot.tsv", same + picture)
+            rc, said = summary()
+            self.assertEqual(rc, 0, said)
+            self.assertIn("2 as expected, 0 not, 1 with a difference in a channel that is not judged", said)
+            os.remove(two)
+            write("one_rot.tsv", same)
+            own = write("few_rot.tsv", same + picture)
+            self.assertEqual(jobcmp.expected_files(sample, "rot"), [own])
+            self.assertEqual(summary()[0], 0, summary()[1])
+            write("few_rot.tsv", same)
+            self.assertEqual(summary()[0], 1)
+
+
+class DefaultLayouts(unittest.TestCase):
+    """movedcheck: which moved ROMs are played when none are named."""
+
+    def layouts(self, mapping):
+        from snesdis.emu import movedcheck
+        with mock.patch.object(movedcheck, "M", mapping):
+            return movedcheck.default_layouts()
+
+    def test_by_cartridge(self):
+        from snesdis.build.build import NOTHING, instead
+        kinds, other = self.layouts(HIROM)
+        self.assertEqual(kinds, {"rot": "rotate", "pad": "pad=16,data=16"})
+        self.assertEqual(instead("pad", NOTHING, other)[:2], ("shuffle", "shuffle=1"))
+        kinds, other = self.layouts(Mapping("sa1", 0x100000))
+        self.assertEqual(kinds, {"even": "shuffle=1,keep=2", "pad": "pad=16,data=16"})
+        self.assertEqual(instead("pad", NOTHING, other)[:2], ("even2", "shuffle=2,keep=2"))
+        self.assertIsNone(instead("even", NOTHING, other))
+
+
+class SameReads(unittest.TestCase):
+    """samereads: which places of the ROM an instruction reads in the original and in a moved ROM."""
+
+    CODE, TABLE, MOVED = 0x100, 0x400, 0x40           # the table lies 0x40 further on in the moved ROM, the code 0x10
+
+    @staticmethod
+    def key(place, width, pc):
+        return place << 26 | width << 24 | pc
+
+    def back(self, o):
+        for at, new, n in ((self.CODE, self.CODE + 0x10, 0x20), (self.TABLE, self.TABLE + self.MOVED, 0x20)):
+            if new <= o < new + n:
+                return at + o - new
+        return -1 - o
+
+    def compared(self, *places):
+        pc = [samereads.M.canon(o) for o in (self.CODE, self.CODE + 0x10)]
+        a = samereads.split([self.key(self.TABLE + 2 * i, 2, pc[0]) for i in range(3)])
+        return samereads.compare(a, samereads.split([self.key(o, 2, pc[1]) for o in places], self.back))
+
+    def test_the_same_table_in_another_place(self):
+        t = self.TABLE + self.MOVED
+        self.assertEqual(self.compared(t, t + 2, t + 4), ({}, {}))
+
+    def test_an_address_that_stayed(self):
+        t = self.TABLE + self.MOVED
+        outside, other = self.compared(t, t + 2, self.TABLE + 4)         # where the third word was: nothing is there now
+        self.assertEqual((outside, other), ({self.CODE: {-1 - self.TABLE - 4}}, {}))
+        text = samereads.report({("sa1", self.CODE): {"job": (outside[self.CODE], set(), set())}}, 1, 3, 1)
+        self.assertRegex(text[1], r"\(SA-1\)  reads .* of the moved ROM; in 1 job\(s\): job")
+
+    def test_another_entry(self):
+        t = self.TABLE + self.MOVED
+        outside, other = self.compared(t, t + 2, t + 6)
+        self.assertEqual((outside, other), ({}, {self.CODE: ({self.TABLE + 6}, {self.TABLE + 4})}))
+        text = samereads.report({("main", self.CODE): {"job": (set(),) + other[self.CODE]}}, 1, 3, 1)
+        self.assertRegex("\n".join(text), r"outside: 0 instruction.*\nother: 1 instruction.*\n.*also reads .*; does not read ")
+
+    def test_code_in_ram_keeps_its_address(self):
+        k = [self.key(self.TABLE, 1, 0x7E2000)]
+        self.assertEqual(samereads.split(k), {(samereads.RAM + 0x7E2000, 1, self.TABLE)})
+        self.assertEqual(samereads.show(samereads.RAM + 0x7E2000), "RAM 7E:2000")
 
 
 class FirstDifference(unittest.TestCase):

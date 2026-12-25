@@ -77,7 +77,7 @@ where they are, whichever moves more.
 
 `shift-report.txt` says for each bank how many bytes moved, how many blocks there are, and which is the largest. A bank that is one block did not move: name and type what is in it.
 
-`--moved` builds `rot` and `pad`. When `pad` moves no code, because only banks of data have free space or none has, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same. When padding moves the code of only some banks
+`--moved` builds `rot` and `pad`. When `pad` moves no code, because only banks of data have free space or none has, it builds `shuffle=1` in its place, in `<build-dir>-shuffle`, and says so; `movedcheck.py` does the same (with an SA-1 it plays `shuffle=1,keep=2` in place of `rot`). When padding moves the code of only some banks
 it stays as it is: build `shuffle=1` besides, by hand.
 
 A base below an array, `lda $FFC8,x` with X never below `$38`, reaches work RAM and is not a ROM address. In the banks where that is so
@@ -189,6 +189,9 @@ steps a pointer with `inc lo / bne / inc hi` runs the last instruction where the
    taken branch to an odd address in `8000-FFFF` (measured with the clock counter in the log). `rotate=256` moves code from one half of a bank to the other, so step 3 decides nothing for a bank with code of the
    SA-1. When the main processor counts frames while it waits for the SA-1, a scene then runs a frame earlier or later and its pictures differ from there on. It is timing when `diverge.py` finds the same
    instructions up to the first differing frame and `audit.py --moved` on that build, over the same input, lists nothing that moved.
+   Better than to argue: `--shift shuffle=1,keep=2`. It moves everything by an even distance and, as `shuffle` does under HiROM, leaves each block in its half of the bank, so these clocks stay, and it still parts nearly as many
+   neighbours as `shuffle=1`. In one game of 4 MB it moved 1.6 MB, the code of both processors with it, and 59 of 60 jobs of a sample were equal in every channel (in the
+   last one the original itself runs data as code); `shuffle=1` gave 28 of them another picture.
 
 What `rotate=256` cannot tell you: it cuts the bank at other places than `rotate`, so look in `shift-report.txt` whether the bytes you suspect moved in both. An address of which only the *low* byte is
 missing in the database is right by luck in this build, so it replaces neither of the other two. It needs three places to cut that are a multiple of 256 apart, or free space; the build lists the banks

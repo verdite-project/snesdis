@@ -60,6 +60,7 @@ COMMANDS = {
     "emu mkstate": ("emu.mkstate", "emu/mkstate.py", "start states, by the same steps on any ROM"),
     "emu jobcmp": ("emu.jobcmp", "emu/jobcmp.py", "job lists on the original and on moved ROMs"),
     "emu movedcheck": ("emu.movedcheck", "emu/movedcheck.py", "build the moved ROMs, play the sample, say yes or no"),
+    "emu samereads": ("emu.samereads", "emu/samereads.py", "whether each instruction reads the same bytes in a moved ROM"),
     "emu faults": ("emu.faults", "emu/faults.py", "put relocation bugs back and see which jobs notice"),
     "emu batch": ("emu.batch", "emu/batch.py", "traced jobs, for coverage"),
     "emu coverage": ("emu.coverage", "emu/coverage.py", "merge and read coverage files"),

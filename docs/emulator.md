@@ -175,10 +175,15 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
   commands do on a layout that moves code across page or word borders, a row written by hand can say `?`: this channel is not judged, or `?@N`: identical before frame N, not judged from
   there on (a random number drawn one frame later). The row `*` holds for every job of the list without a row of its own, and a file without the line `# rom` holds for any build. Each `?` is a
   thing that this layout does not prove: say why, and have another layout that judges it (`pad`).
+- **Recorded rows of a sample** stand in the files of the lists it is taken from. A sample can have a file of its own instead, `SAMPLE_<name>.tsv` beside it. When few jobs differ, that is one short file: a row `*` with
+  `?` for the frames and `=` for every channel, and a row for each job with a known difference.
 - **Many jobs differ?** `python tools/emu/firstdiff.py OUT --states DIR --b rot=ROM` plays each of them again on both ROMs around the first differing frame and groups them by
   the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
   With `--channels video` it looks at the first other picture; commands to the sound CPU a few clocks apart often come long before it. Where the path is the same, it names the register that got
   another byte and the instruction that stored it, and begins the log earlier until that is in it.
+- **Does an address still go wrong where nothing shows?** `python tools/emu/samereads.py LIST --b pad=ROM --states DIR` plays jobs on both ROMs with the trace and compares, for each
+  instruction, which bytes of the ROM it reads. A read of padding or of left-out space is under `outside`; another entry than in the original is under `other`, a fault only on a layout that keeps
+  the timing (`--strict`). It is slow, 40 frames a second in a process, so give it the jobs you want to know about (`--ids`), or a sample.
 - `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
 
 ## Start states
@@ -199,6 +204,10 @@ python tools/emu/movedcheck.py build/x --sample
 `jobcmp.py sample` takes the fewest frames in which every kind of action, requirement, start state, input profile, optional field, family of
 ids and recorded kind of difference occurs once; then the jobs that add most code per frame. It needs nothing but a list that has been run, so it is
 the way to a first sample. It does not say whether the sample finds a wrong pointer: for that see below. A sample is for every day. It is not the proof.
+
+**Which moved ROMs?** Without `--layout` it is `rot=rotate` and `pad=pad=16,data=16`, as for `build.py --moved`. For a cartridge with an SA-1 it is `even=shuffle=1,keep=2` and `pad`: `rotate` moves code by odd
+distances, which changes the clocks of the SA-1 and with them, after some frames, nearly every picture ([relocation.md](relocation.md), step 5). An even distance has a price: code that depends on bit 0 of an
+address runs as before. `build.py --moved` still builds `rot`, whose static check does not depend on clocks.
 
 **`movedcheck.py` does not play what has passed.** It always builds the moved ROMs. When they, their shift maps, the lists with every job and input
 script, the recorded results, the package, the plug-in, the profile and the emulator core are all what they were at a run that passed, it prints
