@@ -157,7 +157,8 @@ Then look for the same kind of thing everywhere else. After each fix: trace, rel
 
 - *Work RAM* holds return addresses and pointers. `compare.py` leaves out what `[emulator] wram_exclude` lists (channel `wram_safe`); `wram` compares all.
 - *Timing.* Moved code takes some cycles more or less (page crossings; reads that run over the end of a bank). Single frames of `spc` differ while `spcio`, the sequence of values the sound CPU read, is equal;
-  or `video` differs in a frame and `ppu` does not.
+  or `video` differs in a frame and `ppu` does not. When a load takes a frame more, all later frames differ; `compare.py` then says that the pictures and the writes to the sound ports are
+  the same ones in the same order, only later.
 - *Stray reads of the original.* Code that reads past its table gets other bytes when the neighbour moved. Show it by the read
   address; the code stays as it is.
 

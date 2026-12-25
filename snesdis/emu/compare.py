@@ -36,6 +36,10 @@ Channels:
     sram       (on request) the save RAM that the two runs leave behind, byte by byte: for a script
                that saves the game. It says nothing about when a byte was written
 
+When `video` or `apu` differs, a line says whether that is only time: the same pictures in the same order (each run of equal
+frames counted once), the same writes to the ports in the same order. A moved ROM may take a frame more for the same work, and
+every later frame then differs. The line changes nothing in the result; it says where a fault cannot be.
+
 A ROM whose code has moved (padding inserted, routines relocated) legitimately differs in
 `wram`: return addresses on the stack and stored code pointers change. Use the default
 channels for such a ROM; `wram_safe` leaves out the stack area and the known pointer cells.
@@ -139,6 +143,48 @@ def differing_frames(fa, fb, channels):
         for c in channels:
             if any(a[i][k] != b[i][k] for k in COLS[c]):
                 out[c].append(i + 1)
+    return out
+
+
+def same_pictures(a, b):
+    """The pictures of two runs (rows of frames.tsv), each run of equal frames counted once, up to where the shorter one ends:
+    (how many are the same from the start on, how many were compared, frames that B shows them later: least, most, frame of A of the first other one)."""
+    def steps(rows):
+        return [(r[2], i + 1) for i, r in enumerate(rows) if not i or rows[i - 1][2] != r[2]]
+    sa, sb = steps(a), steps(b)
+    n = min(len(sa), len(sb))
+    same = next((i for i in range(n) if sa[i][0] != sb[i][0]), n)
+    late = [sb[i][1] - sa[i][1] for i in range(same)] or [0]
+    return same, n, min(late), max(late), sa[same][1] if same < n else None
+
+
+def same_writes(a, b):
+    """The writes to the APU ports of two runs: `apu` is a running hash, so at two frame ends with the same number of writes it must be
+    the same. -> (writes up to which it is, frame ends compared, number of writes at the first frame end with another hash or None)"""
+    at = {int(r[4]): r[3] for r in b}
+    good = seen = 0
+    for r in a:
+        n = int(r[4])
+        if n in at:
+            if at[n] != r[3]:
+                return good, seen, n
+            good, seen = n, seen + 1
+    return good, seen, None
+
+
+def only_later(fa, fb, differs):
+    """The lines that say whether what differs is the same, only at another time."""
+    a, b = load_frames(fa), load_frames(fb)
+    out = []
+    if "video" in differs:
+        same, n, least, most, frame = same_pictures(a, b)
+        when = "%d to %d frame(s) later in B" % (least, most)
+        out.append("  video     %s" % ("the same %d pictures in the same order, %s" % (n, when) if frame is None else
+                                       "%d of %d pictures in the same order, %s; then another one at frame %d of A" % (same, n, when, frame)))
+    if "apu" in differs:
+        good, seen, bad = same_writes(a, b)
+        out.append("  apu       %s" % ("the same %d writes in the same order (compared at %d frame ends)" % (good, seen) if bad is None else
+                                       "%d writes in the same order, then others (%d writes at the next frame end that both have)" % (good, bad)))
     return out
 
 
@@ -320,6 +366,8 @@ def main(argv=None):
         print("  %-9s %s" % ("sram", "%d byte(s) differ, the first at $%04X" % (len(bad), bad[0]) if bad else "identical, %d bytes" % len(ba)))
         if bad:
             differs["sram"] = first["sram"] = n
+    for line in only_later(os.path.join(da, "frames.tsv"), os.path.join(db, "frames.tsv"), differs):
+        print(line)
     if args.list:
         for c, fl in differing_frames(os.path.join(da, "frames.tsv"), os.path.join(db, "frames.tsv"), channels).items():
             print("  %-9s %d differing frame(s)%s" % (c, len(fl), ": " + frame_ranges(fl) if fl else ""))
