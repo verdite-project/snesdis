@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -288,6 +289,25 @@ class Origins(unittest.TestCase):
         f, = self.finds(*rows)
         self.assertEqual((f.org, f.tmin), (CONST, 0xCD0010))
         self.assertTrue(audit.base_of(f, self.rom))
+
+    def test_word_of_a_packed_program(self):
+        """The word was read from the bytes of an `overlay`: no `ptrfield` line for them; it counts when the source of the program lacks it."""
+        head = {"rows": 0, "mismatch": 0, "loads": 0}
+        f, = self.finds(*self.through_ram())
+        place = "packed program ram (C4:1FF0)"
+
+        def report(packed):
+            known = types.SimpleNamespace(code=bytearray(HIROM.size), start={}, place=lambda o: "", packed=packed, prog=types.SimpleNamespace(insn={}))
+            with mock.patch.object(audit, "M", HIROM):
+                lines, n = audit.report(head, {}, [f], known, self.rom)
+            return "\n".join(lines), n
+        text, n = report([])
+        self.assertEqual((n, "ptrfield C4:2000" in text), (1, True))
+        text, n = report([(TABLE - 16, TABLE + 16, {0x1111}, place)])
+        self.assertEqual((n, "ptrfield" in text), (1, False))
+        self.assertIn(place + ": $9234 at C4:2000 is used as 8D:92", text)
+        text, n = report([(TABLE - 16, TABLE + 16, {0x9234}, place)])
+        self.assertEqual((n, place in text), (0, False))
 
     def test_one_less(self):
         """The word an RTS takes is proposed with minus1; the code itself with a codetable."""

@@ -106,6 +106,7 @@ python tools/emu/audit.py --inputs inputs/first.inp --moved build/rot --moved bu
 |---|---|---|
 | code that ran and is not in the code map | the trace stopped before it | `tablelen`, `hook`, `immslot`, `seed`: look at the instruction it came from |
 | words in data used as addresses | a table or record field nobody typed | the printed `ptrfield` lines, extended to the whole table by its shape |
+| words in packed programs used as addresses | the packed bytes of an `overlay` hold a word that its source has as a number | a type in `data.txt` or a `ptrfield` line for the *unpacked* address. A word that the source has as an address is not listed: it follows |
 | the same, "equal to an address in a comparison" | the word was only compared with a known address, never followed | the same |
 | constants and operands used as addresses | | the printed `ptrimm` line |
 | addresses the database has in another bank | a pointer table that runs on into something else, or a wrong `bank=`, `DB=` | correct that line; a `ptrfield` line of your own wins |
