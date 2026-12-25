@@ -3,6 +3,7 @@ import os
 import re
 import unittest
 
+from snesdis.emu.wramptr import ShiftMap
 from snesdis.tests import toyrom
 from snesdis.tests.test_sa1_views import SEEDS, VECTORS
 
@@ -172,9 +173,12 @@ table:  .addr .loword(near), .loword(two)
         g.write("db/modules/main/context.txt", "%s-%s X=Record\n" % (n["first"], n["last"]))
         with open(os.path.join(g.root, "db", "seeds.txt"), "a", encoding="utf-8") as f:
             f.write("tablelen %s 0\ncodetable %s +4 m8 x16 site=%s\nptrimm %s bank=C1\n" % (n["jump"], n["table"], n["jump"], n["far"]))
-        for args in (("trace",), ("reloc",), ("build", "--build-dir", "build/s", "--shift", "pad=16,data=16")):
+        for args in (("trace",), ("reloc",), ("build", "--build-dir", "build/s", "--shift", "pad=16,data=16"), ("build", "--build-dir", "build/m", "--shift", "shuffle=1")):
             code, out = g.run(*args)
             self.assertEqual(code, 0, out)
+        start = g.names["near"] & 0x3FFFFF
+        # what lies at the start of the bank has moved, and the jump stays as it is
+        self.assertNotEqual(ShiftMap(os.path.join(g.root, "build", "m", "shift-map.tsv")).off(start), start)
         text = g.read("build", "s", "src", "main", "high0.s")
         for line in ("lda f:$400000+Record::width,x", "lda f:$410012,x", "lda f:$400014,x"):
             self.assertIn(line, text)

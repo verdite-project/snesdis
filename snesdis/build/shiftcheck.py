@@ -310,6 +310,9 @@ def symbolic_fields(prog, g):
         if mode in ("ax", "ay", "alx") and ((ins.val & 0xFFFF) < 0x10 or prog.is_displacement(ins)):
             starts.append(off)                          # lda $0000,y: the register holds the address
             continue
+        if mode == "axi" and ins.val < 0x10 and not ins.x:
+            starts.append(off)                          # jmp ($0000,x): the same; an operand that names a table is in sym_sites
+            continue
         fields.append(Field(off, off + 1, ins.ln - 1, "number", t, c[0], "rel" if mode in ("r", "rl") else "addr"))
     banks, jumps = {}, {}
     for d in prog.datadefs:
