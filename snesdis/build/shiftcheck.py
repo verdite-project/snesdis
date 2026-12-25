@@ -329,11 +329,18 @@ def symbolic_fields(prog, g):
         elif off in prog.packed:
             v = int.from_bytes(prog.img[off:off + 3], "little")
             a = packed.address(v, prog.packed[off])
+            if off in prog.field_ends:
+                _n, t, a = prog.ptr_fields[off]
+                fields.append(Field(off, off, 3, "packed24", t, a, (prog.packed[off], v), prog.field_ends[off]))
+                continue
             fields.append(Field(off, off, 3, "packed24", to_off(a), a, (prog.packed[off], v)))
             continue
         elif off in prog.ptr_fields:
-            n, _t, a24 = prog.ptr_fields[off]
+            n, t, a24 = prog.ptr_fields[off]
             kind, bank = "codec16" if n == 2 else "codec24", a24 >> 16
+            if off in prog.field_ends:
+                fields.append(Field(off, off, n, kind, t, a24, "addr", prog.field_ends[off]))
+                continue
         else:
             problems.append((off, "symbolic data field of no known kind"))
             continue
@@ -468,6 +475,10 @@ def expected(f, lay, res=None):
             res.biased.append((f.site, "base %d byte(s) below the label at %s" % (-k, fa(a))))
     if target is None:
         return "the original value names no byte of the image"
+    if bias > 0 and f.kind in ("codec16", "codec24", "packed24"):   # the end of the thing: of a changed range in its new length
+        c = lay.edited(target)
+        if c is not None and c.o == target and c.e == target + bias:
+            bias = len(c.new)
     d = lay.delta(target, f.site)
     if d is None:
         return "its target %s is not in the new layout" % fa(addr)
@@ -476,7 +487,7 @@ def expected(f, lay, res=None):
     if views.is_low(addr):                              # 32 KB pieces: a step over the end of one is a step of $10000 too
         new = views.low_view(canon(to_off(addr)) + d)
     if f.kind == "packed24":
-        v = packed.value(new, *f.part)
+        v = packed.value(new + bias, *f.part)
         return "its target moved to %s, which a pointer with %s cannot name" % (fa(new), packed.describe(f.part[0])) if v is None else v
     if f.part == "rel":
         pc = lay.new(f.site)

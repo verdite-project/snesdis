@@ -162,8 +162,15 @@ def codec_pointer_fields(prog):
     rebuilds them), so they must follow the link: [(image offset, n fields, size, type as in data.auto.txt, why)]."""
     rom = gameprofile.current().read_rom()
     runs = []
-    for (a, t, why, *form) in sorted(codecreg.current().pointer_fields(rom)):
+    length = {canon(o): e - o for (o, e, _a) in prog.assets}
+    for (a, t, why, *form) in sorted(codecreg.current().pointer_fields(rom), key=lambda f: f[0]):
         form = form[0] if form else "ptr16"
+        end = ""
+        if isinstance(t, tuple):                                   # (start of a codec range, offset in it), as in edited_fields
+            if not 0 <= t[1] <= length.get(t[0], -1):
+                raise SystemExit("codec pointer field %s (%s): %s+$%X is no place in a codec range" % (fa(a), why, fa(t[0]), t[1]))
+            end = " end" if t[1] == length[t[0]] else ""
+            t = t[0] + t[1]
         try:
             size, own = packed.read(form)
         except ValueError:
@@ -172,13 +179,14 @@ def codec_pointer_fields(prog):
         if o is None:
             continue
         if size == 2:
-            form = "ptr16 bank=%02X" % (t >> 16)
+            form = "ptr16%s bank=%02X" % (end, (t - bool(end)) >> 16)
         else:
             v = int.from_bytes(prog.img[o:o + 3], "little")       # the image: a field of a packed program is not in the ROM
             is_ = packed.address(v, own) if own else M.with_base(v) if to_off(v) is None and gameprofile.current().bank_without_base else v
             if is_ is None or to_off(is_) != to_off(t):
                 raise SystemExit("codec pointer field %s (%s): the %s holds $%06X there, which as %s is not %s" % (
                     fa(a), why, "ROM" if o < M.size else "unpacked program", v, form, fa(t)))
+            form = form.replace("ptr24", "ptr24" + end)
         if runs and runs[-1][0] + size * runs[-1][1] == o and runs[-1][2:] == [size, form, why]:
             runs[-1][1] += 1
         else:
@@ -269,16 +277,17 @@ def render_tables(database, prog, tables, tables24, extra=()):
                 continue
         if to is None or prog.region_of(to) is None:
             continue
+        end = " end" if a in database.ptr_ends else ""
         if runs and runs[-1][1:5] == [size, bank, file, line] and runs[-1][0] + runs[-1][5] == to and \
                 prog.region_of(runs[-1][0]) is prog.region_of(to):
             runs[-1][5] += size
             continue
-        runs.append([to, size, bank, file, line, size, lin])
+        runs.append([to, size, bank, file, line, size, lin, end])
     for (file, line), lst in left.items():
         prog.problem("warning", "%d field(s) of the bankat= line are no ROM address and stay numbers (first: %s)" % (len(lst), fa(lst[0])), file, line)
-    for (to, size, bank, file, line, n, lin) in runs:
-        rows.append((to, "%s +$%X %s%s  # ptrfield, %s:%d\n" % (
-            fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", " bank=%02X" % bank if bank is not None else "" if lin is None else " " + packed.describe(lin),
+    for (to, size, bank, file, line, n, lin, end) in runs:
+        rows.append((to, "%s +$%X %s%s%s  # ptrfield, %s:%d\n" % (
+            fa(canon(to)), n, "ptr16" if size == 2 else "ptr24", end, " bank=%02X" % bank if bank is not None else "" if lin is None else " " + packed.describe(lin),
             os.path.basename(file), line)))
     for to, line in sorted(rows):
         per[prog.region_of(to).module].append(line)

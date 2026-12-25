@@ -749,11 +749,17 @@ class Program:
         self.assets.sort(key=lambda t: t[0])
         # pointer fields (data.auto.txt): inside untyped data or codec ranges, not in code/typed data
         profile = gameprofile.current()
+        # typed ranges and codec ranges: a reference into the middle is written as start+offset
+        self._ranges = sorted([(d.args["_off"], d.args["_end"]) for d in self.datadefs] +
+                              [(o, e) for (o, e, _a) in self.assets])
+        self._range_starts = [t[0] for t in self._ranges]
         self.ptr_fields = {}          # off -> (size, target off, address the value names)
+        self.field_ends = {}          # off of one that names the end of its target -> the length: its value is that address plus this
         self.packed = {}              # off -> form of one among them that does not hold the address itself (packed.Form)
         covered = {}                  # byte -> start of the field that holds it
         typed = sorted((d.args["_off"], d.args["_end"]) for d in self.datadefs)      # no two overlap
         typed_at = [o for o, _e in typed]
+        ends = self.db.ptr_ends
         for (s0, e0, size, bank, file, line, lin) in self.db.ptrfields + services.other_banks(self):
             o0 = to_off(s0)
             if o0 is None or o0 >= self.n or (e0 - s0) % size:
@@ -780,6 +786,15 @@ class Program:
                 a24 = v if size == 3 else (((bank if bank is not None else self.run_bank(o)) << 16) | v)
                 if lin is not None:
                     a24 = packed.address(v, lin)
+                length = 0
+                if a24 is not None and canon(o) in ends:    # it names the end of the thing that stands in front of the address
+                    last = a24 - 1 if a24 & 0xFFFF else a24 | 0xFFFF if size == 2 else a24 - 1
+                    base = None if to_off(last) is None or to_off(last) >= self.n else self.thing_before(to_off(last) + 1)
+                    if base is not None:
+                        length = to_off(last) + 1 - base
+                        a24 = last + 1 - length
+                    else:
+                        self.problem("warning", "pointer field %s: `end`, but nothing ends at %s; taken for a pointer to it" % (fa(canon(o)), fa(a24)), file, line)
                 t = None if a24 is None else to_off(a24)
                 if t is None and size == 3 and profile.bank_without_base and lin is None:
                     t = to_off(M.with_base(a24))    # a bank byte without the $C0 bits (the code ORs them in)
@@ -791,6 +806,9 @@ class Program:
                     continue                        # the same said by a second line
                 self.ptr_fields[o] = (size, t, a24)
                 self.packed.pop(o, None)
+                self.field_ends.pop(o, None)
+                if length:
+                    self.field_ends[o] = length
                 if lin is not None:
                     self.packed[o] = lin
                 for i in range(o, o + size):
@@ -803,10 +821,6 @@ class Program:
                 self.problem("warning", "pointer fields %s-%s: %d of them begin inside a field of another line; left "
                              "out" % (fa(s0), fa(e0), odd), file, line)
         self.ptr_field_offs = sorted(self.ptr_fields)
-        # typed ranges and codec ranges: a reference into the middle is written as start+offset
-        self._ranges = sorted([(d.args["_off"], d.args["_end"]) for d in self.datadefs] +
-                              [(o, e) for (o, e, _a) in self.assets])
-        self._range_starts = [t[0] for t in self._ranges]
 
     # ------------------------------------------------------------------ routines
     def falls_into(self, off):
@@ -952,6 +966,34 @@ class Program:
         return e
 
     # ------------------------------------------------------------------ labels
+    def thing_before(self, off):
+        """The start of what ends at `off`: a codec range, a typed range, a jump table or an instruction, else the last byte. None when
+        `off` lies inside one of them, so that a pointer to it names a place in it."""
+        for start, end in [self._ranges[i] for i in (bisect.bisect_left(self._range_starts, off) - 1,) if i >= 0] + [
+                (o, o + tb.end - tb.start) for o, tb in self.table_at.items() if o < off]:
+            if off < end:
+                return None
+            if off == end:
+                return start
+        if self.kind[off - 1] in (1, 2):
+            start = self.insn_start(off - 1)
+            return start if start + self.insn[start].ln == off else None
+        return off - 1
+
+    def field_text(self, off):
+        """The pointer field at `off` as text: (label expression, its value, the address the field names), or None."""
+        _size, t, a24 = self.ptr_fields[off]
+        rt = self.ref_text(t, off)
+        length = self.field_ends.get(off)
+        if rt is None or length is None:
+            return rt and (*rt, a24)
+        lab = self.labels[t]                    # a thing has its label at its start
+        return "%s+%d" % (lab.text, self.end_length(t, length)), self.value(t) + length, a24 + length
+
+    def end_length(self, _start, length):
+        """The length of the thing at an offset, for a pointer to its end; a --mod build puts its own function here."""
+        return length
+
     def anchor(self, off):
         """Labels sit on instruction starts and jump-table entries: -> (label offset, delta)."""
         k = self.kind[off]

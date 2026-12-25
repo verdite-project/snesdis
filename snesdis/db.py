@@ -217,6 +217,7 @@ class DB:
                                     # program bank; [(address, size, bank of a word)] of the code addresses among them): code.txt
         self.param_ranges = []      # [(start, end)] of the parameter bytes behind them
         self.immslots = []          # (start, end, operand, m, x, minus1): stores of code addresses
+        self.ptr_ends = set()       # addresses of pointers that name the end of what stands in front of their target (`end`)
         self.ptrfield_seeds = []    # (addr, size, bank, file, line, base bank of a packed pointer (model/packed.py) or None) from `ptrfield`
         self.notptrs = []           # (start, end, file, line): no table of pointers is guessed there
         self.fillers = []           # (start, end, file, line): unused space, whatever its bytes look like
@@ -296,13 +297,16 @@ class DB:
                     if rg is None:
                         continue
                     pos, kv = _kv(t[2:] if nxt else t[1:])
+                    ends = pos[1:] == ["end"] and pos.pop() == "end"
                     try:
                         form = packed.options(kv)
                         if pos not in (["ptr16"], ["ptr24"]) or form is not None and (pos == ["ptr16"] or "bank" in kv):
                             raise ValueError
                     except ValueError:
-                        self.problem("error", path, n, "want: <range> ptr16|ptr24 [bank=BB], or ptr24 [lin=BB|base=BB [org=$8000]] [flags=MASK]")
+                        self.problem("error", path, n, "want: <range> ptr16|ptr24 [end] [bank=BB], or ptr24 [end] [lin=BB|base=BB [org=$8000]] [flags=MASK]")
                         continue
+                    if ends:
+                        self.ptr_ends.update(range(rg[0], rg[1], int(pos[0][3:]) // 8))
                     self.ptrfields.append((rg[0], rg[1], 2 if pos[0] == "ptr16" else 3, int(kv["bank"], 16) if "bank" in kv else None, path, n, form))
         self.ptrfields = self.copfields + self.ptrfields
         # generated operand expressions (tools/dis/reloc.py): used where no hand-written override is
@@ -552,11 +556,12 @@ class DB:
                 if rg is not None:
                     self.anybank.append(rg)
             elif cmd == "ptrfield" and len(t) >= 3:
-                # ptrfield <addr> ptr16|ptr24 [bank=BB|lin=BB|base=BB [org=$8000]] [flags=MASK] [stride=N count=K]: pointer words inside data
+                # ptrfield <addr> ptr16|ptr24 [end] [bank=BB|lin=BB|base=BB [org=$8000]] [flags=MASK] [stride=N count=K]: pointer words inside data
                 # (also inside codec ranges), proved from the code that reads them; tools/dis/reloc.py
                 # copies them into data.auto.txt
                 a = self._addr(t[1], path, n)
                 pos, kv = _kv(t[2:])
+                ends = pos[1:] == ["end"] and pos.pop() == "end"
                 try:
                     stride = parse_num(kv.get("stride", "0"))
                     count = parse_num(kv.get("count", "1"))
@@ -572,10 +577,12 @@ class DB:
                 except ValueError:
                     a = None
                 if a is None or pos not in (["ptr16"], ["ptr24"]):
-                    self.problem("error", path, n, "want: ptrfield <addr> ptr16|ptr24 [bank=BB|bankat=+N] [stride=N count=K], or ptr24 [lin=BB|base=BB [org=$8000]] [flags=$800000] [stride=N count=K]")
+                    self.problem("error", path, n, "want: ptrfield <addr> ptr16|ptr24 [end] [bank=BB|bankat=+N] [stride=N count=K], or ptr24 [end] [lin=BB|base=BB [org=$8000]] [flags=$800000] [stride=N count=K]")
                     continue
                 size = 2 if pos[0] == "ptr16" else 3
                 for i in range(count):
+                    if ends:
+                        self.ptr_ends.add(a + i * (stride or size))
                     self.ptrfield_seeds.append((a + i * (stride or size), size, bank, path, n, form))
             elif cmd in ("unit", "filler", "notptr") and (len(t) == 1 or len(t) > 2 + (len(t) > 2 and t[2].startswith("+"))):
                 self.problem("error", path, n, "want: %s <range>" % cmd)

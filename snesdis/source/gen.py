@@ -2001,11 +2001,11 @@ class Generator:
         f = self.p.ptr_fields.get(o)
         if f is None:
             return False
-        size, t, a24 = f
-        rt = self.p.ref_text(t, o)
+        size = f[0]
+        rt = self.p.field_text(o)
         text = None
         if rt is not None:
-            E, V = rt
+            E, V, a24 = rt
             if size == 2 and views.word(E, V, a24 & 0xFFFF) is not None:
                 text = "    .addr " + views.word(E, V, a24 & 0xFFFF)
             elif size == 3:

@@ -433,8 +433,8 @@ sys.exit(build.main(sys.argv[3:]))
 '''
 
 
-class Shifted(Mod):
-    """--mod with --shift: the changed game, moved. `one` holds all three kinds of pointer."""
+class Moved(Mod):
+    """--mod with --shift: the changed game, moved."""
     specs = "rotate", "shuffle=1", "pad=16,data=16"
 
     def tearDown(self):
@@ -452,6 +452,10 @@ class Shifted(Mod):
                 self.rom = f.read()
             self.starts = {n: modbuild.read_labels(os.path.join(self.game.root, "build", "mod", "toy.labels"))["__mod_%06X" % (0xC00000 | a)] & 0x3FFFFF for n, a, _b in self.ranges}
         return out
+
+
+class Shifted(Moved):
+    """`one` holds all three kinds of pointer."""
 
     def test_the_pointers_go_to_the_same_things(self):
         three = b"\x98\xF1" + packed.value(self.game.names["lower"], 0x80).to_bytes(3, "little") + b"\xF0" + self.old["one"][1:3] + b"LAST"
@@ -518,6 +522,136 @@ class Shifted(Mod):
     def test_what_does_not_go_together(self):
         for spec in ("rotate=16", "shuffle=1,keep=16"):
             self.shifted(spec, code=2, want="do not go with --mod")
+
+
+# two ranges of one codec side by side: the last word of each is the address of its end. $F3 in front of a word, $F4 in front of a packed one
+ENDS = SOURCE[:SOURCE.index("one:    .byte $F0")] + r"""
+one:    .byte $F0
+        .addr .loword(goal)
+        .byte 1, 2, 3, $F3
+        .addr .loword(two)
+two:    .byte $F4
+        pk $C3, three
+        .byte $F3
+        .addr .loword(three)
+        .byte 20, 21, 22, 23
+three:  .byte 33, 34, 35, 36
+tail:   .addr .loword(tail), .loword(goal)
+        .res $100, $77
+goal:   .byte "GOAL"
+        .res $100, $88
+        .res $8000, $FF
+""" + toyrom.HIROM_HEAD
+ENDS_PLUGIN = '''
+from snesdis.codec import registry
+
+RANGES = %r
+
+
+def fields(data, start, address):
+    out, i = [], 0
+    while i < len(data):
+        n = {0xF0: 2, 0xF3: 2, 0xF4: 3}.get(data[i], 0)
+        v = int.from_bytes(data[i + 1:i + 3], "little")
+        if n:
+            out.append((start + i + 1, 0xC30000 | v if data[i] == 0xF0 else (address, len(data)), "ptr24 lin=80" if n == 3 else "ptr16"))
+        i += 1 + n
+    return out
+
+
+class Bytes(registry.Codecs):
+    def pointer_fields(self, rom):
+        return [(at, t, name, form) for name, a, b in RANGES for at, t, form in fields(rom[a:b], 0xC00000 | a, 0xC00000 | a)]
+
+
+class Told(Bytes):
+    def edited_fields(self, codec, address, data, tree):
+        return fields(data, 0, address)
+
+
+CODECS = %s()
+'''
+
+
+class Ends(Moved):
+    """Words that name the end of the range they stand in, not what stands behind it."""
+    source = ENDS
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tail = cls.game.names["tail"] & 0x3FFFFF
+        cls.game.write("db/seeds.txt", cls.game.read("db/seeds.txt") + "ptrfield %s ptr16 end\nptrfield %s ptr16\n" % (toyrom.at(0xC00000 | cls.tail), toyrom.at(0xC00000 | cls.tail + 2)))
+        for cmd in ("trace", "reloc"):
+            code, out = cls.game.run(cmd)
+            assert code == 0, out
+
+    @classmethod
+    def plugin(cls, name, result=None):
+        cls.game.write("plugin.py", ENDS_PLUGIN % (cls.ranges, name))
+
+    def longer(self, name, more):
+        """A range with bytes put in front of its last four, and its ends in their new place."""
+        old, a = self.old[name], next(a for n, a, _b in self.ranges if n == name)
+        b = bytearray(old[:4] + more + old[4:] if name == "one" else old[:-4] + more + old[-4:])
+        end = (a + len(b) & 0xFFFF).to_bytes(2, "little")
+        if name == "one":
+            b[-2:] = end
+        else:
+            b[1:4], b[5:7] = packed.value(0xC00000 | a + len(b), 0x80).to_bytes(3, "little"), end
+        return bytes(b)
+
+    def ends(self, **edits):
+        size = {n: len(edits.get(n, self.old[n])) for n in NAMES}
+        end = {n: self.starts[n] + size[n] for n in NAMES}
+        word = lambda o: 0x30000 | int.from_bytes(self.rom[o:o + 2], "little")
+        self.assertEqual(word(end["one"] - 2), end["one"])
+        self.assertEqual(word(self.starts["two"] + 5), end["two"])
+        self.assertEqual(packed.address(int.from_bytes(self.rom[self.starts["two"] + 1:][:3], "little"), 0x80) & 0x3FFFFF, end["two"])
+        tail = self.rom.index(b"\x77" * 0x100) - 4
+        self.assertEqual(word(tail), end["three"])
+        self.assertEqual(self.rom[word(tail + 2):][:4], b"GOAL")
+        self.assertEqual(self.rom[word(self.starts["one"] + 1):][:4], b"GOAL")
+        return end
+
+    def test_the_source(self):
+        code, out = self.game.run("build", "--build-dir", "build/plain")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(self.game.read("db/modules/data/data.auto.txt"), r"ptr16 end bank=C3 +# one")
+        text = "".join(self.game.read(os.path.relpath(os.path.join(d, f), self.game.root)) for d, _s, fs in os.walk(os.path.join(self.game.root, "build", "plain")) for f in fs if f.endswith(".s"))
+        for name in ("one", "two", "three"):
+            self.assertIn(".loword(%s+%d)" % (name.capitalize(), len(self.old[name])), text)
+
+    def test_a_gap_behind_the_range(self):
+        for spec in self.specs:
+            with self.subTest(spec):
+                self.shifted(spec)
+                end = self.ends()
+        self.assertGreater(self.starts["two"], end["one"])          # pad
+
+    def test_a_range_that_grows(self):
+        edits = {"one": self.longer("one", b"\x99\x98"), "two": self.longer("two", b"MORE"), "three": self.old["three"] + b"LAST!"}
+        for name in ("Told", "Bytes"):
+            self.plugin(name)
+            for some in (edits, {"one": edits["one"]}, {"two": edits["two"]}, {"three": edits["three"]}):
+                for spec in (None, *self.specs):
+                    with self.subTest((name, sorted(some), spec)):
+                        self.shifted(spec, **some) if spec else self.mod(**some)
+                        self.ends(**some)
+
+    def test_no_place(self):
+        """An offset that is not in the range, and `end` where nothing ends."""
+        self.plugin("Told")
+        good = self.game.read("plugin.py")
+        self.game.write("plugin.py", good.replace("(address, len(data))", "(address, len(data) + 1)"))
+        self.assertIn("is no place in a codec range", self.game.run("reloc")[1])
+        self.game.write("plugin.py", good)
+        seeds = self.game.read("db/seeds.txt")
+        try:
+            self.game.write("db/seeds.txt", seeds.replace("ptrfield %s ptr16\n" % toyrom.at(0xC00000 | self.tail + 2), "ptrfield %s ptr16 end 7\n" % toyrom.at(0xC00000 | self.tail + 2)))
+            self.assertIn("want: ptrfield", self.game.run("lint")[1])
+        finally:
+            self.game.write("db/seeds.txt", seeds)
 
 
 class Map(unittest.TestCase):
