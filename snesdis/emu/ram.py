@@ -8,6 +8,9 @@
 Without an SA-1 the image is the work RAM alone. A place is written as people know it: work RAM by its offset (`0100`,
 `1F000`) as ever, the rest by its address in six digits (`003000`, `400000`). With an SA-1, work RAM may be written with six
 digits too (`7E0100`); without one a longer number is cut to its offset.
+
+What a plug-in of a game gets as `w` is this image. get(w, address, bytes) reads a number from it, whatever RAM the address
+is in, and put(m, address, bytes) writes to the emulator. On an SA-1 cartridge `w.iram` and `w.bwram` are the two other parts.
 """
 from snesdis.mapping import IRAM, IRAM_SIZE, M
 
@@ -33,6 +36,32 @@ def index(a24, sa1=False):
         return WRAM + o
     o = M.sram_off(a24)
     return None if o is None else WRAM + IRAM_SIZE + o
+
+
+class Ram(bytes):
+    """The image with an SA-1: an index is an offset as above, iram and bwram are the two parts behind the work RAM."""
+
+    @property
+    def iram(self):
+        return self[WRAM:WRAM + IRAM_SIZE]
+
+    @property
+    def bwram(self):
+        return self[WRAM + IRAM_SIZE:]
+
+
+def get(w, a24, n=1, sa1=False):
+    """The number of n bytes that the main processor (sa1: the SA-1) sees at a24, from the image w. ValueError when that is no RAM."""
+    i = index(a24, sa1)
+    if i is None:
+        raise ValueError("no RAM at %06X" % a24)
+    return int.from_bytes(w[i:i + n], "little")
+
+
+def put(m, a24, data):
+    """Write bytes into the RAM of the emulator m (mesen.Mesen), at the address that the main processor has for it."""
+    for i, v in enumerate(data):
+        m.write(a24 + i, v)
 
 
 def address(i):

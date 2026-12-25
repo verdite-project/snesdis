@@ -107,9 +107,7 @@ class Action:
                 poke(m, a, b)
 
 
-def poke(m, addr, data):
-    for i, v in enumerate(data):
-        m.write(addr + i, v)
+poke = ram.put
 
 
 def _hex_tests(conds):

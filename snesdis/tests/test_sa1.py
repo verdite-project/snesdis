@@ -45,9 +45,16 @@ class Image(unittest.TestCase):
             self.assertEqual(ram.parse("7E:0100"), 0x100)
             self.assertRaises(ValueError, ram.parse, "C00000")
             self.assertEqual(run.include_ranges([(0x100, 0x200), (0x20000, 0x20800)]), [(0, 0x100), (0x200, 0x20000), (0x20800, 0x22800)])
+            w = ram.Ram(bytes(0x30) + b"\1\2" + bytes(0x1FFCE) + bytes(0x30) + b"\3\4" + bytes(0x7CE) + b"\5\6" + bytes(0x1FFE))
+            self.assertEqual((len(w), len(w.iram), len(w.bwram)), (ram.size(), 0x800, 0x2000))
+            self.assertEqual((w[0x30], w.iram[0x30], w.bwram[0]), (1, 3, 5))
+            self.assertEqual([ram.get(w, a, 2) for a in (0x30, 0x7E0030, 0x3030, 0x400000)], [0x0201, 0x0201, 0x0403, 0x0605])
+            self.assertEqual((ram.get(w, 0x30, 1, True), ram.get(w, 0x3031)), (3, 4))
+            self.assertRaises(ValueError, ram.get, w, 0x006000)      # the window: which part of the BW-RAM is set at run time
 
     def test_without(self):
         with mock.patch.object(ram, "M", HIROM):
+            self.assertEqual(ram.get(bytes(0x100) + b"\7" + bytes(0x1FEFF), 0x7E0100), 7)
             self.assertEqual((ram.size(), ram.index(0x3010), ram.parse("7E0100"), ram.show(0x1FFFF)), (0x20000, None, 0x100, "1FFFF"))
 
 
