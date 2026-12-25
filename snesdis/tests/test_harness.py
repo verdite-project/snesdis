@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate, ram
+from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate, ram, samereads
 from snesdis.mapping import Mapping
 from snesdis.tests import toyrom
 
@@ -420,6 +420,50 @@ class WorkRam(unittest.TestCase):
         self.assertEqual(self.summary(c, rows=row("*", *["?"] * 7) + row("j", *["?"] + ["="] * 6))[0], 1)        # its own row counts
         with self.assertRaisesRegex(SystemExit, "neither"):
             self.summary(c, rows=row("*", *"? ?5 = = = = =".split()))
+
+
+class SameReads(unittest.TestCase):
+    """samereads: which places of the ROM an instruction reads in the original and in a moved ROM."""
+
+    CODE, TABLE, MOVED = 0x100, 0x400, 0x40           # the table lies 0x40 further on in the moved ROM, the code 0x10
+
+    @staticmethod
+    def key(place, width, pc):
+        return place << 26 | width << 24 | pc
+
+    def back(self, o):
+        for at, new, n in ((self.CODE, self.CODE + 0x10, 0x20), (self.TABLE, self.TABLE + self.MOVED, 0x20)):
+            if new <= o < new + n:
+                return at + o - new
+        return -1 - o
+
+    def compared(self, *places):
+        pc = [samereads.M.canon(o) for o in (self.CODE, self.CODE + 0x10)]
+        a = samereads.split([self.key(self.TABLE + 2 * i, 2, pc[0]) for i in range(3)])
+        return samereads.compare(a, samereads.split([self.key(o, 2, pc[1]) for o in places], self.back))
+
+    def test_the_same_table_in_another_place(self):
+        t = self.TABLE + self.MOVED
+        self.assertEqual(self.compared(t, t + 2, t + 4), ({}, {}))
+
+    def test_an_address_that_stayed(self):
+        t = self.TABLE + self.MOVED
+        outside, other = self.compared(t, t + 2, self.TABLE + 4)         # where the third word was: nothing is there now
+        self.assertEqual((outside, other), ({self.CODE: {-1 - self.TABLE - 4}}, {}))
+        text = samereads.report({("sa1", self.CODE): {"job": (outside[self.CODE], set(), set())}}, 1, 3, 1)
+        self.assertRegex(text[1], r"\(SA-1\)  reads .* of the moved ROM; in 1 job\(s\): job")
+
+    def test_another_entry(self):
+        t = self.TABLE + self.MOVED
+        outside, other = self.compared(t, t + 2, t + 6)
+        self.assertEqual((outside, other), ({}, {self.CODE: ({self.TABLE + 6}, {self.TABLE + 4})}))
+        text = samereads.report({("main", self.CODE): {"job": (set(),) + other[self.CODE]}}, 1, 3, 1)
+        self.assertRegex("\n".join(text), r"outside: 0 instruction.*\nother: 1 instruction.*\n.*also reads .*; does not read ")
+
+    def test_code_in_ram_keeps_its_address(self):
+        k = [self.key(self.TABLE, 1, 0x7E2000)]
+        self.assertEqual(samereads.split(k), {(samereads.RAM + 0x7E2000, 1, self.TABLE)})
+        self.assertEqual(samereads.show(samereads.RAM + 0x7E2000), "RAM 7E:2000")
 
 
 class FirstDifference(unittest.TestCase):

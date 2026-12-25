@@ -179,6 +179,9 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
   the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
   With `--channels video` it looks at the first other picture; commands to the sound CPU a few clocks apart often come long before it. Where the path is the same, it names the register that got
   another byte and the instruction that stored it, and begins the log earlier until that is in it.
+- **Does an address still go wrong where nothing shows?** `python tools/emu/samereads.py LIST --b pad=ROM --states DIR` plays jobs on both ROMs with the trace and compares, for each
+  instruction, which bytes of the ROM it reads. A read of padding or of left-out space is under `outside`; another entry than in the original is under `other`, a fault only on a layout that keeps
+  the timing (`--strict`). It is slow, 40 frames a second in a process, so give it the jobs you want to know about (`--ids`), or a sample.
 - `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
 
 ## Start states
