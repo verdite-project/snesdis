@@ -11,7 +11,7 @@ Calls are followed with per-(target, m, x) exit-state summaries, so the state af
 is the state the callee really returns with.
 """
 import sys, json, collections
-from snesdis.c816 import OPS, TRAPS, oplen, to_off
+from snesdis.c816 import OPS, TRAPS, canon, oplen, to_off
 from snesdis.mapping import M
 
 BAD = {0x00: "BRK", 0x02: "COP", 0xDB: "STP", 0x42: "WDM"}
@@ -70,6 +70,8 @@ class Tracer:
         self._lastpc = 0
         self.preserve = set()                 # call targets forced to "returns with caller's flags"
         self._bankseen = set()
+        self.open_calls = []                  # calls through a table that was not read
+        self._settled = set()                 # settle_returns(): what it has gone on with
         self.immslot_rejected = set()
         self.long_banks = set()               # strict mode: banks a long operand may name (empty = any)
         self.need_closed = False              # strict mode: every path must end within the budget
@@ -83,6 +85,7 @@ class Tracer:
         self.mxforce = {}                     # run address -> (m or None, x or None): state forced there
         self.inline = {}                      # offset of a routine -> (m, x): it jumps through the table of words behind the call (`inlinetable`)
         self.services = {}                    # (opcode of COP or BRK, second byte or None for any) -> [db.Service]: `cop` and `brk` lines
+        self.open_ends = collections.defaultdict(set)   # context -> {offset of a jump in it whose target is not in the instruction}
         self.anybank = set()                  # offsets of code that is known to run in more than one bank
         self.copargs = {}                     # offset of a COP or BRK -> what service() says
         self.params = set()                   # offsets of the parameter bytes: neither code nor free data
@@ -253,13 +256,13 @@ class Tracer:
                     pc = (pc & 0xFF0000) | ((pc + 3 + (operand - 65536 if operand > 32767 else operand)) & 0xFFFF)
                     continue
                 elif op == 0x4C:
-                    if to_off((pc & 0xFF0000) | operand) is None and operand >= 0x2000:
+                    if to_off((pc & 0xFF0000) | operand) is None and operand >= 0x2000 and not M.sa1_ram((pc & 0xFF0000) | operand):
                         self.pl_fail = (pc, 906); return False      # jump into the I/O area
                     pc = (pc & 0xFF0000) | operand
                     continue
                 elif op == 0x5C:
                     if to_off(operand) is None:
-                        if (operand >> 16) in (0x7E, 0x7F, 0x00):
+                        if (operand >> 16) in (0x7E, 0x7F, 0x00) or M.sa1_ram(operand):
                             break
                         self.pl_fail = (pc, 907); return False
                     pc = operand
@@ -268,9 +271,9 @@ class Tracer:
                     t = operand if op == 0x22 else ((pc & 0xFF0000) | operand)
                     to = to_off(t)
                     if to is None:
-                        if op == 0x22 and (operand >> 16) not in (0x7E, 0x7F, 0x00):
+                        if op == 0x22 and (operand >> 16) not in (0x7E, 0x7F, 0x00) and not M.sa1_ram(operand):
                             self.pl_fail = (pc, 63); return False
-                        if op == 0x20 and operand >= 0x2000:
+                        if op == 0x20 and operand >= 0x2000 and not M.sa1_ram(t):
                             self.pl_fail = (pc, 908); return False  # call into the I/O area
                     elif to in self.inline:
                         break                  # a table comes next, not code
@@ -407,6 +410,8 @@ class Tracer:
                 old = self.tables.get(off)
                 if old is None or len(ents) > len(old[1]):
                     self.tables[off] = ((bank << 16) | operand, ents, is_call)
+                if is_call and not any(ents):
+                    self.open_calls.append((off, m, x, nxt, pst, ctx, pc))
                 for t in filter(None, ents):
                     if is_call:
                         self.call(t, m, x, nxt, pst, ctx, off, False, pc)
@@ -522,17 +527,20 @@ class Tracer:
                     origin = (self._lastpc, 'jmp', pm, px)
                     continue
                 elif op == 0x4C:
-                    if to_off((pc & 0xFF0000) | operand) is None and 0x2000 <= operand < 0x8000:
+                    if to_off((pc & 0xFF0000) | operand) is None and 0x2000 <= operand < 0x8000 and not M.sa1_ram((pc & 0xFF0000) | operand):
                         self.diag["io_call"].append((pc, (pc & 0xFF0000) | operand))
                     pc = (pc & 0xFF0000) | operand
                     if to_off(pc) is not None:
                         self.jmp_t[to_off(pc)].add(off)
+                    else:
+                        self.open_ends[ctx].add(off)
                     prev_op = op
                     origin = (self._lastpc, 'jmp', pm, px)
                     continue
                 elif op == 0x5C:
                     if to_off(operand) is None:
                         self.diag["jml_ram"].append((pc, operand))
+                        self.open_ends[ctx].add(off)
                         break
                     self.jmp_t[to_off(operand)].add(off)
                     pc = operand
@@ -543,7 +551,7 @@ class Tracer:
                     t = (pc & 0xFF0000) | operand
                     if to_off(t) is None:
                         self.ram_calls[t] += 1
-                        if 0x2000 <= operand < 0x8000:
+                        if 0x2000 <= operand < 0x8000 and not M.sa1_ram(t):
                             self.diag["io_call"].append((pc, t))     # not RAM, not ROM: wrong bank or not code
                     elif to_off(t) in self.inline:
                         self.inline_table(t, m, x, nxt, pst, ctx, off, False, pc)
@@ -562,6 +570,7 @@ class Tracer:
                         break
                 elif op in (0x60, 0x6B):
                     if pc in self.noexit:
+                        self.open_ends[ctx].add(off)
                         break
                     t = self.push_trick(hist, pc, op == 0x6B)
                     if t is not None:
@@ -589,15 +598,19 @@ class Tracer:
                         prev_op = op
                         continue
                     if not self.pushed_next(hist, nxt):
+                        self.open_ends[ctx].add(off)
                         break
                     hist = []                 # the callee took the address off the stack
                 elif op == 0xDC:
                     self.diag["jml_ind"].append((pc, operand))
                     if not self.pushed_next(hist, nxt):
+                        self.open_ends[ctx].add(off)
                         break
                     hist = []                 # the callee took the address off the stack
                 elif op == 0x7C or op == 0xFC:
                     self.defer((bank << 16) | operand, m, x, pst, ctx, pc, off, nxt, op == 0xFC)
+                    if op == 0x7C:
+                        self.open_ends[ctx].add(off)
                     break
                 elif op == 0xF4:
                     self.pea.append((pc, operand))
@@ -630,6 +643,29 @@ class Tracer:
             for i in range(len(ents) * 2):
                 s.add(o + i)
         return s
+
+    def settle_returns(self, targets):
+        """Routines that are called and have shown no return, because they end in a jump whose targets only the database knows
+        (targets: {offset of the jump: [address]}): go on from there as a part of the routine. A `returns` line says at once
+        what its callers go on with. -> True when there is new work"""
+        for cctx in [c for c, ws in self.waiters.items() if ws and not self.summary[c]]:
+            if cctx[0] in self.returns:
+                self.do_return(*self.returns[cctx[0]], cctx)
+                continue
+            for site in sorted(self.open_ends.get(cctx, ())):
+                for a in targets.get(site, ()):
+                    o = to_off(a)
+                    if (cctx, site, a) in self._settled or o is None or self.kind[o] == 2:
+                        continue
+                    self._settled.add((cctx, site, a))
+                    self.work += [(a, m, x, (), cctx, (canon(site), "jind", m, x)) for m, x in sorted(self.iflags[o if self.kind[o] == 1 else site])]
+        for c in self.open_calls:              # `jsr (table,x)` whose table was not read
+            off, m, x, nxt, pst, ctx, pc = c
+            if self.kind[to_off(nxt)] == 0 and c not in self._settled:
+                self._settled.add(c)
+                for a in targets.get(off, ()):
+                    self.call(a, m, x, nxt, pst, ctx, off, False, pc)
+        return bool(self.work)
 
     def noreturn_calls(self):
         """Call continuations never traced because the callee never returned."""
@@ -748,7 +784,7 @@ class Tracer:
 
     SNAP_FIELDS = ("kind", "tier", "iflags", "visited", "work", "summary", "waiters", "jsr_t", "jsl_t", "jmp_t",
                    "tables", "diag", "func_tier", "ram_calls", "pea", "prov", "ibank", "exit_site", "badlog",
-                   "deferred", "_deferred_seen", "_bankseen", "copargs", "params")
+                   "deferred", "_deferred_seen", "_bankseen", "copargs", "params", "open_ends", "open_calls", "_settled")
 
     def snapshot(self):
         import copy

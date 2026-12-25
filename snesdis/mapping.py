@@ -241,6 +241,11 @@ class Mapping:
             return a
         return a - 0x3000 if 0x3000 <= a < 0x3000 + IRAM_SIZE else None
 
+    def sa1_ram(self, a24):
+        """Is the address in the RAM that an SA-1 cartridge brings (I-RAM, BW-RAM)? Programs run there too."""
+        a, b = a24 & 0xFFFF, a24 >> 16
+        return self.mode == "sa1" and (self.iram_off(a24) is not None or not b & 0x40 and 0x6000 <= a < 0x8000 or 0x40 <= b < 0x50)
+
     # ------------------------------------------------------------------ header
     @property
     def header(self):

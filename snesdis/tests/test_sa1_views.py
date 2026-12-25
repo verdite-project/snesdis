@@ -111,6 +111,17 @@ class Chain(unittest.TestCase):
         self.addCleanup(g.close)
         self.assertIn("jumps there with 16 bits", self.ok(g, "", "trace"))
 
+    def test_call_of_iram(self):
+        """A program in the I-RAM is one in RAM, whichever bank the call names."""
+        source = toyrom.SA1_SOURCE.replace("        lda #^nmi2\n", "        jsl f:$003062\n        jsl f:$803062\n        lda #^nmi2\n").replace(".res 16, $12", ".res 8, $12")
+        g = toyrom.Game(SEEDS, source=source, mode="sa1", files={"db/modules/main/data.txt": VECTORS})
+        self.addCleanup(g.close)
+        self.assertNotIn("io_call", self.ok(g, "", "trace"))
+        self.assertEqual(self.ok(g, "2 open", "dispatch").count("into RAM"), 2)
+        g.write("db/seeds.txt", "\n".join(SEEDS + ["skipcall 00:3062", ""]))
+        self.ok(g, "code map", "trace")
+        self.ok(g, " 0 open", "dispatch")
+
     def test_new(self):
         with tempfile.TemporaryDirectory(prefix="toynew") as folder:
             rom, names = toyrom.assemble(folder, toyrom.SA1_SOURCE, toyrom.SA1_CONFIG)

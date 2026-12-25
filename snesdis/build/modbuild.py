@@ -122,7 +122,7 @@ def resolve(prog, build_dir, assets_dir, quiet, packed=None):
     out = {}
     plan = ModPlan(prog)
     reg = codecreg.current()
-    slots = {v.src for v in overlays.of(prog)}
+    slots = {o for v in overlays.of(prog) for o in v.places}
     for (o, e, a) in prog.assets:
         if "{build}" in a.path:
             inc = a.path.replace("\\", "/").replace("{build}/", "")

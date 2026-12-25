@@ -129,6 +129,8 @@ def run_trace(img, database, verbose=False, immslots=True):
                     t.seed(a, m, x, as_func=func)
         t.run()
         t.codetables = tables
+        while t.settle_returns(jump_targets(t, database)):
+            t.run()
         prev_summary = {k: set(v) for k, v in t.summary.items() if v}
         bases = set(to_off(v[0]) for v in t.tables.values() if to_off(v[0]) is not None)
         if verbose:
@@ -156,7 +158,21 @@ def run_trace(img, database, verbose=False, immslots=True):
             bad_seeds.append((a, path, line, "damage"))
     if immslots:
         t.immptrs = apply_immslots(t, img, database)
+        while t.settle_returns(jump_targets(t, database)):
+            t.run()
+            t.immptrs = apply_immslots(t, img, database)
     return t, bad_seeds
+
+
+def jump_targets(t, database):
+    """{offset of a jump: [the addresses that an `ijump` or a `codetable ... site=` line gives it]}"""
+    out = {}
+    for (a, slot, targets, _f, _l) in database.ijumps:
+        out.setdefault(to_off(a), []).extend(targets + [p[1] for p in getattr(t, "immptrs", ()) if slot is not None and p[2] == slot])
+    for (_s, _e, _bank, _m, _x, _less, sites, targets, *_more) in t.codetables:
+        for a in sites:
+            out.setdefault(to_off(a), []).extend(b for b in targets if b is not None)
+    return out
 
 
 STORE_OPS = {0x8D: "a", 0x9D: "a", 0x99: "a", 0x8E: "a", 0x8C: "a", 0x85: "d", 0x95: "d", 0x86: "d", 0x84: "d",
@@ -187,7 +203,7 @@ def immslot_scan(t, img, database):
             while t.kind[j] == 1 and img[j] in STORE_OPS:
                 ln = c816.OPLEN[img[j]][0]
                 operand = int.from_bytes(img[j + 1:j + ln], "little")
-                if operand == slot and STORE_OPS[img[j]] in ("a", "l"):
+                if operand == slot and (STORE_OPS[img[j]] in ("a", "l") or slot < 0x100):
                     hit = True
                 j += ln
             if hit:
@@ -204,29 +220,35 @@ REG_LOAD = {"A": 0xA9, "X": 0xA2, "Y": 0xA0}
 
 
 def immarg_scan(t, img, database):
-    """16-bit immediates loaded into a register that still holds them at a call to a routine
-    declared with `immarg` (the routine stores the register into a code-pointer slot).
-    -> [(site offset, target address, m, x, slot)]"""
+    """16-bit immediates loaded into a register that still holds them at a call of a routine declared with
+    `immarg`, or at a jump to it (the routine stores the register into a code-pointer slot).
+    -> [(site offset, target address, m, x, slot, db.ImmArg)]"""
     out = []
     if not getattr(database, "immargs", None):
         return out
     want = {}
-    for (rt, reg, slot, m, x, breg) in database.immargs:
-        o = to_off(rt)
+    named = {to_off(p[0]) for p in database.ptrimms}
+    t.told_jumps = set()
+    for ia in database.immargs:
+        o = to_off(ia.routine)
         if o is not None:
-            want[o] = (reg, slot, m, x, breg)
+            want[o] = ia
     for o in sorted(k for k in t.iflags if k < M.size):
         op = img[o]
-        if op not in (0x20, 0x22) or t.kind[o] != 1:
+        if op not in (0x20, 0x22, 0x4C, 0x5C, 0x80, 0x82) or t.kind[o] != 1:
             continue
-        if op == 0x20:
+        if op in (0x20, 0x4C):
             bank = t.ibank.get(o, M.bank_of(o))
             tg = to_off((bank << 16) | img[o + 1] | (img[o + 2] << 8))
+        elif op in (0x80, 0x82):
+            n = op == 0x82
+            tg = o + 2 + n + int.from_bytes(img[o + 1:o + 2 + n], "little", signed=True)
         else:
             tg = to_off(img[o + 1] | (img[o + 2] << 8) | (img[o + 3] << 16))
         if tg not in want:
             continue
-        reg, slot, m, x, breg = want[tg]
+        ia = want[tg]
+        reg, breg = ia.reg, ia.bank
         found = {}                     # register -> (immediate, site, wide)
         # walk back over straight-line code that leaves the register alone
         j = o
@@ -253,7 +275,9 @@ def immarg_scan(t, img, database):
                 val, site, wide = found[reg]
                 if wide:
                     bank = t.ibank.get(site, M.bank_of(site)) if breg is None else found[breg][0] & 0xFF
-                    out.append((site, (bank << 16) | val, m, x, slot))
+                    if op not in (0x20, 0x22) and site in named and not ia.regs:
+                        t.told_jumps.add(site)
+                    out.append((site, (bank << 16) | val + ia.minus1 & 0xFFFF, ia.m, ia.x, ia.slot, ia))
                 break
             if any(mn in REG_WRITERS[r] for r in (reg, breg) if r is not None and r not in found) or img[k] in c816.TERMINATORS or mn in ("JSR", "JSL", "MVN", "MVP") or \
                     img[k] in (0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0):
@@ -305,6 +329,8 @@ def hook_scan(t, img, hooks):
                 v = regs.get(mn[2])
                 wide = not (m if mn == "STA" else x)
                 c = cells.setdefault(cell, {})
+                if part == 0 and c.get(0):             # the cell gets another address: the first one stands alone
+                    flush({cell: c})
                 if part == 1:
                     if not (wide and v is not None and v[1] == 2):
                         continue
@@ -377,10 +403,10 @@ def apply_immslots(t, img, database, log=None):
     while True:
         started, cells = vector_scan(t, img)
         cells = [h for h in dict.fromkeys(cells) if h[0] not in [c[0] for c in database.hooks]]
-        found = [f + (None,) for f in immslot_scan(t, img, database)] + immarg_scan(t, img, database) + \
-            hook_scan(t, img, database.hooks + cells) + started
+        found = [f + (None, None) for f in immslot_scan(t, img, database)] + immarg_scan(t, img, database) + \
+            [f + (None,) for f in hook_scan(t, img, database.hooks + cells) + started]
         new = False
-        for (site, target, m, x, _slot) in found:
+        for (site, target, m, x, _slot, how) in found:
             to = to_off(target)
             if to is None or to >= M.size or t.kind[to] == 2 or to in t.forbid:
                 continue
@@ -397,14 +423,14 @@ def apply_immslots(t, img, database, log=None):
                 continue
             save = t.cur_tier
             t.cur_tier = max(t.tier[site], 1)
-            t.seed(target, m, x, as_func=True)
+            t.seed(target, m, x, as_func=how is None or how.func)
             t.run()
             if log is not None:
                 log.append((target, m, x, t.cur_tier, 0))
             t.cur_tier = save
             new = True
         if not new:
-            return [(s, tg, slot) for (s, tg, m, x, slot) in found
+            return [(s, tg, slot, how) for (s, tg, m, x, slot, how) in dict.fromkeys(found)
                     if to_off(tg) is not None and t.kind[to_off(tg)] == 1 and (m, x) in t.iflags[to_off(tg)]]
 
 
@@ -478,8 +504,8 @@ def render(t, img, database):
             fa(cs), fa(ce), 8 if m else 16, 8 if x else 16, tier)))
         starts = [o for o in range(s, e) if t.kind[o] == 1]
         wrong += [o for o in starts if img[o] in BANK_JUMPS and other_view(o, t.ibank[o]) and o not in t.anybank]
-        banks = set(t.ibank.get(o) for o in starts if not other_view(o, t.ibank[o]))
-        if s < M.size and banks and banks != {reg.run} and s not in t.anybank:
+        banks = set(t.ibank.get(o) for o in starts if o not in t.anybank and not other_view(o, t.ibank[o]))
+        if s < M.size and banks and banks != {reg.run}:
             other.setdefault((reg.path, reg.run, ",".join("%02X" % b for b in sorted(banks))), []).append((cs, ce))
     for (path, run, banks), rs in sorted(other.items()):
         warns.append("%s has run=%02X, but %d code range(s) of it run in bank(s) %s: %s%s; cut the file there, and give each part its bank" % (
@@ -513,13 +539,16 @@ def render(t, img, database):
         lines.setdefault(reg.module, []).append((cs, "jumptable %s-%s%s%s m%d x%d%s%s%s" % (
             fa(cs), fa(cs + (e - s)), " site=" + ",".join(fa(canon(to_off(a))) for a in sites) if sites else "", " ptr24" if size == 3 else " bank=%02X" % bank,
             8 if m else 16, 8 if x else 16, " minus1" if less else "", " call" if call else "", "" if func else " entry")))
-    for (site, target, slot) in getattr(t, "immptrs", ()):
+    named = getattr(t, "told_jumps", ())
+    for (site, target, slot, how) in getattr(t, "immptrs", ()):
+        if site in named:
+            continue                                        # a `ptrimm` line links it already
         cs = canon(site)
         reg = database.region_at(cs)
         if reg is not None:
-            lines.setdefault(reg.module, []).append((cs, "immptr %s %s%s%s" % (
+            lines.setdefault(reg.module, []).append((cs, "immptr %s %s%s%s%s" % (
                 fa(cs), fa(canon(to_off(target))), "" if slot is None else " slot=$%04X" % slot,
-                "" if img[site + 1] | img[site + 2] << 8 == target & 0xFFFF else " minus1")))
+                "" if img[site + 1] | img[site + 2] << 8 == target & 0xFFFF else " minus1", "" if how is None else how.text())))
     for off, (size, code, data, returns, banks) in sorted(t.copargs.items()):
         cs = canon(off)
         reg = database.region_at(cs)
@@ -659,6 +688,10 @@ def main(argv=None):
     for w in warns:
         print("  warning:", w)
     old_n, new_n = recorded_bytes(database), sum(1 for k in t.kind[:M.size] if k)
+    lost = t.noreturn_calls()
+    if lost:
+        print("  not followed: the code after %d call(s) of %d routine(s) that never return as far as the trace sees: python tools/dis/dispatch.py lists them" % (
+            len(set(a for a, _c in lost)), len(set(c[0] for _a, c in lost))))
     limit = gameprofile.current().max_drop
     dropped = new_n < old_n * (1 - limit / 100)
     if dropped:

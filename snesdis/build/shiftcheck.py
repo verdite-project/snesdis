@@ -740,7 +740,8 @@ def verify(prog, g, built, overlays=(), labels=None):
         check_stream(slot, contents(packing, linked), res, bs, packing)
     check_image(bytes(masked), lay, fields, rom, 0, M.size, res)
     check_changed(prog, lay, fields, rom, 0, M.size, res, {o[0] for o in overlays})
-    for (bs, be, vo, ve, linked, packing) in overlays:
+    programs = {o[2]: o for o in overlays}              # one of the copies of its packed bytes stands for all
+    for (bs, be, vo, ve, linked, packing) in programs.values():
         base = prog.value(vo)
 
         def ram(addr, n):
@@ -750,7 +751,7 @@ def verify(prog, g, built, overlays=(), labels=None):
         length = ve - vo + sum(c.delta for c in lay.changed if vo <= c.o < ve)
         if len(linked) != length:
             res.bad("compressed program", bs, "the linked image has %d bytes, not %d" % (len(linked), length))
-    if M.size + sum(x[3] - x[2] for x in overlays) != prog.n:
+    if M.size + sum(x[3] - x[2] for x in programs.values()) != prog.n:
         res.bad("compressed program", None, "the image of a program that runs from RAM was not checked: the lines `packed program` below say what is missing")
     if labels is not None:
         for name, lab in prog.label_by_name.items():

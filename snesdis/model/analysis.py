@@ -620,7 +620,7 @@ class Program:
                 self.immptr_slot[s] = ip.slot
             self._add_ref(t, s, "ptr")
             if self.kind[t] == 1:
-                self.table_targets.add(t)
+                (self.table_targets if ip.func else self.table_places).add(t)
 
     # ------------------------------------------------------------------ typed data and assets
     ELEM = {"bytes": 1, "words": 2, "longs": 3, "ptr16": 2, "ptr24": 3, "text": 1, "asset": 1, "fill": 1}

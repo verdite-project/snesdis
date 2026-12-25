@@ -112,7 +112,16 @@ class Table:
 
 class ImmPtr:
     """An immediate operand that is the low word of a code address (found by the tracer)."""
-    __slots__ = ("site", "target", "module", "slot", "minus1")
+    __slots__ = ("site", "target", "module", "slot", "minus1", "func", "regs")
+
+
+class ImmArg:
+    """An `immarg` line: a routine that puts a register into a slot for code addresses."""
+    __slots__ = ("routine", "reg", "slot", "m", "x", "bank", "minus1", "func", "regs")
+
+    def text(self):
+        """What the tracer notes behind an address that goes this way."""
+        return ("" if self.func else " entry") + "".join(" %s=$%0*X" % (k, 4 if k == "D" else 2, v) for k, v in sorted(self.regs.items()))
 
 
 def _lines(path, keep_hash=False):
@@ -180,6 +189,7 @@ class DB:
         self.problems = []
         self.regions = []
         self.overlays = []          # (ram_start, codec, rom_addr)
+        self.overlay_copies = {}    # rom_addr -> [addresses of more copies of the packed bytes]
         self.seeds = []             # (addr, m, x, tier, as_func, module, file, line, order)
         self.extra = {}             # module -> [(path, modules.txt path, line)]
         self.nobranch = set()
@@ -209,7 +219,7 @@ class DB:
                                     # WRAM by hand (tools/emu/wramptr.py decl; not used by the build)
         self.wramstack_seeds = []   # (first RAM address, last RAM address, (banks), file, line): stack memory
         self.hooks = []             # (RAM cell, m, x, minus1): 24-bit cells that hold the address of code
-        self.immargs = []           # (routine, register, slot, m, x, bank register): routines that store a register into a code slot
+        self.immargs = []           # [ImmArg]
         self.codetables = []        # (start, end, bank, m, x, minus1, (site, ...), file, line, bytes of an entry, targets are routines?): tables of code addresses by hand
         self.inlinetables = {}      # routine -> (m, x, site of its jump or None): it jumps through a table of words behind each call
         self.ijumps = []            # (site, slot or None, [targets], file, line): indirect jump targets
@@ -687,16 +697,17 @@ class DB:
                     continue
                 self.wramstack_seeds.append((a, b, tuple(int(x, 16) for x in banks.split(",") if x), path, n))
             elif cmd == "immarg" and len(t) >= 3:
-                # immarg <routine> A|X|Y [slot=<operand>] [bank=A|X|Y] m16 x16: a 16-bit immediate in the
-                # register at a call of <routine> is the address of code (the routine stores it into the
-                # code-pointer slot), in the caller's bank or in the bank that a second register holds
+                # immarg <routine> A|X|Y [slot=<operand>] [bank=A|X|Y] m16 x16 [minus1] [entry] [D=..] [DB=..]: a 16-bit
+                # immediate in the register at a call of <routine>, or a jump to it, is the address of code (the routine stores
+                # it into the code-pointer slot), in the caller's bank or in the bank that a second register holds. minus1: the
+                # address before it. entry: a place inside a routine. D, DB: what the code there may rely on
                 a = self._addr(t[1], path, n)
                 reg = t[2].upper()
                 pos, kv = _kv(t[3:])
                 m, x = 0, 0
                 breg = kv.get("bank", "").upper() or None
-                bad = reg not in ("A", "X", "Y") or breg not in (None, "A", "X", "Y") or breg == reg
-                for tok in pos:
+                bad = reg not in ("A", "X", "Y") or breg not in (None, "A", "X", "Y") or breg == reg or set(kv) - {"slot", "bank", "D", "DB"}
+                for tok in [w for w in pos if w not in ("minus1", "entry")]:
                     mx = parse_mx(tok)
                     if mx is None:
                         bad = True
@@ -706,13 +717,17 @@ class DB:
                         x = mx[1]
                 try:
                     slot = parse_num(kv["slot"]) if "slot" in kv else None
+                    state = {k: parse_num(kv[k]) for k in ("D", "DB") if k in kv}
                 except ValueError:
                     bad = True
                 if bad:
-                    self.problem("error", path, n, "want: immarg <routine> A|X|Y [slot=<operand>] [bank=A|X|Y] m16 x16")
+                    self.problem("error", path, n, "want: immarg <routine> A|X|Y [slot=<operand>] [bank=A|X|Y] m16 x16 [minus1] [entry] [D=<value>] [DB=<bank>]")
                     continue
                 if a is not None:
-                    self.immargs.append((a, reg, slot, m, x, breg))
+                    ia = ImmArg()
+                    ia.routine, ia.reg, ia.slot, ia.m, ia.x, ia.bank = a, reg, slot, m, x, breg
+                    ia.minus1, ia.func, ia.regs = int("minus1" in pos), "entry" not in pos, state
+                    self.immargs.append(ia)
             elif cmd == "codetable" and len(t) >= 2:
                 # codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]: every word is the address of code in the bank
                 # (default: the table's own), or with minus1 the address before it, as RTS takes it.
@@ -780,11 +795,13 @@ class DB:
                     continue
                 if a is not None and not pos and regs:
                     self.entries.append((a, regs, path, n))
-            elif cmd == "overlay" and len(t) == 4:
+            elif cmd == "overlay" and len(t) >= 4:
+                # overlay <ram> <packing> <rom> [<rom> ...]: the other places hold the same bytes
                 a = self._addr(t[1], path, n)
-                b = self._addr(t[3], path, n)
-                if a is not None and b is not None:
-                    self.overlays.append((a, t[2], b))
+                src = [self._addr(w, path, n) for w in t[3:]]
+                if a is not None and None not in src:
+                    self.overlays.append((a, t[2], src[0]))
+                    self.overlay_copies[src[0]] = src[1:]
             else:
                 self.problem("error", path, n, "unknown trace line %r" % s)
 
@@ -835,7 +852,8 @@ class DB:
                     ip.site, ip.target, ip.module = a, b, mod
                     _, kv = _kv(t[3:])
                     ip.slot = parse_num(kv["slot"]) if "slot" in kv else None
-                    ip.minus1 = int("minus1" in t[3:])
+                    ip.minus1, ip.func = int("minus1" in t[3:]), "entry" not in t[3:]
+                    ip.regs = {k: parse_num(kv[k]) for k in ("D", "DB") if k in kv}
                     self.immptrs.append(ip)
             elif t[0] == "copargs" and len(t) >= 3:
                 a = self._addr(t[1], path, n)

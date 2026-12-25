@@ -32,6 +32,7 @@ import sys
 
 from snesdis import c816
 from snesdis import db as dbmod
+from snesdis.build import overlays
 from snesdis.c816 import OPS, TERMINATORS, canon, fa, oplen, to_off
 from snesdis.mapping import M
 from snesdis.trace import run as tracemod
@@ -44,6 +45,14 @@ LOADS = {"LDA": "A", "LDX": "X", "LDY": "Y"}
 TRANSFER = {0x8A: ("A", "X"), 0x98: ("A", "Y"), 0xAA: ("X", "A"), 0xA8: ("Y", "A"), 0x9B: ("Y", "X"), 0xBB: ("X", "Y")}
 WRITES = {"A": ("PLA", "TDC", "TSC", "XBA", "ADC", "SBC", "AND", "ORA", "EOR", "ASL", "LSR", "ROL", "ROR", "INC", "DEC"),
           "X": ("PLX", "TSX", "INX", "DEX"), "Y": ("PLY", "INY", "DEY")}
+
+def ram_cell(a):
+    """One number for a cell of RAM that several banks show: its 16 bits when bank $00 has it."""
+    if a >> 16 in (0x00, 0x7E, 0x80) and a & 0xFFFF < 0x2000:
+        return a & 0xFFFF
+    i = M.iram_off(a)
+    return a if i is None else 0x3000 + i
+
 
 Place = collections.namedtuple("Place", "off op what how known lines")
 Source = collections.namedtuple("Source", "kind value off less")      # kind: imm, table, ram, other
@@ -169,7 +178,7 @@ class Finder:
                 mn, mode = OPS[op]
                 if mn in ("STA", "STX", "STY") and mode in ("a", "ax", "ay", "al", "alx", "d", "dx", "dy"):
                     v = self.operand(o)
-                    self.stores[v & 0xFFFF if v >> 16 in (0x00, 0x7E, 0x80) and v & 0xFFFF < 0x2000 else v].append((o, mn[2], mode))
+                    self.stores[ram_cell(v)].append((o, mn[2], mode))
         return self.stores.get(cell, [])
 
     # -- guesses -------------------------------------------------------------------------------
@@ -237,7 +246,7 @@ class Finder:
             if s[2] == cell:
                 return "immslot $%04X" % cell
         for a in self.db.immargs:
-            if a[2] == cell:
+            if a.slot == cell:
                 return "immarg slot=$%04X" % cell
         return None
 
@@ -303,7 +312,7 @@ class Finder:
             elif op in (0x20, 0x4C, 0x22, 0x5C):
                 v = self.operand(o)
                 a = v if op in (0x22, 0x5C) else self.bank(o) << 16 | v
-                if to_off(a) is None and (a & 0xFFFF < 0x2000 or a >> 16 in (0x7E, 0x7F)):
+                if to_off(a) is None and (a & 0xFFFF < 0x2000 or a >> 16 in (0x7E, 0x7F) or M.sa1_ram(a)):
                     out.append(self.into_ram(o, op, a))
                 elif op in (0x20, 0x22) and to_off(a) in self.t.inline:
                     out.append(self.inline_table(o, op))
@@ -400,8 +409,8 @@ class Finder:
         return "$%04X" % (self.img[o] | self.img[o + 1] << 8) if o is not None else "nothing"
 
     def into_ram(self, o, op, a):
-        cell = a & 0xFFFF if a & 0xFFFF < 0x2000 and a >> 16 in (0, 0x7E) or op in (0x20, 0x4C) else a
-        if a in self.db.skipcall:
+        cell = a & 0xFFFF if op in (0x20, 0x4C) else ram_cell(a)
+        if a in self.db.skipcall or M.sa1_ram(a) and cell in {ram_cell(b) for b in self.db.skipcall}:
             return Place(o, op, self.text(o), "into RAM", "skipcall", [])
         if o in self.ijumps:
             return Place(o, op, self.text(o), "into RAM", "ijump", [])
@@ -439,6 +448,10 @@ def looks_like_code(t, img, database, min_insn=12, min_score=0.7):
     rare = {op for op in range(256) if hist[op] < max(1, total // 20000)} | {0x00, 0x02, 0x42, 0xDB}
     out = bytearray(M.size)
     skip = bytearray(min(k, 1) for k in t.kind[:M.size])
+    known = [(to_off(f[0]), to_off(f[0]) + f[1] - f[0]) for f in database.fillers if to_off(f[0]) is not None] + overlays.packed_ranges(database, img)
+    for s, e in known:                                     # unused space, and programs that are traced where they run
+        if s < M.size:
+            skip[s:e] = b"\1" * (e - s)
     for o in t.table_data_bytes() | t.tabledata | t.forbid:
         if o < M.size:
             skip[o] = 1
@@ -521,6 +534,25 @@ def coverage_lines(t, img, database):
         n, len(runs), 100 * n / max(1, n + code))]
 
 
+def no_return_lines(f):
+    """The calls behind which the trace did not go on, by the routine that is called: it does not come back, or ends in a jump
+    whose targets are not known."""
+    calls = collections.defaultdict(set)
+    ends = collections.defaultdict(set)
+    for at, ctx in f.t.noreturn_calls():
+        calls[ctx[0]].add(at)
+        ends[ctx[0]] |= f.t.open_ends.get(ctx, set())
+    out = []
+    for a, at in sorted(calls.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        out.append("%s  %s: no return seen; not followed: the code at %s%s%s" % (
+            fa(a), f.routine(to_off(a)), " ".join(fa(b) for b in sorted(at)[:6]), " ..." if len(at) > 6 else "",
+            "" if not ends[a] else "; it ends in the jump at " + " ".join(fa(f.run_addr(o)) for o in sorted(ends[a])[:4])))
+    if out:
+        out.append("    # when it does come back: settle its last jump (`ijump <site> <targets>`), or `returns <routine> m8|m16 x8|x16`; when it takes parameters "
+                   "behind the call, see `inlinetable`")
+    return out
+
+
 def summary_lines(t, img, database):
     open_ = [p for p in Finder(t, img, database).places() if not p.known]
     lines = coverage_lines(t, img, database)
@@ -573,6 +605,8 @@ def main(argv=None):
         print("%s  %-26s in %-20s %s%s" % (fa(f.run_addr(p.off)), p.what, f.routine(p.off), p.how, ": " + p.known if p.known else ""))
         for line in p.lines:
             print("    " + line)
+    for line in no_return_lines(f):
+        print(line)
     for line in coverage_lines(t, img, database):
         print(line)
     print("%d jump(s) take their target from elsewhere: %d settled, %d open%s" % (

@@ -67,7 +67,7 @@ def entry_asserts(database, prog):
                 out.setdefault(o, {})[key] = c816.parse_num(raw)
             except ValueError:
                 pass
-    for (a, rg, _f, _l) in database.entries:
+    for (a, rg) in [(ip.target, ip.regs) for ip in database.immptrs if ip.regs] + [e[:2] for e in database.entries]:
         o = to_off(a)
         if o is not None and o in prog.insn:
             out.setdefault(o, {}).update(rg)
@@ -78,7 +78,8 @@ def compute(database=None):
     database = database or dbmod.DB()
     img = tracemod.load_image(database)
     prog = analysis.Program(img, database)
-    rc = regs.RegContexts(prog, entry_asserts(database, prog), [to_off(e[0]) for e in database.entries])
+    rc = regs.RegContexts(prog, entry_asserts(database, prog), 
+                          [to_off(e[0]) for e in database.entries] + [to_off(ip.target) for ip in database.immptrs if ip.regs])
     rc.run()
     return database, prog, rc
 
