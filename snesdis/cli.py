@@ -5,6 +5,7 @@ with `tools/` below (`kit sync` writes them), so `python tools/build.py` and `py
 are the same.
 """
 import argparse
+import errno
 import importlib
 import os
 import sys
@@ -137,9 +138,13 @@ def parser(doc):
 def run(name, argv):
     module = importlib.import_module("snesdis." + COMMANDS[name][0])
     try:
-        return module.main(argv)
-    except BrokenPipeError:                     # `... | head`
-        sys.stderr.close()
+        status = module.main(argv)
+        sys.stdout.flush()
+        return status
+    except OSError as e:                        # `... | head`: a broken pipe, in Windows also "Invalid argument" without a file name
+        if not isinstance(e, BrokenPipeError) and (e.errno != errno.EINVAL or e.filename is not None):
+            raise
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())      # Python shall not try again at its end
         return 0
 
 

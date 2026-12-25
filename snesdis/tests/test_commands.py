@@ -1,6 +1,8 @@
 """The command line of every tool, and the order in which reloc looks at the routines."""
 import os
 import re
+import subprocess
+import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -55,6 +57,21 @@ class CommandLines(unittest.TestCase):
             with self.subTest(command=" ".join(line)):
                 self.assertEqual(code, 2, out)
                 self.assertRegex(out, r"(?i)usage: ")
+
+
+class Pipes(unittest.TestCase):
+    def test_nobody_reads_on(self):
+        """`show.py ... | head`: a short text is written only when Python ends, and nothing is said about the closed pipe."""
+        for lines in (1, 20000):
+            text = "import sys; from snesdis import cli\ncli.importlib = type('I', (), {'import_module': staticmethod(lambda n: type('M', (), {'main': " \
+                   "staticmethod(lambda a: [print('x' * 40) for _ in range(%d)] and 0)}))})\nsys.stdin.read()\nsys.exit(cli.run('lint', []))" % lines
+            p = subprocess.Popen([sys.executable, "-c", text], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 cwd=os.path.dirname(cli.PACKAGE))
+            p.stdout.close()                        # the reader is gone before the first line
+            p.stdin.close()
+            said = p.stderr.read()
+            p.stderr.close()
+            self.assertEqual((p.wait(60), said), (0, b""))
 
 
 CHAIN = 12
