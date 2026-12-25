@@ -33,6 +33,24 @@ class Core:
         pass                                                # a full disk
 
 
+class Batch(unittest.TestCase):
+    def test_a_worker_tells_the_plug_in_its_rom(self):
+        """Before the first job: a plug-in that looks up its addresses there has none otherwise."""
+        import queue
+        from snesdis.emu import batch, jobs, tracer
+        said, tasks, results = [], queue.Queue(), queue.Queue()
+        tasks.put(("run", {"id": "a"}, 1.0))
+        tasks.put(("stop",))
+        with mock.patch.object(jobs, "use_rom", lambda rom, *_: said.append(rom)), \
+                mock.patch.object(jobs, "run_job", lambda *_a, **_k: said.append("job") or {"ok": True}), \
+                mock.patch.object(tracer, "Tracer", mock.MagicMock()), mock.patch.object(mesen, "Mesen", mock.MagicMock()) as m, \
+                mock.patch.object(batch.os, "_exit", lambda *_: None, create=True):
+            m.return_value.dll.GetMemorySize.return_value = 16
+            with contextlib.suppress(Exception):            # what it writes after the job is not asked here
+                batch.worker_main(1, 0, "moved.sfc", "x", 1, tasks, results, None)
+        self.assertEqual(said[:2], ["moved.sfc", "job"], list(results.queue))
+
+
 class SaveStates(unittest.TestCase):
     def setUp(self):
         self.m = object.__new__(mesen.Mesen)
