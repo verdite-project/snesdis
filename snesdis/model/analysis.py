@@ -289,6 +289,75 @@ class Program:
             return v[1]
         return ()
 
+    def record_place(self, ins, mode):
+        """What the X= / Y= / D= context says about an operand (docs/database.md, "Register context"):
+        -> (what, the line of the context). What: None, ("field", text), ("ptr", context), ("offset", context) or ("no field", context) for a place
+        in the record that has no name. The views of the register are
+        tried left to right; a struct applies when the operand is smaller than the struct and a field
+        covers it. A direct-page indexed operand (`$95,x`) is a field of the record X/Y points at only
+        where D = 0: with another direct page the record offset would be D + operand."""
+        P, front = ins.val, ""
+        if mode == "alx" and P >> 16 == 0x7E:                   # lda f:$7E0045,x: the bank, and the field at $45
+            P, front = P & 0xFFFF, "$7E0000+"                   # (in $7F it is a table from the start of the bank on)
+        key = None
+        if mode in DP_MODES:
+            d = self.ctx["D"].get(ins.off)
+            if d is not None and d[0] in ("struct", "views"):
+                key = "D"
+        if key is None and mode in ("dx", "ax", "alx"):
+            key = "X"
+        if key is None and mode in ("dy", "ay"):
+            key = "Y"
+        if key is None:
+            return None, None
+        raw = self.ctx[key].get(ins.off)
+        ctxline = raw[2] if raw is not None and raw[0] == "views" else None
+        if key != "D" and mode in ("dx", "dy"):
+            d = self.ctx["D"].get(ins.off)
+            dp0 = d is not None and d == ("const", 0)
+        else:
+            dp0 = True
+        inside = False
+        for it in self.reg_views(key, ins.off):
+            if it[0] == "struct":
+                if not dp0:
+                    continue
+                st = self.db.structs[it[1]]
+                if P >= st.size:
+                    continue
+                inside = True
+                f = self.field_expr(st, P, it[2])
+                if f is not None:
+                    return ("field", front + f), ctxline
+            else:
+                return (it[0], ctxline), ctxline
+        return (("no field", ctxline) if inside and key != "D" else None), ctxline
+
+    @staticmethod
+    def field_expr(st, P, views=()):
+        """Struct::field[+k] for byte offset P inside a record, or None (no field covers it). Fields of
+        the selected views win over the plain fields; among fields that cover P the one that starts
+        last wins, and at equal starts the one listed first."""
+        for group in [st.views.get(v, ()) for v in views] + [st.fields]:
+            best = None
+            for (o, z, name) in group:
+                if o <= P < o + z and (best is None or o > best[0]):
+                    best = (o, name)
+            if best is not None:
+                k = P - best[0]
+                inner = getattr(st, "field_of", {}).get(best[1])
+                if inner is not None and inner.size:
+                    # a field that holds records of another struct: Outer::field[+$N]+Inner::sub
+                    n, r = divmod(k, inner.size)
+                    f = Program.field_expr(inner, r, views)
+                    if f is not None:
+                        return "%s::%s" % (st.name, best[1]) + ("+$%X" % (n * inner.size) if n else "") + "+" + f
+                return "%s::%s" % (st.name, best[1]) + ("+%d" % k if k else "")
+        inc = getattr(st, "include", None)
+        if inc is not None and P < inc.size:
+            return Program.field_expr(inc, P)
+        return None
+
     # ------------------------------------------------------------------ RAM symbols
     @staticmethod
     def ram_key(addr24):
@@ -570,6 +639,8 @@ class Program:
                         # `lda $0000,x` / `lda f:$C20000,x`: X holds the whole address inside the
                         # bank; the operand is the bank start, not a reference to what is there
                         t = None
+                    elif t is not None and mode in ("ax", "ay") and canon(off) not in self.db.operands and (self.record_place(ins, mode)[0] or "x")[0] == "field":
+                        t = None            # `lda a:Record::field,x`: a context says that X holds the address of a record
                     elif self.negative_index(ins, addr, t):
                         self.neg_index.append(off)
                         t = None

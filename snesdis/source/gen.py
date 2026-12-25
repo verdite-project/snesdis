@@ -1285,7 +1285,7 @@ class Generator:
         st = self.db.structs.get(sym.args.get("of", "")) if sym.args else None
         if st is not None and st.size:
             n, r = divmod(k, st.size)
-            f = self._field_expr(st, r)
+            f = self.p.field_expr(st, r)
             E = sym.name + ("+$%X" % (n * st.size) if n else "") + "+" + f if f is not None else E
         V = p.ram_value(sym.addr) + k
         if V == v or size == 2 and V & 0xFFFF == v:
@@ -1415,7 +1415,7 @@ class Generator:
                 # an array of records: name+n*.sizeof(Struct)+Struct::field
                 n, r = divmod(k, st.size)
                 views = of_views[0].get(st.name, ()) if of_views else ()
-                f = self._field_expr(st, r, views)
+                f = self.p.field_expr(st, r, views)
                 if views and f is not None:
                     self.ctx_used.add(id(of_views[1]))
                 if f is not None:
@@ -1454,76 +1454,11 @@ class Generator:
         return None
 
     def _struct_expr(self, ins, mode):
-        """What the X= / Y= / D= context says about an operand (docs/database.md, "Register context"):
-        None, ("field", text), ("ptr", context), ("offset", context) or ("no field", context) for a place
-        in the record that has no name. The views of the register are
-        tried left to right; a struct applies when the operand is smaller than the struct and a field
-        covers it. A direct-page indexed operand (`$95,x`) is a field of the record X/Y points at only
-        where D = 0: with another direct page the record offset would be D + operand."""
-        p = self.p
-        P, front = ins.val, ""
-        if mode == "alx" and P >> 16 == 0x7E:                   # lda f:$7E0045,x: the bank, and the field at $45
-            P, front = P & 0xFFFF, "$7E0000+"                   # (in $7F it is a table from the start of the bank on)
-        key = None
-        if mode in DP_MODES:
-            d = p.ctx["D"].get(ins.off)
-            if d is not None and d[0] in ("struct", "views"):
-                key = "D"
-        if key is None and mode in ("dx", "ax", "alx"):
-            key = "X"
-        if key is None and mode in ("dy", "ay"):
-            key = "Y"
-        if key is None:
-            return None
-        raw = p.ctx[key].get(ins.off)
-        ctxline = raw[2] if raw is not None and raw[0] == "views" else None
-        if key != "D" and mode in ("dx", "dy"):
-            d = p.ctx["D"].get(ins.off)
-            dp0 = d is not None and d == ("const", 0)
-        else:
-            dp0 = True
-        inside = False
-        for it in p.reg_views(key, ins.off):
-            if it[0] == "struct":
-                if not dp0:
-                    continue
-                st = self.db.structs[it[1]]
-                if P >= st.size:
-                    continue
-                inside = True
-                f = self._field_expr(st, P, it[2])
-                if f is not None:
-                    if ctxline is not None:
-                        self.ctx_used.add(id(ctxline))
-                    return ("field", front + f)
-            else:
-                return (it[0], ctxline)
-        return ("no field", ctxline) if inside and key != "D" else None
-
-    @staticmethod
-    def _field_expr(st, P, views=()):
-        """Struct::field[+k] for byte offset P inside a record, or None (no field covers it). Fields of
-        the selected views win over the plain fields; among fields that cover P the one that starts
-        last wins, and at equal starts the one listed first."""
-        for group in [st.views.get(v, ()) for v in views] + [st.fields]:
-            best = None
-            for (o, z, name) in group:
-                if o <= P < o + z and (best is None or o > best[0]):
-                    best = (o, name)
-            if best is not None:
-                k = P - best[0]
-                inner = getattr(st, "field_of", {}).get(best[1])
-                if inner is not None and inner.size:
-                    # a field that holds records of another struct: Outer::field[+$N]+Inner::sub
-                    n, r = divmod(k, inner.size)
-                    f = Generator._field_expr(inner, r, views)
-                    if f is not None:
-                        return "%s::%s" % (st.name, best[1]) + ("+$%X" % (n * inner.size) if n else "") + "+" + f
-                return "%s::%s" % (st.name, best[1]) + ("+%d" % k if k else "")
-        inc = getattr(st, "include", None)
-        if inc is not None and P < inc.size:
-            return Generator._field_expr(inc, P)
-        return None
+        """Program.record_place, and notes that its context line was used."""
+        e, line = self.p.record_place(ins, mode)
+        if e is not None and line is not None and e[0] == "field":
+            self.ctx_used.add(id(line))
+        return e
 
     def operand(self, ins):
         """-> (expression text, symbolic?) for the value part of the operand."""
