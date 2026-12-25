@@ -423,9 +423,11 @@ static int interrupted(const Row *r, const Row *nx) {
 /* The CPU has pushed P and the address it goes back to */
 static void enter(const Row *r, const Row *nx) {
     /* a COP or BRK pushes the address behind its second byte, and the handler may read parameters there; for the
-       others the place is near enough: only its bank is used */
+       others it is an address the CPU made, and which one is not told: behind an RTL it is in another bank */
     u8 op = r->b[0]; int soft = op == 0x00 || op == 0x02; u32 at = r->pc + (soft ? 2 : 0);
-    put(nx->s + 1, none, nx->p); put(nx->s + 2, code(at, 0), soft ? at : 0); put(nx->s + 3, code(at, 1), soft ? at >> 8 : 0);
+    Cell lo = code(at, 0), hi = code(at, 1);
+    if (!soft) lo.org = hi.org = none.org;
+    put(nx->s + 1, none, nx->p); put(nx->s + 2, lo, soft ? at : 0); put(nx->s + 3, hi, soft ? at >> 8 : 0);
     put(nx->s + 4, none, at >> 16);
     if (!me && ((nx->pc & 0x7FFFFF) == handlers[0] || (two && siov[0x09] & 0x10 && (nx->pc & 0x7FFFFF) == (siov[0x0C] | (u32)siov[0x0D] << 8)))) nframes++;
 }
@@ -557,7 +559,7 @@ static void step(const Row *r, const Row *nx, int behind) {
             cell = (r->pc & 0xFF0000) | ((opnd + r->x) & 0xFFFF);
             p[0].use = U_INDEX; p[0].lo = cx[0]; p[0].hi = cx[1]; p[0].value = r->x;
             p[1].use = U_OPERAND; p[1].lo = imm[0]; p[1].hi = imm[1]; p[1].value = opnd;
-            address(r->pc, p, opnd < 0x100 ? 1 : 2, none, cell);
+            address(r->pc, p, opnd < 0x100 && imm[0].k != K_KNOWN ? 1 : 2, none, cell);
         }
         if (cell != NONE) {
             p[0].use = U_JUMP; p[0].lo = get(cell, r->pc); p[0].hi = get(cell + 1, r->pc); p[0].value = nx->pc & 0xFFFF;

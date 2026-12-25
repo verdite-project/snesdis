@@ -257,6 +257,22 @@ class Origins(unittest.TestCase):
                         row(0x808005, (0xFC, 0x00, 0x00), a=0xA000, x=0xA000), row(0x809000, (0xEA,)))
         self.assertEqual((audit.USES[f.use], f.org, f.tmin, f.vmin), ("index", TABLE + 2, 0x80A000, 0xA000))
 
+    def test_jump_table_near_the_start_of_a_bank(self):
+        """jmp ($0040,x) in a build that moved the table and its base: the operand is an address the database knows, however small."""
+        to = array.array("I", range(HIROM.size))
+        to[0x40:0x60] = array.array("I", range(0x7040, 0x7060))
+        self.rom[0x8006:0x8008], self.rom[0x44:0x46] = b"\x40\x00", b"\x00\x90"
+        self.known[0x44:0x46] = b"\2\2"
+        rows = (row(0xC08005, (0x7C, 0x40, 0x00), x=4), row(0xC09000, (0xEA,)))
+        self.known[0x8006:0x8008] = b"\0\0"
+        image = bytearray(self.rom)
+        image[0x7044:0x7046] = b"\x00\x90"
+        self.builds = [(image, to.tobytes())]
+        self.assertEqual([f.use for f in self.finds(*rows)], [audit.USES.index("index")])
+        self.known[0x8006:0x8008] = b"\2\2"
+        image[0x8006:0x8008] = b"\x40\x70"
+        self.assertEqual(self.finds(*rows), [])
+
     def test_jump_built_in_ram(self):
         """lda f:C42002 : sta $7F0365 : ... : jsl $7F0364, where a JML now stands: its operand is that word."""
         f, = self.finds(row(0x808000, (0xAF, 0x02, 0x20, 0xC4)), row(0x808004, (0x8F, 0x65, 0x03, 0x7F), a=0xA000, ea=0x7F0365),
@@ -285,6 +301,15 @@ class Origins(unittest.TestCase):
     def test_interrupt_handler_at_address_0(self):
         """The IRQ vector is $0000, the start of RAM: what the interrupt pushes comes from the CPU."""
         rows = (row(0xC48000, (0xEA,), s=0x1FF7), row(0x000000, (0x40,), s=0x1FF3), row(0xC48001, (0xEA,), s=0x1FF7))
+        self.assertEqual(self.finds(*rows), [])
+
+    def test_interrupt_behind_a_return_to_another_bank(self):
+        """The interrupt comes behind an RTL: the handler goes back to the bank the RTL leads to, and that bank moved by another distance."""
+        to = array.array("I", range(HIROM.size))
+        to[0x48000:0x48010] = array.array("I", range(0x49000, 0x49010))
+        image = bytearray(self.rom)
+        self.builds = [(image, to.tobytes())]
+        rows = (row(0xC48000, (0x6B,), s=0x1FF0), row(0x000000, (0x40,), s=0x1FEF), row(0xC08005, (0xEA,), s=0x1FF3))
         self.assertEqual(self.finds(*rows), [])
 
     def test_half_of_a_return_address(self):
@@ -397,6 +422,19 @@ class Diverge(unittest.TestCase):
     def test_wait_loop(self):
         end = [(3, "RTS"), (4, "NOP")]
         self.assertIsNone(self.first(self.LOOP * 5 + end, self.LOOP * 2 + end))
+
+    def test_wait_loop_with_an_address_in_a_register(self):
+        """The registers have to be the same behind the loop, but for one that nobody changed since both were at the same place."""
+        end = [(3, "RTS"), (4, "NOP")]
+
+        def at(s, y, y_end):
+            return lambda i: "%06X  %s A:0000 X:0000 Y:%04X S" % (s[i][0], s[i][1], y if s[i][0] < 3 else y_end)
+        a, b = self.LOOP * 5 + end, self.LOOP * 2 + end
+        for y_end, same in ((0x9010, True), (0x9011, False)):
+            for p, q, f, g in ((a, b, at(a, 0x9234, 0x9234), at(b, 0x9010, y_end)), (b, a, at(b, 0x9234, 0x9234), at(a, 0x9010, y_end))):
+                with self.subTest(y_end=y_end, longer=len(p) > len(q)):
+                    r = diverge.first([t[0] for t in p], [t[0] for t in q], {900}, f, g)
+                    self.assertEqual(r is None, same)
 
     def test_interrupt_in_the_loop(self):
         nmi = [(900, "PHA"), (901, "RTI")]
