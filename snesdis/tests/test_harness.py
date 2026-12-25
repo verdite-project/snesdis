@@ -51,6 +51,24 @@ class Batch(unittest.TestCase):
         self.assertEqual(said[:2], ["moved.sfc", "job"], list(results.queue))
 
 
+class Probe(unittest.TestCase):
+    def test_it_tells_the_plug_in_its_rom(self):
+        from snesdis.emu import jobs, probe
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def machine(*_a, **_k):
+            seen.append("machine")
+            raise Stop
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(jobs, "use_rom", seen.append), \
+                mock.patch.object(mesen, "Mesen", machine), self.assertRaises(Stop):
+            probe.main(['{"id": "x"}', "--rom", "moved.sfc", "--out", folder])
+        self.assertEqual(seen, ["moved.sfc", "machine"])
+
+
 class SaveStates(unittest.TestCase):
     def setUp(self):
         self.m = object.__new__(mesen.Mesen)
