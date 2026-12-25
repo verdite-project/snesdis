@@ -118,4 +118,106 @@ for _ch in range(8):
     for _i, _n in enumerate(_DMA):
         REGS[0x4300 + _ch * 16 + _i] = "%s%d" % (_n, _ch)
 
+# SA-1 cartridges ($2200-$222A written, $2230-$225B both, $2300-$230E read). Names of single bytes; in the official
+# ones a 16-bit register has one name for both. With another cartridge nothing answers at these addresses.
+SA1 = """
+2200 CCNT
+2201 SIE
+2202 SIC
+2203 CRVL
+2204 CRVH
+2205 CNVL
+2206 CNVH
+2207 CIVL
+2208 CIVH
+2209 SCNT
+220A CIE
+220B CIC
+220C SNVL
+220D SNVH
+220E SIVL
+220F SIVH
+2210 TMC
+2211 CTR
+2212 HCNTL
+2213 HCNTH
+2214 VCNTL
+2215 VCNTH
+2220 CXB
+2221 DXB
+2222 EXB
+2223 FXB
+2224 BMAPS
+2225 BMAP
+2226 SBWE
+2227 CBWE
+2228 BWPA
+2229 SIWP
+222A CIWP
+2230 DCNT
+2231 CDMA
+2232 SDAL
+2233 SDAH
+2234 SDAB
+2235 DDAL
+2236 DDAH
+2237 DDAB
+2238 DTCL
+2239 DTCH
+223F BBF
+2240 BRF0
+2241 BRF1
+2242 BRF2
+2243 BRF3
+2244 BRF4
+2245 BRF5
+2246 BRF6
+2247 BRF7
+2248 BRF8
+2249 BRF9
+224A BRFA
+224B BRFB
+224C BRFC
+224D BRFD
+224E BRFE
+224F BRFF
+2250 MCNT
+2251 MAL
+2252 MAH
+2253 MBL
+2254 MBH
+2258 VBD
+2259 VDAL
+225A VDAH
+225B VDAB
+2300 SFR
+2301 CFR
+2302 HCRL
+2303 HCRH
+2304 VCRL
+2305 VCRH
+2306 MR1
+2307 MR2
+2308 MR3
+2309 MR4
+230A MR5
+230B OF
+230C VDPL
+230D VDPH
+230E VC
+"""
+
+
+def use(sa1):
+    """With or without the registers of the SA-1: called for every profile put in use."""
+    for line in SA1.split("\n"):
+        t = line.split()
+        if t and sa1:
+            REGS[int(t[0], 16)] = t[1]
+            BY_NAME[t[1]] = int(t[0], 16)
+        elif t:
+            REGS.pop(int(t[0], 16), None)
+            BY_NAME.pop(t[1], None)
+
+
 BY_NAME = {v: k for k, v in REGS.items()}

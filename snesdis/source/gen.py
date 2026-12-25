@@ -89,6 +89,10 @@ MIRROR_NOTE["exhirom"] = MIRROR_NOTE["hirom"][:1] + [
     ";     Label & $3FFFFF                 the $00-$3F view of a label that runs in $40-$7D"]
 
 
+MIRROR_NOTE["sa1"] = MIRROR_NOTE["hirom"][:1] + [
+    "; visible in 32 KB pieces in the upper halves of banks $00-$3F and $80-$BF, at another place in the bank."]
+
+
 def _hex(v, digits):
     return "$%0*X" % (digits, v)
 

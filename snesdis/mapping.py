@@ -15,18 +15,23 @@ decoder of the cartridge does (3 MB: the third megabyte appears twice), see fold
   lorom     $00-$7D, $80-$FF:8000-FFFF, 32 KB of the file per bank          $80 (or $00)
   exhirom   $C0-$FF and $80-$BF:8000 the first 4 MB, $40-$7D and $00-$3F:8000 the rest
                                                            $C0, and $40 from 4 MB on
+  sa1       $C0-$FF whole banks, 1 MB for each of the four block registers ($2220-$2223, as they are at
+            power-on); $00-$1F, $20-$3F, $80-$9F, $A0-$BF:8000-FFFF the same four megabytes in pieces of 32 KB     $C0
+
+With sa1 the two views of a byte differ in the lower 16 bits as well: $01:8000 is $C0:8000, $00:8000 is $C0:0000.
 
 The lower halves of LoROM banks $40-$6F and $C0-$EF differ from board to board (repeat of the
 upper half, or nothing) and are taken as not ROM.
 
 Save RAM: HiROM and ExHiROM $20-$3F, $A0-$BF:6000-7FFF, 8 KB per bank; LoROM $70-$7D,
-$F0-$FF:0000-7FFF, 32 KB per bank; a smaller chip repeats.
+$F0-$FF:0000-7FFF, 32 KB per bank; a smaller chip repeats. SA-1 (BW-RAM) $40-$4F whole banks; the window at
+$00-$3F, $80-$BF:6000-7FFF shows a block that the program chooses ($2224, $2225) and has no fixed place.
 """
 
 PAGE = 0x2000
-MODES = ("hirom", "lorom", "exhirom")
-DEFAULT_CANONICAL = {"hirom": 0xC0, "lorom": 0x80, "exhirom": 0xC0}
-MAX_SIZE = {"hirom": 0x400000, "lorom": 0x400000, "exhirom": 0x7E0000}
+MODES = ("hirom", "lorom", "exhirom", "sa1")
+DEFAULT_CANONICAL = {"hirom": 0xC0, "lorom": 0x80, "exhirom": 0xC0, "sa1": 0xC0}
+MAX_SIZE = {"hirom": 0x400000, "lorom": 0x400000, "exhirom": 0x7E0000, "sa1": 0x400000}
 
 
 class MapError(ValueError):
@@ -70,7 +75,7 @@ class Mapping:
         if mode == "exhirom" and size <= 0x400000:
             raise MapError("an exhirom ROM is larger than 4 MB, this one has $%X bytes" % size)
         base = DEFAULT_CANONICAL[mode] if canonical is None else canonical
-        if base not in {"hirom": (0xC0, 0x40), "lorom": (0x80, 0x00), "exhirom": (0xC0,)}[mode]:
+        if base not in {"hirom": (0xC0, 0x40), "lorom": (0x80, 0x00), "exhirom": (0xC0,), "sa1": (0xC0,)}[mode]:
             raise MapError("bank $%02X cannot be the first canonical bank of a %s ROM" % (base, mode))
         self.mode = mode
         self.size = size
@@ -80,7 +85,7 @@ class Mapping:
         for p in range(2048):
             self.page[p] = self._decode(p << 13)
         self.sram_size = sram_size
-        self.sram_bank = (0x70 if mode == "lorom" else 0x30) if sram_bank is None else sram_bank
+        self.sram_bank = {"lorom": 0x70, "sa1": 0x40}.get(mode, 0x30) if sram_bank is None else sram_bank
         for p in range(2048):
             self._sram[p] = self._decode_sram(p << 13)
         self._np = None
@@ -105,6 +110,8 @@ class Mapping:
             return fold((b & 0x7F) << 15 | (a & 0x7FFF), self.size)
         if (b & 0x7F) < 0x40 and a < 0x8000:
             return -1
+        if self.mode == "sa1" and b < 0xC0:
+            return -1 if 0x40 <= b < 0x80 else fold((b >> 6 & 2 | b >> 5 & 1) << 20 | (b & 0x1F) << 15 | (a & 0x7FFF), self.size)
         o = (b & 0x3F) << 16 | a
         if self.mode == "exhirom" and b < 0x80:
             o |= 0x400000
@@ -118,6 +125,8 @@ class Mapping:
             if (b & 0x7F) < 0x70 or b in (0x7E, 0x7F) or a >= 0x8000:
                 return -1
             return (b & 0x0F) << 15 | a
+        if self.mode == "sa1":
+            return (b & 0x0F) << 16 | a if 0x40 <= b < 0x50 else -1
         if not 0x20 <= (b & 0x7F) < 0x40 or not 0x6000 <= a < 0x8000:
             return -1
         return ((b & 0x1F) - (self.sram_bank & 0x1F)) % 0x20 << 13
@@ -215,6 +224,8 @@ class Mapping:
         """Canonical address of a save RAM offset."""
         if self.mode == "lorom":
             return (self.sram_bank << 16) + (off >> 15 << 16) + (off & 0x7FFF)
+        if self.mode == "sa1":
+            return (self.sram_bank << 16) + off
         return (self.sram_bank << 16) + (off >> 13 << 16) + 0x6000 + (off & 0x1FFF)
 
     # ------------------------------------------------------------------ header
@@ -244,8 +255,8 @@ M = Mapping()
 
 
 # ---------------------------------------------------------------------------------- the file
-MAP_MODES = {0x0: "lorom", 0x1: "hirom", 0x5: "exhirom"}
-SPECIAL_MODES = {0x2: "S-DD1", 0x3: "SA-1", 0xA: "SPC7110"}
+MAP_MODES = {0x0: "lorom", 0x1: "hirom", 0x3: "sa1", 0x5: "exhirom"}
+SPECIAL_MODES = {0x2: "S-DD1", 0xA: "SPC7110"}
 CHIPS = {0x0: "DSP", 0x1: "SuperFX", 0x2: "OBC1", 0x3: "SA-1", 0x4: "S-DD1", 0x5: "S-RTC", 0xE: "a coprocessor",
          0xF: "a custom chip"}
 
@@ -257,12 +268,12 @@ def refuse_copier_header(data, what="the ROM"):
 
 
 def check_header(rom, mapping, what="the ROM"):
-    """Refuse what the static map cannot describe: a coprocessor cartridge, or a header that names
+    """Refuse what the static map cannot describe: a coprocessor cartridge other than SA-1, or a header that names
     another mapping than the profile."""
     h = mapping.header
     mode, kind = rom[h + 0x15], rom[h + 0x16]
     lo, hi = mode & 0x0F, kind >> 4
-    if kind & 0x0F >= 3:                         # 0-2: ROM, ROM + RAM, ROM + RAM + battery
+    if kind & 0x0F >= 3 and not (hi == 0x3 and lo == 0x3):      # SA-1 has a map of its own; 0-2: ROM, ROM + RAM, ROM + RAM + battery
         raise MapError("%s needs %s (cartridge type $%02X): coprocessor cartridges are not supported" % (
             what, CHIPS.get(hi, "a coprocessor"), kind))
     if lo in SPECIAL_MODES:

@@ -3,7 +3,7 @@ import os
 import sys
 import unittest
 
-from snesdis import mapping
+from snesdis import hardware, mapping
 from snesdis.mapping import Mapping, MapError, fold
 
 MB = 0x100000
@@ -140,6 +140,35 @@ class SaveRam(unittest.TestCase):
         self.assertIsNone(make(("hirom", 2 * MB, 0xC0)).sram_off(0x306000))
 
 
+class Sa1(unittest.TestCase):
+    def test_rom(self):
+        m = Mapping("sa1", 4 * MB)
+        for a, off in ((0xC00088, 0x88), (0xFFFFFF, 4 * MB - 1), (0x008000, 0), (0x00FF90, 0x7F90), (0x018002, 0x8002), (0x208000, MB),
+                       (0x808000, 2 * MB), (0xBFFFFF, 4 * MB - 1), (0x006000, None), (0x408000, None), (0x7E8000, None)):
+            self.assertEqual(m.rom_off(a), off, "%06X" % a)
+        self.assertEqual((m.canon(0x7FC0), m.header, m.canon_banks[0], m.canon_banks[-1]), (0xC07FC0, 0x7FC0, 0xC0, 0xFF))
+        self.assertEqual(m.run_banks(0x8002), [0xC0])
+
+    def test_bwram(self):
+        m = Mapping("sa1", 4 * MB, sram_size=0x8000)
+        self.assertEqual([m.sram_off(a) for a in (0x400000, 0x407FFF, 0x006000, 0x700000)], [0, 0x7FFF, None, None])
+        self.assertEqual(m.sram_addr(5), 0x400005)
+
+    def test_header(self):
+        m = Mapping("sa1", MB)
+        rom = bytearray(MB)
+        rom[0x7FD5], rom[0x7FD6] = 0x23, 0x35
+        mapping.check_header(rom, m)
+
+    def test_registers(self):
+        try:
+            hardware.use(True)
+            self.assertEqual((hardware.REGS[0x2220], hardware.BY_NAME["CFR"]), ("CXB", 0x2301))
+        finally:
+            hardware.use(False)
+        self.assertNotIn(0x2220, hardware.REGS)
+
+
 class Sizes(unittest.TestCase):
     def test_fold(self):
         self.assertEqual([fold(o * MB // 2, 3 * MB // 2) // (MB // 2) for o in range(4)], [0, 1, 2, 2])
@@ -147,7 +176,7 @@ class Sizes(unittest.TestCase):
         self.assertEqual([fold(o * MB, 7 * MB) // MB for o in range(8)], [0, 1, 2, 3, 4, 5, 6, 6])
 
     def test_refused(self):
-        for mode, size in (("hirom", 5 * MB), ("exhirom", 4 * MB), ("lorom", 0x8200), ("sa1", MB), ("hirom", 0)):
+        for mode, size in (("hirom", 5 * MB), ("exhirom", 4 * MB), ("lorom", 0x8200), ("sdd1", MB), ("sa1", 8 * MB), ("hirom", 0)):
             self.assertRaises(MapError, Mapping, mode, size)
         self.assertRaises(MapError, Mapping, "hirom", 4 * MB, canonical=0x40)    # $7E/$7F are RAM
 
@@ -178,7 +207,7 @@ class Files(unittest.TestCase):
             mapping.check_header(*self.rom(0x21, 0))
 
     def test_coprocessors(self):
-        for mode, kind, chip in ((0x20, 0x03, "DSP"), (0x20, 0x15, "SuperFX"), (0x23, 0x34, "SA-1"),
+        for mode, kind, chip in ((0x20, 0x03, "DSP"), (0x20, 0x15, "SuperFX"), (0x20, 0x34, "SA-1"),
                                  (0x32, 0x43, "S-DD1"), (0x20, 0xF3, "custom")):
             with self.assertRaisesRegex(MapError, chip):
                 mapping.check_header(*self.rom(mode, kind))
