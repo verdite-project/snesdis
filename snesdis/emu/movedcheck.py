@@ -84,7 +84,10 @@ def lint(lists):
     """A list that cannot be run is said before anything is built."""
     with open(ROM, "rb") as f:
         rom = f.read()
-    bad = [(l, jobcmp.lint_list(jobcmp.load_list(l), rom)) for l in lists]
+    bad = []
+    for l in lists:
+        js = jobcmp.load_list(l)
+        bad.append((l, jobcmp.lint_list(js, rom) + ["%s: input or battery file not found" % j["id"] for j in js if jobcmp.job_sha(j) is None]))
     if any(b for _, b in bad):
         raise SystemExit("\n".join("%s:\n  %s" % (jobcmp.short_path(l), "\n  ".join(b)) for l, b in bad if b))
 

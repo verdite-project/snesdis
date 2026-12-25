@@ -280,7 +280,7 @@ class MovedCheck(unittest.TestCase):
             with mock.patch.object(movedcheck, "start", start), mock.patch.object(movedcheck, "ROM", rom), mock.patch.object(movedcheck, "inputs_of", lambda *a: {}), \
                     mock.patch.object(movedcheck, "passed", lambda x: None), mock.patch.object(movedcheck, "note_passed", lambda *a: None), \
                     mock.patch.object(movedcheck, "P", mock.Mock(output=lambda e: "g.sfc")), mock.patch.object(jobcmp, "harness_shas", lambda: {}), \
-                    mock.patch.object(jobcmp, "job_sha", lambda j: "1"), mock.patch.object(mkstate, "made_from", lambda *a: 1), \
+                    mock.patch.object(jobcmp, "job_sha", lambda j: self.sha), mock.patch.object(mkstate, "made_from", lambda *a: 1), \
                     mock.patch.object(movedcheck.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", returncode=0)), contextlib.redirect_stdout(said):
                 try:
                     rc = movedcheck.main([os.path.join(d, "x"), "--list", lst, "--layout", "rot=rotate"])
@@ -292,6 +292,7 @@ class MovedCheck(unittest.TestCase):
                     ids[i] = f.read().split()
         return rc, said.getvalue(), ran, ids
 
+    sha = "1"
     JOBS = [{"id": "a", "frames": 5, "state": "s/one.mss"}, {"id": "b", "frames": 5, "state": "s/two.mss"}, {"id": "c", "frames": 5}]
 
     def test_the_states_the_jobs_use(self):
@@ -304,6 +305,8 @@ class MovedCheck(unittest.TestCase):
         rc, _said, ran, _ids = self.check([{"id": "a", "frames": 5}, {"id": "a", "frames": 5}])
         self.assertRegex(rc, r"l\.jsonl:\n  a: the id is used twice")
         self.assertEqual(ran, [])                           # before anything is built
+        with mock.patch.object(self, "sha", None):
+            self.assertRegex(self.check(self.JOBS[2:])[0], "c: input or battery file not found")
 
     def test_a_run_that_does_not_begin(self):
         rc, said, _ran, _ids = self.check(self.JOBS, begins=False)
