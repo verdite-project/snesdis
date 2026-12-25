@@ -354,6 +354,39 @@ class FullBank(Mod):
         self.assertEqual(self.rom[o:o + 5], self.old["three"][:1] + b"\xEE" * 3 + b"\x77")
 
 
+class MixedFiller(Mod):
+    """A full bank with 64 unused bytes of many values in the middle, which a `filler` line names."""
+    source = SOURCE.replace("        .res $8000, $FF", "        .res $10000 - (* - one), $88").replace(
+        "        .res $100, $77\n", "        .res $80, $77\nold:    .repeat 64, i\n        .byte (i * 37 + 1) & $FF\n        .endrepeat\nused:   .res $40, $77\n")
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        n = cls.game.names
+        cls.game.write("db/seeds.txt", cls.game.read("db/seeds.txt") + "filler %s-%s\n" % (toyrom.at(n["old"]), toyrom.at(n["used"])))
+
+    def grown(self, n, *shift):
+        two, old = self.old["two"] + bytes((0x55,)) * n, self.game.names["old"] & 0x3FFFFF
+        self.mod(two=two)
+        self.assertEqual(self.rom[old + n:old + 64], self.game.rom[old:old + 64 - n])     # the last ones are left out
+        self.assertEqual(self.rom[old + 64:0x40000], self.game.rom[old + 64:0x40000])
+        self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
+
+    def test_room_in_the_middle_of_a_bank(self):
+        for n in (1, 40, 63):
+            with self.subTest(n):
+                self.grown(n)
+        self.mod(code=1, want=r"has no room: .* need 64 more byte\(s\); free: 0 at the end of the area \+ 63 in padding runs", two=self.old["two"] + b"\x55" * 64)
+
+    def test_moved_too(self):
+        self.mod(two=self.old["two"] + b"\x55" * 40)
+        for spec in ("rotate", "shuffle=1"):
+            with self.subTest(spec):
+                got, out = self.game.run("build", "--build-dir", "build/mod", "--mod", "--assets", "edited", "--shift", spec)
+                self.assertEqual(got, 0, out)
+                self.assertIn("SHIFTED BUILD OK", out)
+
+
 class Unit(Mod):
     @classmethod
     def setUpClass(cls):

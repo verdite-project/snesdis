@@ -713,8 +713,21 @@ class Generator:
                 i += 1
         return out
 
+    def _mixed_fillers(self, reg):
+        """`filler` ranges inside a region whose bytes are not all the same: [(start, end)]. Each is one run from which a
+        layout may leave out bytes, the last ones first (_emit_raw)."""
+        p, stop, out = self.p, self.stop.get(reg.off, reg.offend), []
+        for (a, z) in self._filler_ranges():
+            a, z = max(a, reg.off), min(z, stop)
+            if z - a < 32 or p.img[a:z].count(p.img[a]) == z - a or any(p.kind[a:z]) or self._in_unit(a, z):
+                continue
+            i, j = bisect.bisect_right(self.lab_offs, a), bisect.bisect_right(self._special_offs, z - 1) - 1
+            if (i == len(self.lab_offs) or self.lab_offs[i] >= z) and (j < 0 or self._special[self._special_offs[j]][1] <= a):
+                out.append((a, z))
+        return out
+
     def _fill_runs(self, reg):
-        """Fill runs _emit_raw writes as .res inside a region (start, end), excluding free space."""
+        """Fill runs _emit_raw writes as .res inside a region (start, end), and the filler of mixed bytes, excluding free space."""
         p = self.p
         out = []
         o = reg.off
@@ -736,6 +749,9 @@ class Generator:
                 o = j
             else:
                 o += 1
+        mixed = self._mixed_fillers(reg)
+        if mixed:
+            out = sorted([(o, j) for (o, j) in out if not any(o < z and j > a for (a, z) in mixed)] + mixed)
         return out
 
     def _boundaries(self, reg):
@@ -2025,6 +2041,17 @@ class Generator:
             if stop == e:
                 return
             s = stop
+        for (a, z) in self._mixed_fillers(reg) if self.shrink else ():
+            if a in self.shrink and s <= a and z <= e:          # the layout needs its room: only its first bytes stay
+                cut = self.shrink[a]
+                if a > s:
+                    self._emit_raw(reg, s, a, out, state)
+                self._item_start(a, out, state)
+                out.append((None, "    ; %d byte(s) of this unused space left out" % cut))
+                self._emit_slice(a, z - cut, a, z - cut, out, state)
+                if z < e:
+                    self._emit_raw(reg, z, e, out, state)
+                return
         # split off long runs of one repeated $00/$FF byte (padding)
         segs = []                              # (start, end, is_fill)
         o = nf = s
