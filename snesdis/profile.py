@@ -19,7 +19,7 @@ if sys.version_info < (3, 11):
 
 import tomllib
 
-from snesdis import cli, mapping
+from snesdis import cli, hardware, mapping
 from snesdis.mapping import M, MapError
 
 FILE = "game.toml"
@@ -223,6 +223,7 @@ def use(profile):
     except MapError as e:
         raise ProfileError("%s: %s" % (profile.path or FILE, e))
     _current = profile
+    hardware.use(profile.map == "sa1")
     for h in _hooks:
         h(profile)
     return profile

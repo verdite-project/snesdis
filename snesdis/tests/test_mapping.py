@@ -3,7 +3,7 @@ import os
 import sys
 import unittest
 
-from snesdis import mapping
+from snesdis import hardware, mapping
 from snesdis.mapping import Mapping, MapError, fold
 
 MB = 0x100000
@@ -159,6 +159,14 @@ class Sa1(unittest.TestCase):
         rom = bytearray(MB)
         rom[0x7FD5], rom[0x7FD6] = 0x23, 0x35
         mapping.check_header(rom, m)
+
+    def test_registers(self):
+        try:
+            hardware.use(True)
+            self.assertEqual((hardware.REGS[0x2220], hardware.BY_NAME["CFR"]), ("CXB", 0x2301))
+        finally:
+            hardware.use(False)
+        self.assertNotIn(0x2220, hardware.REGS)
 
 
 class Sizes(unittest.TestCase):

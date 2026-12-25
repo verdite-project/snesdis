@@ -55,7 +55,7 @@ and loaded again at once, one library of helpers for 16- and 32-bit arithmetic. 
 flag, arguments in whatever register was free, routines that fall into the next one, routines that drop their
 caller's return address, the direct page pointed at a record.
 
-**Check that the cartridge is supported** ([list](#what-the-kit-does-not-support)). `new` refuses a coprocessor.
+**Check that the cartridge is supported** ([list](#what-the-kit-does-not-support)). `new` refuses a coprocessor other than SA-1.
 
 **Finished when** you can say in one sentence what will be delivered, and for whom: a readable source, a base for mods,
 a base for a port. Mods need stages 7 and 8; a port also needs the list of dead code from stage 9.
@@ -429,7 +429,10 @@ When a check outgrows its budget, make the list smaller, not the wait longer.
 
 ## What the kit does not support
 
-- **Coprocessors**: SA-1, SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
+- **Coprocessors**: SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
+- **SA-1 is new.** The memory map, the names of its registers and its save RAM are there, and a project builds. `new` cannot know where the second processor
+  starts: the program writes that address to `$2203` (look for a second start-up routine beside the one of the reset vector) and it needs a line in `db/seeds.txt`.
+  The block registers `$2220-$2223` are taken as they are at power-on. The emulator tools record the main processor only.
 - **ExHiROM is being tried on its first real game** (6 MB, FastROM): it builds, and is traced, audited and moved with the same tools. Expect faults, first in the rules that find pointers.
 - **`--move` is not a proof.** Moving a file into a new bank changes every address in it that the database knows. Bank numbers
   that are computed or stand in data are not found. The build says `NOT PROVED`; test it in the emulator.

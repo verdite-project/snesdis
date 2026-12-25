@@ -13,13 +13,13 @@ The tools need Python 3.11 or newer (`tomllib`).
 | | `title` | full title (default: the name) |
 | | `file` | the ROM image, relative to the game root (default `baserom.sfc`) |
 | | `sha1`, `size` | the image must have this size, and a build must give this SHA-1 |
-| | `map` | `hirom`, `lorom` or `exhirom` |
+| | `map` | `hirom`, `lorom`, `exhirom` or `sa1` |
 | | `canonical` | first canonical bank: `0xC0` (or `0x40`) for `hirom`, `0x80` (or `0x00`) for `lorom` |
 | | `header_check` | `false` accepts a header whose map mode is wrong (default `true`) |
 | `[names]` | `env` | prefix of the environment variables below (default: the name in capitals) |
 | | `data_module` | the module that holds data only (default `data`) |
 | `[run]` | `mirrors` | first banks of other views in which code may run (`0x00`, `0x80`), tried in this order |
-| `[sram]` | `size`, `bank` | save RAM in bytes, and its first bank when it is not `$30` (`$70` for `lorom`) |
+| `[sram]` | `size`, `bank` | save RAM in bytes, and its first bank when it is not `$30` (`$70` for `lorom`, `$40` for `sa1`) |
 | `[trace]` | `trap` | opcodes that only stop the game (`["BRK", "STP"]`; also `COP`, `WDM`): one byte, and the trace ends there. Without it (the default) they are instructions like any other, and code that reaches one is suspect. A game that calls its handler with `COP` or `BRK` needs `cop` or `brk` lines in `db/seeds.txt` ([database.md](database.md#seeds)) |
 | | `max_drop` | percentage of the recorded code that a new trace may lose before `trace.py` stops (default 1) |
 | `[pointers]` | `ffff_is_end` | a `$FFFF` word in a pointer table is an end marker, not a pointer (default `false`) |
@@ -47,14 +47,17 @@ database writes every ROM address in its canonical bank:
 | `hirom` | `$40-$7D`, `$C0-$FF` whole banks; `$00-$3F`, `$80-$BF` at `8000-FFFF` | `$C0` + offset / 64 KB |
 | `lorom` | `$00-$7D`, `$80-$FF` at `8000-FFFF` | `$80` + offset / 32 KB, addresses `8000-FFFF` |
 | `exhirom` | `$C0-$FF` and `$80-$BF:8000` the first 4 MB, `$40-$7D` and `$00-$3F:8000` the rest | `$C0` + n, and `$40` + n from 4 MB on |
+| `sa1` | `$C0-$FF` whole banks; `$00-$3F`, `$80-$BF` at `8000-FFFF` in pieces of 32 KB | `$C0` + offset / 64 KB |
 
 * A ROM whose size is not a power of two repeats its last part, as the cartridge does: with 3 MB,
   banks `$F0-$FF` show the third megabyte again.
 * Save RAM: `hirom` and `exhirom` `$20-$3F`, `$A0-$BF` at `6000-7FFF`; `lorom` `$70-$7D`, `$F0-$FF` at
-  `0000-7FFF`.
+  `0000-7FFF`; `sa1` `$40-$4F` whole banks (its window at `6000-7FFF` is set by the program and has no fixed place).
+* With `sa1` the two views of a byte differ in the lower 16 bits too: `$01:8000` is `$C0:8000`, and `$00:8000` is `$C0:0000`. The map is the one of
+  power-on; a game that writes `$2220-$2223` to swap blocks is not described.
 * The lower halves of LoROM banks `$40-$6F` and `$C0-$EF` differ between boards and are taken as not ROM.
 * Refused, with a message that says why: an image with a 512-byte copier header, a cartridge with a
-  coprocessor (DSP, SuperFX, SA-1, S-DD1, SPC7110, ...), a header that names another map than the
+  coprocessor other than SA-1 (DSP, SuperFX, S-DD1, SPC7110, ...), a header that names another map than the
   profile, and a size that is not a whole number of 32 KB.
 
 `python -m unittest discover -s snesdis/tests -t .` tests the conversion at the
