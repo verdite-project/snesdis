@@ -29,6 +29,7 @@ conflict, a call into I/O, code in two banks, code running into `notcode`) or, w
 The last lines say how much of the ROM looks like code and is not traced, and how many jumps go to places the
 database does not know; dispatch.py lists them.
 """
+import collections
 import os
 import time
 
@@ -135,6 +136,10 @@ def run_trace(img, database, verbose=False, immslots=True):
         bases = set(to_off(v[0]) for v in t.tables.values() if to_off(v[0]) is not None)
         if verbose:
             print("round %d: code bytes %d, tables %d" % (r, sum(1 for k in t.kind[:M.size] if k), len(t.tables)))
+    if immslots:
+        # all that the confirmed code leads to, by kept addresses too, before a heuristic seed: what both reach is confirmed
+        follow_kept(t, img, database)
+        t.immslot_rejected.clear()
     bad_seeds = []          # (address, file, line, reason); reason "damage" is an error
     for (a, m, x, tier, func, mod, path, line, _seq) in later:
         off = to_off(a)
@@ -157,11 +162,16 @@ def run_trace(img, database, verbose=False, immslots=True):
         if d1 != d0:
             bad_seeds.append((a, path, line, "damage"))
     if immslots:
-        t.immptrs = apply_immslots(t, img, database)
-        while t.settle_returns(jump_targets(t, database)):
-            t.run()
-            t.immptrs = apply_immslots(t, img, database)
+        follow_kept(t, img, database)
     return t, bad_seeds
+
+
+def follow_kept(t, img, database):
+    """The addresses that the program stores for a later jump, and the returns that they settle, until nothing new turns up."""
+    t.immptrs = apply_immslots(t, img, database)
+    while t.settle_returns(jump_targets(t, database)):
+        t.run()
+        t.immptrs = apply_immslots(t, img, database)
 
 
 def jump_targets(t, database):
@@ -177,6 +187,7 @@ def jump_targets(t, database):
 
 STORE_OPS = {0x8D: "a", 0x9D: "a", 0x99: "a", 0x8E: "a", 0x8C: "a", 0x85: "d", 0x95: "d", 0x86: "d", 0x84: "d",
              0x96: "d", 0x94: "d", 0x8F: "l", 0x9F: "l"}
+WAYS = 8                        # of the ways that meet in one place, as many are kept beside the one that falls into it
 LOAD_IMM = {0xA9: 0, 0xA2: 1, 0xA0: 1}         # opcode -> which flag gives the width (0 = m, 1 = x)
 
 
@@ -289,7 +300,7 @@ def immarg_scan(t, img, database):
 def hook_scan(t, img, hooks):
     """24-bit code addresses that are stored to a declared cell (`hook` lines): the low word and the bank
     byte come from immediates in one stretch of straight-line code. A low word that is stored alone
-    keeps the bank of the code that stores it.
+    keeps the bank of the code that stores it. A branch ahead takes its immediates along: where two ways meet, the store has one address of each.
     -> [(site offset of the low word, target address, m, x, cell)]"""
     out = []
     if not hooks:
@@ -306,22 +317,32 @@ def hook_scan(t, img, hooks):
     def flush(cells):
         for cell, c in cells.items():
             if c.get(0):
-                v, tm, tx = c[0]
-                out.append((v[2], t.ibank.get(v[2], M.bank_of(v[2])) << 16 | (v[0] + minus1[cell]) & 0xFFFF, tm, tx, cell))
+                for v in c[0][0], *c["ways"]:
+                    out.append((v[2], t.ibank.get(v[2], M.bank_of(v[2])) << 16 | (v[0] + minus1[cell]) & 0xFFFF, *c[0][1:], cell))
 
-    regs, cells, nxt = {}, {}, None        # register -> (immediate, bytes, site); cell -> {0: , 2: }
+    regs, cells, nxt = {}, {}, None        # register -> (immediate, bytes, site); cell -> {0: , 2: , "ways": other low words}
+    others, ahead = [], collections.defaultdict(list)        # registers as other ways have them here; address -> those of the branches to it
     for o in sorted(k for k in t.iflags if k < M.size):
         op = img[o]
         m, x = min(t.iflags[o])
         ln = oplen(op, m, x)
         if o != nxt:
             flush(cells)
-            regs, cells = {}, {}
+            regs, cells, others = {}, {}, []
+        if o in ahead:
+            others = list({tuple(sorted(r.items())): r for r in others + ahead.pop(o)}.values())[:WAYS]
+            if o != nxt and others:
+                regs = others.pop(0)
         nxt = o + ln if op not in c816.TERMINATORS else None
         operand = int.from_bytes(img[o + 1:o + ln], "little")
         mn = OPS[op][0]
+        if mn in ("BRA", "BRL") or op in c816.COND_BRANCH:
+            to = o + ln + int.from_bytes(img[o + 1:o + ln], "little", signed=True)
+            if to >= o + ln:
+                ahead[to] += [dict(r) for r in (regs, *others) if r]
         if op in LOAD_IMM:
-            regs[mn[2]] = (operand, ln - 1, o)
+            for r in regs, *others:
+                r[mn[2]] = (operand, ln - 1, o)
         elif op in STORE_OPS:
             hit = want.get(operand)
             if hit is not None and OPS[op][1] in ("a", "al", "d"):
@@ -339,16 +360,23 @@ def hook_scan(t, img, hooks):
                     c[part] = None                     # not an immediate: nothing is known of the cell
                 else:
                     c[part] = (v, tm, tx)
-                if len(c) == 2:
+                if part == 0:
+                    ways = [r[mn[2]] for r in others if wide and mn[2] in r and r[mn[2]][1] == 2 and r[mn[2]] != v]
+                    if ways and c[0] is None:
+                        c[0] = (ways.pop(0), tm, tx)
+                    c["ways"] = ways
+                if 0 in c and 2 in c:
                     if c[0] and c[2]:
-                        out.append((c[0][0][2], (c[2][0][0] & 0xFF) << 16 | (c[0][0][0] + minus1[cell]) & 0xFFFF, tm, tx, cell))
+                        for w in dict.fromkeys((c[0][0], *c["ways"])):
+                            out.append((w[2], (c[2][0][0] & 0xFF) << 16 | (w[0] + minus1[cell]) & 0xFFFF, tm, tx, cell))
                     cells.pop(cell)
         else:
             for r, names in REG_WRITERS.items():
                 if mn in names:
-                    regs.pop(r, None)
+                    for one in regs, *others:
+                        one.pop(r, None)
             if mn in ("JSR", "JSL", "MVN", "MVP", "PLB"):
-                regs = {}
+                regs, others = {}, []
     flush(cells)
     return out
 

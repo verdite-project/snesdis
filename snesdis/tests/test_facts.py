@@ -215,6 +215,40 @@ class Facts(unittest.TestCase):
             out = self.ok(g, "", "trace")
             self.assertEqual(out.count("warning"), count, out)
 
+    def test_ways(self):
+        """Code is as sure as the best way to it: a dead routine that names the same address, or is traced before, does not count. And
+        an address goes along with a branch to the store that two ways have in common."""
+        source = SOURCE.replace("first:  lda", """early:  lda #.loword(shared)                        ; nothing leads here
+        sta $0100
+        jsr called
+        rts
+first:  lda""", 1).replace("third:  lda #$3333\n", """third:  lda #.loword(shared)
+        sta $0100
+        lda $10
+        beq other
+        lda #.loword(way1)
+        bra put
+other:  lda #.loword(way2)
+put:    sta $0100
+        rts
+shared: lda #$7777
+        rts
+way1:   lda #$8888
+        rts
+way2:   lda #$9999
+""", 1)
+        g = toyrom.Game(source=source)
+        self.names = g.names
+        g.close()
+        g = toyrom.Game(list(self.lines().values()) + ["seed %s m16 x16 t2" % at(self.names["early"])], source=source, profile='[plugins]\noverlays = "plugin.py"\n',
+                        files={"db/modules/main/data.txt": HEAD, "plugin.py": PLUGIN})
+        self.addCleanup(g.close)
+        self.ok(g, "code map changed", "trace")
+        names, code = self.traced(g)
+        self.assertLessEqual({"early", "shared", "way1", "way2", "after", "after2", "next"}, names)
+        sure = [[int(a.replace(":", ""), 16) for a in m.groups()] for m in re.finditer(r"^code (\S+)-(\S+) .* t2", code, re.M)]
+        self.assertEqual(sure, [[self.names["early"], self.names["first"]]])
+
 
 if __name__ == "__main__":
     unittest.main()

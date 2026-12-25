@@ -15,7 +15,7 @@ The two streams can also part for a harmless reason: an interrupt that comes one
 because moved code takes another number of cycles.  When the difference is the start of an interrupt handler,
 the streams are lined up again behind the handler and the search goes on (the line "interrupt moved").
 The same holds for a loop that waits (it stores nothing and comes round with the same A, X and Y) and that one ROM
-leaves some rounds later than the other ("wait loop"). And for a pointer that is stepped byte by byte,
+leaves some rounds later than the other ("wait loop"; a register it does not touch may hold an address that moved). And for a pointer that is stepped byte by byte,
 `inc lo / bne + / inc hi`: the upper byte is stepped where the low byte wraps, which is another place of the
 data when the data moved ("pointer carry"). Only INC or DEC of the cell right above the one that was just stepped
 counts; the cells are printed, so that you can see that they are a pointer into moved data. These steps take
@@ -173,12 +173,13 @@ def first(a, b, entries, lines_a, lines_b, strict=False, passed=None):
                 passed[2][_op(lines_b(j)).split("  ")[0].split(" A:")[0].strip() + " at " + lines_b(j)[:6] + " of B"] += 1
                 j = n
                 continue
-        n = waited(a, i, b[j], entries, lines_a, _axy(lines_b(j)))
+        met = i and j and a[i - 1] == b[j - 1]
+        n = waited(a, i, b[j], entries, lines_a, _axy(lines_b(j)), met and _axy(lines_b(j - 1)))
         if n:
             i = n
             passed[1] += 1
             continue
-        n = waited(b, j, a[i], entries, lines_b, _axy(lines_a(i)))
+        n = waited(b, j, a[i], entries, lines_b, _axy(lines_a(i)), met and _axy(lines_a(i - 1)))
         if n:
             j = n
             passed[1] += 1
@@ -239,9 +240,18 @@ def carried(s, i, back_at, lines):
     return None
 
 
-def waited(s, i, back_at, entries, lines, want):
+def same_registers(got, had, want, wanted):
+    """Are A, X and Y of one stream (`got`) those of the other (`want`)? One that the loop left alone in both may differ, as it did in front
+    of it (`had`, `wanted`; None: not known): it holds an address that has moved."""
+    if got == want or not wanted:
+        return got == want
+    return all(g == w or g == h and w == k for g, h, w, k in zip(got.split(), had.split(), want.split(), wanted.split()))
+
+
+def waited(s, i, back_at, entries, lines, want, wanted=None):
     """s goes on in a loop that the other stream has left for `back_at`, with the registers `want`: -> index at which s
-    leaves it too, or None. A waiting loop is at most 16 instructions, stores nothing and changes no register."""
+    leaves it too, or None. A waiting loop is at most 16 instructions, stores nothing and changes no register.
+    wanted: the registers of the other stream one instruction earlier, where both were at the same place."""
     seen, q = set(), i
     while q < len(s):
         if s[q] in entries:
@@ -250,7 +260,7 @@ def waited(s, i, back_at, entries, lines, want):
                 return None
             continue
         if s[q] == back_at and q > i:
-            return q if _axy(lines(q)) == want else None
+            return q if same_registers(_axy(lines(q)), wanted and _axy(lines(i - 1)), want, wanted) else None
         seen.add(s[q])
         if len(seen) > 16 or _op(lines(q)).startswith(STORES) and not IN_A.match(_op(lines(q))):
             return None

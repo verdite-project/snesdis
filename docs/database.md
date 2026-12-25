@@ -84,6 +84,8 @@ the database to its new module, and refuses a cut through a routine.
 | `t2` | probably code: follows code and decodes cleanly, or a seed without a proof |
 | `t3` | probably code: found in a gap by its statistics (`discover.py`) |
 
+The best way counts: all that is reached from the `t1` seeds, also by addresses that the program stores, is traced first. So code with `t2` is reached only from code that has no better proof.
+
 ### Seeds
 
 In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on the line.
