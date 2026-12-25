@@ -140,6 +140,7 @@ a little before it. Look in A, X and Y for a value that is the *same* address in
 | a constant loaded and stored as an address | `ptrimm`, `ptrarg`, or an `operands.txt` line |
 | a constant stored in a cell that is jumped through | `hook`, `immarg`, `immslot` |
 | a word read from data | `ptrfield`, or a `ptr16` line in `data.txt` |
+| a word that is the end of a list or range (`--shift pad` alone goes wrong: the gap is read as data) | `ptrfield ... end`; a codec gives `(start, length)` as the target |
 | a jump table that is read past its known end | `tablelen` |
 | a pushed address and `rts` into the middle of something | an operand `.loword(label-1)` and a seed |
 | a base and a computed offset | `unit`, or `fixed` |

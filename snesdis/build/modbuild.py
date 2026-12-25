@@ -167,6 +167,11 @@ def resolve(prog, build_dir, assets_dir, quiet, packed=None):
 # ---------------------------------------------------------------------------------------------
 # one changed range
 
+def packed_end(size, address, form):
+    """The value of a pointer to this address."""
+    return address & 0xFFFF if size == 2 else address if form is None else packed.value(address, form)
+
+
 class ModAsset:
     def __init__(self, prog, o, e, man, inc, old, new):
         self.p = prog
@@ -271,6 +276,7 @@ class ModAsset:
             np_ = self.pos(rel)
             np2 = self.pos(rel + size - 1)
             own = plan.same_codec(self, t)
+            length = p.field_ends.get(x)
             if np_ is None or np2 is None or np2 != np_ + size - 1:
                 errors.append("%s: the pointer field at %s (to %s) lies in the edited part; its new "
                               "position is unknown (the codec %s can say it: Codecs.edited_fields; or edit on one side of the "
@@ -289,6 +295,12 @@ class ModAsset:
             if newv == oldv and own is None:
                 self.fields.append((np_, x, "ext", None))
                 continue
+            if length is not None:              # the end of another thing: of a range of this codec in its new length
+                n = plan.new_length(t) if own is not None else None
+                if newv == oldv and n is None or n is not None and packed_end(size, a24 + n, p.packed.get(x)) == v:
+                    self.export(t)
+                    self.fields.append((np_, x, "ext", None) if n is None else (np_, x, "tgt", (t, n, a24 + n)))
+                    continue
             if tn is None or tn >= p.n or p.region_of(tn) is None or (size == 2 and v == 0xFFFF):
                 self.fields.append((np_, x, "raw", newv))
                 if newv != oldv and x in p.packed:
@@ -333,7 +345,7 @@ class ModAsset:
         p = self.p
         taken = {}
         a, b, _nb = self.window
-        kept = {self.pos(x - self.o): p.ptr_fields[x][1] for x in self._field_offs() if x - self.o < a or x - self.o >= b}
+        kept = {self.pos(x - self.o): p.ptr_fields[x][1] for x in self._field_offs() if (x - self.o < a or x - self.o >= b) and x not in p.field_ends}
         for (at, target, *form) in sorted(self.told, key=lambda f: f[0]):
             form = form[0] if form else "ptr16"
             what = "%s: the codec %s names a pointer (%s) at +$%X" % (self.where(), self.man.codec, form, at)
@@ -567,6 +579,11 @@ class ModPlan:
             lab = p.labels[o_lab]
             return (lab.text if n == 0 else "%s+%d" % (lab.text, n)), rt[1]
         p.ref_text = ref_text
+
+        def end_length(start, length):
+            a = plan.changed_at(start)
+            return len(a.new) if a is not None and len(a.old) == length else length
+        p.end_length = end_length
 
     def place(self, a, o_lab, d):
         """Where a changed range has its label at image offset o_lab, and what is d bytes behind it: -> new offsets, or None."""

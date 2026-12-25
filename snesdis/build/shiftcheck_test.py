@@ -86,7 +86,7 @@ def program():
            mem_address=lambda i: ((0xC10000 | i.val, False) if i.op == 0xBD else (i.val, True)),
            db=NS(operands=ops, consts={}),
            datadefs=[NS(args={"_off": B, "_end": B + 4, "_size": 2, "_ents": [C, A], "bank": "C1"})],
-           packed={}, ptr_fields={o: (n, to_off(v if n == 3 else 0xC10000 | v), v if n == 3 else 0xC10000 | v)
+           packed={}, field_ends={}, ptr_fields={o: (n, to_off(v if n == 3 else 0xC10000 | v), v if n == 3 else 0xC10000 | v)
                        for (o, n, k, v, _new) in WORDS if k == "codec"})
     for i in insn.values():
         c = shiftcheck.cpu_target(p, i)
