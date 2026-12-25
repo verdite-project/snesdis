@@ -14,6 +14,7 @@ from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate
 from snesdis.mapping import Mapping
 from snesdis.tests import toyrom
 
+ENV = dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))] + os.environ.get("PYTHONPATH", "").split(os.pathsep)))
 HIROM = Mapping("hirom", 0x100000, mirrors=(0x80, 0x00))
 
 
@@ -158,7 +159,7 @@ class Orphans(unittest.TestCase):
         """A process that waits as a worker does ends when the one that started it is killed."""
         worker = "import sys; from snesdis.emu import jobcmp; g = jobcmp.end_of(sys.stdin.fileno()); print('up', flush=True); print(g.wait(60), flush=True)"
         driver = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', %r], stdin=subprocess.PIPE); time.sleep(60)" % worker)
-        p = subprocess.Popen([sys.executable, "-c", driver], stdout=subprocess.PIPE, text=True)
+        p = subprocess.Popen([sys.executable, "-c", driver], env=ENV, stdout=subprocess.PIPE, text=True)
         with p.stdout:
             self.assertEqual(p.stdout.readline().strip(), "up")
             p.kill()
@@ -168,7 +169,7 @@ class Orphans(unittest.TestCase):
     def test_worker_that_is_done(self):
         """It ends as any program does while the run still holds the pipe; an exit status other than 0 is a crash to `run`."""
         worker = "import sys; from snesdis.emu import jobcmp; jobcmp.end_of(sys.stdin.fileno()); print('done')"
-        p = subprocess.Popen([sys.executable, "-c", worker], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p = subprocess.Popen([sys.executable, "-c", worker], env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         with p.stdin, p.stdout, p.stderr:
             self.assertEqual((p.wait(60), p.stdout.read().strip(), p.stderr.read()), (0, "done", ""))
 
