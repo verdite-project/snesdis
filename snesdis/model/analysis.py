@@ -575,13 +575,16 @@ class Program:
                 continue
             merged.append([o, e, tb, tb.call])
             self.table_starts.add(o)
+        named = {o for (s0, e0, size, *_more) in self.db.ptrfields if size == 2 and to_off(s0) is not None
+                 for o in range(to_off(s0), to_off(s0) + e0 - s0, size)} if merged else ()
         for (o, e, tb, call) in merged:
             ents = []
             for i in range(o, e, tb.size):
                 w = img[i] | (img[i + 1] << 8)
                 bank = tb.bank if tb.size == 2 else img[i + 2]
-                # a zero word is an empty entry, not a pointer to the routine at bank offset 0; so is $FFFF
-                t = to_off((bank << 16) | (w + tb.minus1) & 0xFFFF) if w not in (0, 0xFFFF) else None
+                # a zero word is an empty entry, not a pointer to the routine at bank offset 0, unless a `ptrfield` line says so; so is $FFFF
+                empty = w == 0xFFFF or w == 0 and i not in named
+                t = to_off((bank << 16) | (w + tb.minus1) & 0xFFFF) if not empty else None
                 if t is not None and (t >= n or self.region_of(t) is None):
                     t = None
                 ents.append(t)

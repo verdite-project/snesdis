@@ -492,5 +492,44 @@ class BankAt(Case):
         self.moved("rotate")
 
 
+# a table of commands: an empty entry leads to the start of the bank, where the interpreter itself is
+COMMANDS = BANKS[:BANKS.index('.segment "LOW1"')].replace("@loop:  bra @loop", "        jml interp") + r"""
+.segment "LOW1"
+interp: lda f:$7E0010
+        and #$0003
+        asl a
+        tax
+        lda f:cmds,x
+        sta f:$000020
+        jmp ($0020)
+cmds:   .addr $0000
+        .addr .loword(one)
+        .addr $0000
+        .addr .loword(two)
+one:    inc a
+        rts
+two:    dec a
+        rts
+.segment "B1"
+        .res $40, $22
+""" + toyrom.HIROM_HEAD
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")
+class EmptyEntries(Case):
+    def test_a_ptrfield_line_makes_zero_an_address(self):
+        modules = re.sub(r"(?m)^C1:0000-C1:0010 .*\n", "", test_packed.MODULES).replace("C1:0010-", "C1:0000-")      # the bank from its start on is low1_2.s
+        for more in ((), ("ptrfield {cmds} ptr16 bank=C1 stride=4 count=1",)):
+            with self.subTest(more):
+                self.game(hirom=COMMANDS, seeds=["codetable {cmds}-{one} m16 x16", *more], files={"db/modules.txt": modules})
+                self.moved("rotate")
+                src = self.g.read("build/s0/src/data/low1_2.s")
+                table = re.findall(r"(?m)^    \.(word 0|addr \S+)$", src)
+                self.assertEqual(len(table), 4, src)
+                self.assertRegex(table[0], r"addr \.loword\(\w+_C10000\)" if more else "word 0")
+                self.assertEqual(table[2], "word 0")
+                self.g.close()
+
+
 if __name__ == "__main__":
     unittest.main()
