@@ -36,6 +36,7 @@ built the assembler, into the ext/ folder.
 """
 import argparse
 import collections
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -607,6 +608,14 @@ def batteries(inputs, srams):
     return [None if f == "-" else os.path.abspath(f) for f in each]
 
 
+def record_all(plays, todo, workers):
+    """Run the commands, `workers` at a time; the next one starts as soon as one ends. The scripts whose run failed are named."""
+    with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as pool:
+        codes = list(pool.map(subprocess.call, todo))
+    if any(codes):
+        raise SystemExit("error: %d of %d run(s) failed: %s" % (sum(map(bool, codes)), len(codes), " ".join(p for p, c in zip(plays, codes) if c)))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["record"]:
@@ -644,10 +653,7 @@ def main(argv=None):
     write_config(config, rom, known.bytes, [load_build(d) for d in a.moved])
     outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(plays))]
     todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o, *([b] if b else [])) for s, o, b in zip(plays, outs, srams)]
-    for i in range(0, len(todo), max(1, a.workers)):
-        ps = [subprocess.Popen(c) for c in todo[i:i + max(1, a.workers)]]
-        if any([p.wait() for p in ps]):
-            raise SystemExit(2)
+    record_all(plays, todo, a.workers)
     head, ran, finds, held = merge([read_result(o) for o in outs])
     seeds = []
     lines, n = report(head, ran, finds, known, rom, [moved_by(d) for d in a.moved], a.banks, a.all, accepted(), seeds)

@@ -3,6 +3,7 @@ are written by hand, so neither an emulator nor a ROM is needed, only a C compil
 import array
 import json
 import os
+import sys
 import subprocess
 import tempfile
 import types
@@ -24,6 +25,12 @@ def row(pc, code, a=0, x=0, y=0, ea=None, s=0x1FF0, db=0x80, p=0x00, d=0):
 
 
 class Batteries(unittest.TestCase):
+    def test_runs_that_fail_are_named(self):
+        todo = [[sys.executable, "-c", "raise SystemExit(%d)" % c] for c in (0, 2, 0, 1)]
+        audit.record_all(["a", "c"], todo[::2], 2)
+        with self.assertRaisesRegex(SystemExit, r"2 of 4 run\(s\) failed: b d$"):
+            audit.record_all(["a", "b", "c", "d"], todo, 3)
+
     def test_which_input_gets_which(self):
         with tempfile.TemporaryDirectory() as d:
             one, two = (os.path.join(d, n) for n in ("one.srm", "two.srm"))
