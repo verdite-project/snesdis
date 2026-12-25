@@ -297,8 +297,8 @@ class Program:
         covers it. A direct-page indexed operand (`$95,x`) is a field of the record X/Y points at only
         where D = 0: with another direct page the record offset would be D + operand."""
         P, front = ins.val, ""
-        if mode == "alx" and P >> 16 == 0x7E:                   # lda f:$7E0045,x: the bank, and the field at $45
-            P, front = P & 0xFFFF, "$7E0000+"                   # (in $7F it is a table from the start of the bank on)
+        if mode == "alx" and (P >> 16 == 0x7E or P >> 16 == 0x40 and M.mode == "sa1"):       # lda f:$7E0045,x: the bank, and the field at $45
+            P, front = P & 0xFFFF, "$%02X0000+" % (P >> 16)     # (in $7F it is a table from the start of the bank on)
         key = None
         if mode in DP_MODES:
             d = self.ctx["D"].get(ins.off)
@@ -607,6 +607,7 @@ class Program:
         self.neg_index = []       # instructions whose operand is a negative displacement
         self.jumps = []           # (site, target, unconditional)
         self._displaced = None
+        tables = {to_off(tb.start) for tb in self.db.tables}
         for off in self.insn_offs:
             ins = self.insn[off]
             op = ins.op
@@ -635,7 +636,9 @@ class Program:
                 if addr is not None:
                     t = to_off(addr)
                     kind = "data"
-                    if t is not None and t < M.size and self.is_displacement(ins):
+                    if t is not None and mode == "axi" and not ins.x and ins.val < 0x10 and t not in tables:
+                        t = None            # `jmp ($0000,x)`: X holds the whole address of an entry; no table is known at the start of the bank
+                    elif t is not None and t < M.size and self.is_displacement(ins):
                         # `lda $0000,x` / `lda f:$C20000,x`: X holds the whole address inside the
                         # bank; the operand is the bank start, not a reference to what is there
                         t = None

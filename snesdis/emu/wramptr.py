@@ -81,7 +81,9 @@ def in_bank(n, bank):
 class ShiftMap:
     def __init__(self, path):
         self.pieces = []                       # (start off, end off, new off)
-        for line in open(path, encoding="utf-8"):
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        for line in lines:
             c = line.rstrip("\n").split("\t")
             if len(c) != 3 or ":" not in c[0] or line.startswith("#"):
                 continue

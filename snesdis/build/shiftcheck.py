@@ -385,6 +385,11 @@ class Layout:
         self.starts = [t[0] for t in self.pieces]
         self.value = value                              # original offset -> original run address
 
+    def whole(self):
+        """The pieces for the shift map, sorted: an edited range is one of its own, from its start on, no longer than it is now. What
+        lies behind the first changed byte of it may be at another distance from the start."""
+        return sorted(self.pieces + [(c.o, c.o + min(c.e - c.o, len(c.new)), self.at[c.o]) for c in self.changed if c.o in self.at and len(c.new)])
+
     def find(self, off):
         i = bisect.bisect_right(self.starts, off) - 1
         return self.pieces[i] if i >= 0 and off < self.pieces[i][1] else None
@@ -963,6 +968,8 @@ def raw_scan(prog, g):
         if ins.op in (0x20, 0x4C, 0x22, 0x5C, 0x82, 0xFC, 0x7C):
             if mode == "rl" or (ins.op in (0x20, 0x4C) and prog.region_of(off).run >= 0):
                 pass
+            if mode == "axi" and P < 0x10 and not ins.x:        # `jmp ($0000,x)`: X is the address
+                continue
             if ins.op in (0x20, 0x4C, 0xFC, 0x7C):
                 o = to_off((prog.run_bank(off) << 16) | P)
                 if o is not None and o < prog.n:

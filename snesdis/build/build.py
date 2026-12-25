@@ -53,8 +53,7 @@
                       changed. Not compared with baserom.sfc. Fails, naming the range and the area,
                       where a size change is not possible (`fixed` file, unit, no room).
                       With --shift the changed game also moves: every byte and every pointer is checked, in the changed ranges
-                      against what the codec built. Such a ROM has no shift-map.tsv: the emulator
-                      tools compare a moved ROM with the original
+                      against what the codec built
     --expand SIZE     with --shift or --mod: an output ROM of SIZE bytes; the banks it adds hold filler
     --move FILE=BANK  with --shift or --mod: put this file of src/ into one of those banks (hexadecimal,
                       canonical); what followed it in its old bank moves up, and the room it leaves is
@@ -829,6 +828,8 @@ def mod_finish(prog, g, plan, built, build_dir, notes, quiet):
     old_sum, new_sum = modbuild.fix_checksum(rom, g.out)
     with open(out_rom, "wb") as f:
         f.write(rom)
+    if any(cur != prog.value(a) for a, _b, cur in g.pieces):
+        write_map(prog, g, build_dir)
     for w in plan.warns + move_warnings(prog, g):
         print("warning:", w)
     if not quiet:
@@ -894,6 +895,14 @@ def parse_shift(spec):
         # the fill runs that end an object and the comparison runs never read (tools/dis/unreadfill.py)
         out["unread"] = unreadfill.unread_set()
     return out
+
+
+def write_map(prog, g, build_dir):
+    """Where every byte of the original is in this build: the emulator tools look up the routines of a job there."""
+    with open(os.path.join(build_dir, unchecked(SHIFT_MAP)), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# original start (canonical)\toriginal end\tnew run address\n")
+        for (a, b, cur) in shiftcheck.Layout(g.pieces, prog.value, g.mod).whole():
+            f.write("%s\t%s\t%06X\n" % (fa(canon(a)), fa(canon(b - 1) + 1), cur))
 
 
 def shift_report(prog, g, built, build_dir, quiet):
@@ -963,11 +972,7 @@ def shift_report(prog, g, built, build_dir, quiet):
     detail += ["imm16-bank\t%s" % fa(canon(o)) for o in res.lone_banks]
     with open(os.path.join(build_dir, "shift-report.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n\n" + "\n".join(detail) + "\n")
-    if g.mod is None:                         # (a map says "the original, moved": the emulator tools compare the two)
-        with open(os.path.join(build_dir, unchecked(SHIFT_MAP)), "w", encoding="utf-8", newline="\n") as f:
-            f.write("# original start (canonical)\toriginal end\tnew run address\n")
-            for (a, b, cur) in sorted(g.pieces):
-                f.write("%s\t%s\t%06X\n" % (fa(canon(a)), fa(canon(b - 1) + 1), cur))
+    write_map(prog, g, build_dir)
     ok = res.ok and not align_bad and not edge_bad and (by is True or not off_by)
     raw = move_warnings(prog, g)
     for w in raw:
