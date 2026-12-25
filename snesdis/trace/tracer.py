@@ -18,6 +18,15 @@ BAD = {0x00: "BRK", 0x02: "COP", 0xDB: "STP", 0x42: "WDM"}
 COND = {0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0}
 
 
+BANK_JUMPS = {0x20, 0x4C, 0x7C, 0xFC}                 # JSR a, JMP a, JMP (a,X), JSR (a,X): their address lies in the program bank
+
+
+def other_view(off, bank):
+    """Is this byte at another place in the bank than in its own? ($00:FF90 of an SA-1 cartridge is $C0:7F90.) `run=` cannot say
+    that, and it matters to the instructions of BANK_JUMPS only."""
+    return M.mode == "sa1" and off < M.size and M.bank_of_run(off, bank) is None
+
+
 class Tracer:
     def __init__(self, rom):
         self.rom = rom
@@ -444,7 +453,8 @@ class Tracer:
                     kind[off] = 1
                     self.tier[off] = self.cur_tier
                     self.ibank[off] = bank
-                elif kind[off] == 1 and self.ibank[off] != bank and off not in self.anybank and (off, bank) not in self._bankseen:
+                elif kind[off] == 1 and self.ibank[off] != bank and off not in self.anybank and (off, bank) not in self._bankseen and (
+                        op in BANK_JUMPS or not other_view(off, bank) and not other_view(off, self.ibank[off])):
                     self._bankseen.add((off, bank))
                     self.diag["bank_conflict"].append((pc, self.ibank[off]))
                 for i in range(1, ln):

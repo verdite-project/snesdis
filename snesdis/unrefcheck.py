@@ -37,6 +37,7 @@ import sys
 
 from snesdis import profile as gameprofile
 from snesdis.mapping import M
+from snesdis.model.ptrs import romread_lines
 
 ROOT = gameprofile.current().root
 
@@ -63,14 +64,13 @@ def load_romread(paths, size):
     for path, tag in paths:
         if not os.path.exists(path):
             continue
-        with open(path) as f:
-            for line in f:
-                if line.startswith("#"):
-                    continue
-                pc, _w, rs = line.rstrip("\n").split("\t")
-                for r in rs.split(","):
-                    a, _, b = r.partition("-")
-                    reads.append((rom_off(int(a, 16)), rom_off(int(b, 16)), pc, tag))
+        for line in romread_lines(path):
+            if line.startswith("#"):
+                continue
+            pc, _w, rs = line.rstrip("\n").split("\t")
+            for r in rs.split(","):
+                a, _, b = r.partition("-")
+                reads.append((rom_off(int(a, 16)), rom_off(int(b, 16)), pc, tag))
     reads.sort()
     return reads
 

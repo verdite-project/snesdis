@@ -16,6 +16,7 @@ import os
 import re
 import sys
 
+from snesdis.emu import ram
 from snesdis.emu.env import M, P, ROM, ROOT
 
 
@@ -59,12 +60,12 @@ def main(argv=None):
     m.load(os.path.abspath(args.rom))
     if args.shots:
         m.load_script("shots", shot_script(out, args.shots))
-    watch = [int(a, 16) for a in args.watch.split(",") if a]
+    watch = [ram.parse(a) for a in args.watch.split(",") if a]
     wlog = []
 
     def extra(m_, f, w):
         if watch and f % 600 == 0:
-            wlog.append("%6d " % f + " ".join("%04X" % (w[a & 0x1FFFF] | w[(a + 1) & 0x1FFFF] << 8) for a in watch))
+            wlog.append("%6d " % f + " ".join("%04X" % (w[a] | w[(a + 1) % len(w)] << 8) for a in watch))
     m.reset_cdl()
     res = jobs.run_job(m, job, None, timeout=3000, on_frame_extra=extra)
     cdl = np.frombuffer(m.cdl(), dtype=np.uint8).copy()

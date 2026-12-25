@@ -546,6 +546,9 @@ def build_rom(args, seen):
             seen["bytes"] = "No ROM was written"
             return mod_failed(mod)
         rc_ = shift_report(prog, g, built, build_dir, quiet)
+        for note in notes:
+            if "not built" in note:
+                print(note)
         rom = bytearray(built)                    # after the check: a moved ROM has a sum of its own
         if g.out is not M:
             modbuild.fix_size(rom, g.out)
@@ -703,7 +706,7 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
     for v in overlays.of(prog):
         slot = next(((o, e, inc) for (o, e), inc in asset_files.items() if o == v.src), None)
         if slot is None:
-            notes.append("%s: not built (ROM slice used)" % v.what)
+            notes.append("%s: not built (ROM slice used). %s" % (v.what, overlays.slot_line(prog, v)))
         elif not os.path.exists(os.path.join(build_dir, "%s.bin" % v.image)):
             notes.append("%s: no %s.bin from the link" % (v.what, v.image))
         else:

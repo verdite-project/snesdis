@@ -23,6 +23,7 @@ import os
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, TERMINATORS, to_off, canon, fa
 from snesdis.mapping import M
+from snesdis.model import views
 
 IND_SHORT = ("di", "diy", "dxi")
 IND_LONG = ("dil", "dily")
@@ -71,6 +72,8 @@ def _bank_form(E, V, bank):
     vb = (V >> 16) & 0xFF
     if vb == bank:
         return E
+    if M.mode == "sa1":
+        return views.bank_text(E, V, bank)
     for mask in M.mirror_masks:
         if (vb & mask) == bank:
             return "$%02XFFFF & (%s)" % (mask, E)
@@ -87,6 +90,9 @@ def _bank_byte_form(E, V, val):
     vb = (V >> 16) & 0xFF
     if vb == val:
         return "^(%s)" % E if not E.replace("_", "").isalnum() else "^%s" % E
+    if M.mode == "sa1":
+        text = views.bank_text(E, V, val)
+        return text and "^(%s)" % text
     for mask in M.mirror_masks:
         if (vb & mask) == val:
             return "^(%s) & $%02X" % (E, mask)
@@ -107,6 +113,7 @@ class Finder:
         prog.routine_set = set(prog.routines)
         self.out = {}            # site -> (expr, reason)
         self.why = collections.Counter()
+        self.told = {}                              # site of a ptrimm line -> the offset it names
 
     def prev(self, off):
         q = self.p.prev_insn(off)
@@ -174,13 +181,17 @@ class Finder:
             E, V = target_expr(p, to_off((bank << 16) | (ins.val & 0xFFFF)))
             if E is None:
                 continue
-            self.add(off, E if mode == "alx" else ".loword(%s)" % E,
+            self.add(off, E if mode == "alx" else self._low(off, E, V),
                      "banktable runtime reads %s-%s, inside the object at %s" % (fa(lo), fa(hi), fa(bank << 16)))
 
     def add(self, site, expr, reason):
         if site not in self.out:
             self.out[site] = (expr, reason)
             self.why[reason.split()[0]] += 1
+
+    def _low(self, site, E, V):
+        """The 16-bit immediate at site as the lower half of the address of E (value V)."""
+        return views.word(E, V, self.p.insn[site].val & 0xFFFF) or ".loword(%s)" % E
 
     def ptrimms(self):
         """`ptrimm <site> bank=BB` lines (db/seeds.txt): the immediate is an address in bank BB. bank=@<site>: the
@@ -206,12 +217,14 @@ class Finder:
                 t = to_off((bank << 16) | ins.val)
                 if t is not None and (t < M.size or p.region_of(t) is None):
                     t = None
-            E = target_expr(p, t)[0] if t is not None else None
-            if E is None:
+            E, V = target_expr(p, t) if t is not None else (None, None)
+            text = views.word(E, V, ins.val, less) if E is not None else None
+            if text is None:
                 p.problem("error", "ptrimm %s: $%02X%04X is not a ROM address with a label" % (fa(a), bank, ins.val), f, line)
                 continue
-            self.add(o, ".loword(%s%s)" % (E, "-1" if less else ""), "ptrimm, %s:%d" % (os.path.basename(f), line))
-            bf = _bank_byte_form(E, target_expr(p, t)[1], bank) if half is not None else None
+            self.add(o, text, "ptrimm, %s:%d" % (os.path.basename(f), line))
+            self.told[o] = t
+            bf = _bank_byte_form(E, V, bank) if half is not None else None
             if bf is not None:
                 self.add(half.off, bf, "ptrimm bank, %s:%d" % (os.path.basename(f), line))
 
@@ -247,7 +260,7 @@ class Finder:
                 E, V = target_expr(p, t)
                 if E is None:
                     continue
-                self.add(ld.off, ".loword(%s)" % E, "jml stub: address of the JML built at $%04X" % (c - 1))
+                self.add(ld.off, self._low(ld.off, E, V), "jml stub: address of the JML built at $%04X" % (c - 1))
                 bf = _bank_byte_form(E, V, bk[0].val)
                 if bf is not None:
                     self.add(bk[0].off, bf, "jml stub: bank of the JML built at $%04X" % (c - 1))
@@ -434,7 +447,7 @@ class Finder:
                 E, V = target_expr(p, o)
                 if E is None:
                     continue
-                self.add(src.off, ".loword(%s)" % E, "ptrarg %s of the call at %s" % (reg, fa(canon(off))))
+                self.add(src.off, self._low(src.off, E, V), "ptrarg %s of the call at %s" % (reg, fa(canon(off))))
                 if bank.startswith("$"):
                     bf = _bank_byte_form(E, V, b)
                     if bf is not None:
@@ -490,7 +503,7 @@ class Finder:
             if E is None:
                 continue
             what = "source" if ins.op == 0x54 else "source end"
-            self.add(x.off, ".loword(%s)" % E, "mvn %s of %s" % (what, fa(canon(off))))
+            self.add(x.off, self._low(x.off, E, V), "mvn %s of %s" % (what, fa(canon(off))))
             bf = _bank_form(E, V, src)
             if bf is not None:
                 self.add(off, "%s,$%02X0000" % (bf, ins.val & 0xFF), "mvn bank of %s" % fa(canon(off)))
@@ -546,7 +559,7 @@ class Finder:
             return
         E, V = target_expr(p, o)
         if E is not None:
-            self.add(off, ".loword(%s)" % E, "ptr24 table base added to an offset, stored to [%s] (bank $%02X)" % (
+            self.add(off, self._low(off, E, V), "ptr24 table base added to an offset, stored to [%s] (bank $%02X)" % (
                 "$%04X" % cell, bank))
 
     def ptr_cells(self):
@@ -624,7 +637,7 @@ class Finder:
                         if o is not None and p.kind[o] == 0:
                             E, V = target_expr(p, o)
                             if E is not None:
-                                self.add(off, ".loword(%s)" % E, "xptr adc base, then the index of %s" % fa(canon(ib[1])))
+                                self.add(off, self._low(off, E, V), "xptr adc base, then the index of %s" % fa(canon(ib[1])))
                                 continue
                 if not ins.m:
                     self._adc_base_cell(off, ins, uses)
@@ -641,7 +654,7 @@ class Finder:
                     if o is not None:
                         E, V = target_expr(p, o)
                         if E is not None:
-                            self.add(off, ".loword(%s)" % E, "xptr %s holds the address, used as the index of %s" % (
+                            self.add(off, self._low(off, E, V), "xptr %s holds the address, used as the index of %s" % (
                                 reg, fa(canon(ib[1]))))
                             continue
             u = uses.get(r)
@@ -684,12 +697,12 @@ class Finder:
                     continue
                 a24 = (bank << 16) | ins.val
                 o = _is_rom_addr(p, a24)
-                if o is None:
-                    continue
+                if o is None or self.told.get(off, o) != o:
+                    continue                          # a `ptrimm` line names another bank: the store found is not of this pointer
                 E, V = target_expr(p, o)
                 if E is None:
                     continue
-                self.add(off, ".loword(%s)" % E, "ptr24 %s to %s, used by [%s]" % (
+                self.add(off, self._low(off, E, V), "ptr24 %s to %s, used by [%s]" % (
                     "base (+ADC offset)" if based else "low word", fa(canon(off)), "$%04X" % cell))
                 bf = _bank_byte_form(E, V, bval) if bsite is not None else None
                 if bf is not None:
@@ -708,7 +721,7 @@ class Finder:
                 E, V = target_expr(p, o)
                 if E is None:
                     continue
-                self.add(off, ".loword(%s)" % E, "ptr16 stored to $%04X, used as (%s) at a known data bank" % (cell, "$%04X" % cell))
+                self.add(off, self._low(off, E, V), "ptr16 stored to $%04X, used as (%s) at a known data bank" % (cell, "$%04X" % cell))
 
     def _leaves(self, q, r, cell):
         """Can the value that the instruction at q stores in `cell` be there when code outside the routine r runs?
@@ -792,7 +805,7 @@ class Finder:
             E, V = target_expr(p, o)
             if E is None:
                 continue
-            self.add(off, ".loword(%s)" % E, "xcell stored to $%04X, which indexes %s" % (cell, fa(canon(site))))
+            self.add(off, self._low(off, E, V), "xcell stored to $%04X, which indexes %s" % (cell, fa(canon(site))))
 
     def ybases(self):
         """`ldy #imm / lda [cell],y` where the long pointer in `cell` holds only a computed offset (its low
@@ -849,7 +862,7 @@ class Finder:
             E, V = target_expr(p, o)
             if E is None:
                 continue
-            self.add(off, ".loword(%s)" % E, "ybase table base in Y, [$%04X] holds an offset (bank $%02X)" % (c, b))
+            self.add(off, self._low(off, E, V), "ybase table base in Y, [$%04X] holds an offset (bank $%02X)" % (c, b))
 
     def retptrs(self):
         """`lda #imm / [clc|sec] / rts` returning an address in the code's bank inside a range of the
@@ -889,7 +902,7 @@ class Finder:
             E, V = target_expr(p, o)
             if E is None:
                 continue
-            self.add(off, ".loword(%s)" % E, "retptr returned address of a labelled codec object")
+            self.add(off, self._low(off, E, V), "retptr returned address of a labelled codec object")
 
     def _cell_bank(self, r, cell, kinds):
         """Bank a pointer in `cell` points into, from its uses in routine r, or None."""
@@ -1194,20 +1207,27 @@ class Finder:
         return found if found else (None, None, None)
 
 
+def romread_lines(path):
+    """The lines of a ROM read log of the emulator (NAME.romread.tsv), and of the one beside it for the SA-1 (NAME.sa1.romread.tsv)."""
+    second = path[:-len(".romread.tsv")] + ".sa1.romread.tsv" if path.endswith(".romread.tsv") else ""
+    for p in [path] + [second] * os.path.isfile(second):
+        with open(p, encoding="utf-8") as f:
+            yield from f
+
+
 def load_romread(path):
     """Emulator ROM read log (tools/emu, NAME.romread.tsv): canonical pc -> [(lo, hi)] of ROM addresses."""
     out = collections.defaultdict(list)
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("#"):
-                continue
-            pc, _w, rng = line.rstrip("\n").split("\t")
-            o = to_off(int(pc, 16))
-            if o is None:
-                continue
-            for r in rng.split(","):
-                lo, hi = (int(v, 16) for v in r.split("-"))
-                out[canon(o)].append((lo, hi))
+    for line in romread_lines(path):
+        if line.startswith("#"):
+            continue
+        pc, _w, rng = line.rstrip("\n").split("\t")
+        o = to_off(int(pc, 16))
+        if o is None:
+            continue
+        for r in rng.split(","):
+            lo, hi = (int(v, 16) for v in r.split("-"))
+            out[canon(o)].append((lo, hi))
     return out
 
 

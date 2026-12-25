@@ -82,7 +82,7 @@ def program():
     labels = {o: NS(off=o, text=t, name=t) for (o, t) in ((A, "CodeA"), (B, "TableB"), (C, "CodeC"))}
     p = NS(img=img, n=M.size + 5, insn=insn, insn_offs=sorted(insn), labels=labels, immptr={}, neg_index=[], table_at={},
            label_by_name={lab.name: lab for lab in labels.values()}, cheap_names={},
-           value=lambda o: canon(o), run_bank=lambda o: canon(o) >> 16, scope_of=lambda o: None, region_of=lambda o: 0,
+           value=lambda o: canon(o), run_bank=lambda o: canon(o) >> 16, ptr_bank=lambda args, o: int(args["bank"], 16) if "bank" in args else canon(o) >> 16, scope_of=lambda o: None, region_of=lambda o: 0,
            mem_address=lambda i: ((0xC10000 | i.val, False) if i.op == 0xBD else (i.val, True)),
            db=NS(operands=ops, consts={}),
            datadefs=[NS(args={"_off": B, "_end": B + 4, "_size": 2, "_ents": [C, A], "bank": "C1"})],

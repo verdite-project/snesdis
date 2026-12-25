@@ -18,7 +18,7 @@ WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 import re
 
 from snesdis import c816
-from snesdis.model import packed, services
+from snesdis.model import packed, services, views
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, OPLEN, TERMINATORS, COND_BRANCH, to_off, canon, fa
 from snesdis.mapping import M
@@ -418,6 +418,13 @@ class Program:
                         self.override_sites.setdefault(o, []).append(site)
 
     # ------------------------------------------------------------------ references
+    def ptr_bank(self, args, off):
+        """The bank of the 16-bit pointers of a data line. Without `bank=` that of the program; for the vectors of an SA-1 cartridge
+        bank $00, which shows them at another address."""
+        if "bank" in args:
+            return int(args["bank"], 16)
+        return 0 if M.mode == "sa1" and M.header + 0x20 <= off < M.header + 0x40 else self.run_bank(off)
+
     def run_bank(self, off):
         r = self.region_of(off)
         return (off + r.delta) >> 16
@@ -605,7 +612,7 @@ class Program:
                 continue
             ins = self.insn[s]
             if OPS[ins.op][1] not in ("im", "ix") or ins.ln != 3 or self.value(t) is None \
-                    or ins.val != (self.value(t) - ip.minus1 & 0xFFFF):
+                    or views.word("", self.value(t), ins.val, ip.minus1) is None:
                 self.problem("error", "immptr %s does not match the instruction" % fa(ip.site))
                 continue
             self.immptr[s] = t
@@ -669,7 +676,7 @@ class Program:
             ents = None
             if d.type in ("ptr16", "ptr24"):
                 try:
-                    bank = int(d.args["bank"], 16) if "bank" in d.args else (o + reg.delta) >> 16
+                    bank = self.ptr_bank(d.args, o)
                 except ValueError:
                     self.problem("error", "data %s: bad bank" % fa(d.start), d.file, d.line)
                     continue
@@ -1117,7 +1124,7 @@ class Program:
                     tab[o + i * tb.size] = (tb.size, t, tb.bank, tb.minus1)
             for d in self.datadefs:
                 if d.args["_ents"] is not None:
-                    bank = int(d.args["bank"], 16) if "bank" in d.args else self.run_bank(d.args["_off"])
+                    bank = self.ptr_bank(d.args, d.args["_off"])
                     for i, t in enumerate(d.args["_ents"]):
                         tab[d.args["_off"] + i * d.args["_size"]] = (d.args["_size"], t, bank, 0)
         e = tab.get(off)

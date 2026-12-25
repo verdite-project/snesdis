@@ -27,6 +27,9 @@ code this input ran and for nothing else. A job starts from a state: what work R
 origin, so an address that was loaded by then is not reported. A missing `unit` (a table reached from its neighbour's address) shows
 only with --moved, and only where that build moved the two apart: give it the padded and the rotated one.
 
+On an SA-1 cartridge both processors are followed, and I-RAM and BW-RAM as well as work RAM; the addresses written to the
+vector registers ($2203-2208, $220C-220F) and to its own DMA count as used.
+
 `ramptr.tsv` in the output folder lists the work RAM that held addresses, for `wramptr.py decl --seen`.
 `db/audit_ok.txt` holds findings that were looked at and need nothing: `<address> <reason>`, the address
 of the ROM byte or of the instruction as printed.
@@ -47,6 +50,7 @@ import sys
 
 from snesdis import profile
 from snesdis.cli import command
+from snesdis.emu import ram
 from snesdis.emu.env import M, P, ROM, ROOT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -118,12 +122,14 @@ def write_config(path, rom, known, builds=()):
     vec = [int.from_bytes(rom[i:i + 2], "little") for i in (M.rom_off(a) for a in (0xFFEA, 0xFFEE, 0xFFE4, 0xFFE6, 0xFFFA, 0xFFFE))]
     # the first is the NMI: it counts the frames. An address of 0 counts too: a handler can stand at the start of RAM
     with open(path, "wb") as f:
-        f.write(b"ORG1" + struct.pack("<I", len(rom)))
+        f.write((b"ORG2" if M.mode == "sa1" else b"ORG1") + struct.pack("<I", len(rom)))
         f.write(struct.pack("<2048I", *[NONE if p is None else p for p in pages]))
         f.write(bytes(ops.index(mn) + 1 if mn in ops else 0 for mn, _ in OPS))
         f.write(bytes(MODES[mode] for _, mode in OPS))
         f.write(struct.pack("<I%dI" % len(vec), len(vec), *vec))
         f.write(struct.pack("<I", bank_shift()))
+        if M.mode == "sa1":
+            f.write(struct.pack("<I", M.sram_size))
         f.write(bytes(rom) + bytes(known))
         f.write(struct.pack("<I", len(builds)))
         for image, to in builds:
@@ -132,7 +138,7 @@ def write_config(path, rom, known, builds=()):
 
 def read_result(path):
     """-> (header {name: number}, {file offset: (width bits, instruction before)}, [Find],
-    {(work RAM offset, bank) that held an address})"""
+    {(offset in the RAM (ram.py), bank) that held an address})"""
     ran, finds, held = {}, [], set()
     with open(path, encoding="ascii") as f:
         t = f.readline().lstrip("#").split()
@@ -176,7 +182,7 @@ class _Pipe:
         self.pipe = pipe
 
     def begin(self, m, _emulation):
-        m.trace_options(FORMAT)
+        m.trace_both(FORMAT, "[P,2h] [SP,4h]")
         m.dll.StartLogTraceToFile(self.pipe.encode("ascii"))
         m._trace_on = True
 
@@ -663,7 +669,7 @@ def main(argv=None):
             f.writelines(s + "\n" for s in seeds)
     with open(os.path.join(a.out, "ramptr.tsv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("# work RAM that held an address of this bank (`wramptr.py decl --seen`)\n")
-        f.writelines("%05X\t%02X\n" % c for c in sorted(held))
+        f.writelines("%s\t%02X\n" % (ram.show(o), b) for o, b in sorted(held))
     print("%d instructions followed in %d run(s), %d places in the ROM; loads from work RAM that did not agree: %d of %d" % (
         head["rows"], len(outs), len(ran), head["mismatch"], head["loads"]))
     if head["full"]:

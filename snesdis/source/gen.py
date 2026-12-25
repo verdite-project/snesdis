@@ -12,7 +12,7 @@ import os
 import re
 
 from snesdis import c816
-from snesdis.model import packed, services
+from snesdis.model import packed, services, views
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, to_off, canon, fa
 from snesdis.mapping import M
@@ -44,6 +44,8 @@ def long_form(E, V, P):
     parentheses when it is compound: `&` binds tighter than `+` in ca65."""
     if V == P:
         return E
+    if views.is_low(P) and M.rom_off(P) == M.rom_off(V):
+        return views.low_text(E)
     if not E.replace("_", "").replace(":", "").isalnum():
         E = "(%s)" % E
     if (V | 0xC00000) == P:
@@ -90,7 +92,7 @@ MIRROR_NOTE["exhirom"] = MIRROR_NOTE["hirom"][:1] + [
 
 
 MIRROR_NOTE["sa1"] = MIRROR_NOTE["hirom"][:1] + [
-    "; visible in 32 KB pieces in the upper halves of banks $00-$3F and $80-$BF, at another place in the bank."]
+    "; visible in 32 KB pieces in the upper halves of banks $00-$3F and $80-$BF, at another place in the bank:"] + views.NOTE
 
 
 def _hex(v, digits):
@@ -1522,10 +1524,10 @@ class Generator:
             t = p.immptr.get(ins.off)
             if t is not None:
                 rt = p.ref_text(t, ins.off)
-                if rt is not None and (rt[1] & 0xFFFF) == P:
-                    return ".loword(%s)" % rt[0], True
-                if rt is not None and (rt[1] - 1 & 0xFFFF) == P:        # what an RTS takes
-                    return ".loword(%s-1)" % rt[0], True
+                for less in (0, 1) if rt is not None else ():           # 1: what an RTS takes
+                    text = views.word(rt[0], rt[1], P, less)
+                    if text is not None:
+                        return text, True
             return _hex(P, 2 * (ins.ln - 1)), False
         if mode == "i8":
             return _hex(P, 2), False
@@ -1595,6 +1597,8 @@ class Generator:
                     return E, True
                 if mode in ("ai", "axi", "ail") and (V & 0xFFFF) == P:
                     return ".loword(%s)" % E, True
+                if mode in ABS_MODES and views.word(E, V, P) is not None:       # the other view of an SA-1 cartridge
+                    return views.word(E, V, P), True
                 if mode in LONG_MODES:
                     f = long_form(E, V, P)
                     if f is not None:
@@ -1644,7 +1648,18 @@ class Generator:
             self.sym_sites.add(ins.off)
         if ins.op in (0x20, 0x4C, 0x22, 0x5C, 0xF4):
             return "%s %s" % (mn, e)
+        if mode == "rl" and self._far_apart(ins.off, ins.tgt):
+            # in a moved ROM: round the end of the bank it reaches every place of it, but ld65 takes no distance over 32 KB
+            return ".byte $%02X    ; %s %s\n    .word .loword(%s-*-2)" % (ins.op, mn, e, e)
         return "%s %s" % (mn, self.FORMS[mode] % e)
+
+    def _far_apart(self, off, target):
+        """Can --shift, --mod or --move bring these two places of one bank more than 32 KB apart?"""
+        if target is None or not (self.shift or self.mod is not None or self.moves):
+            return False
+        regs = [self.p.region_of(o) for o in (off, target)]
+        both = [a for a in self.areas if any(r in a[5] for r in regs)]
+        return bool(both) and max(a[1] + a[2] for a in both) - min(a[1] for a in both) > 0x7F00
 
     # ------------------------------------------------------------------ comments
     def _comment(self, addr, tag):
@@ -1829,8 +1844,8 @@ class Generator:
                 rt = p.ref_text(t, o)
                 if rt is not None:
                     E, V = rt
-                    if size == 2 and (V - minus1) & 0xFFFF == v:
-                        text = "    .addr .loword(%s%s)" % (E, "-1" if minus1 else "")
+                    if size == 2 and views.word(E, V, v, minus1) is not None:
+                        text = "    .addr " + views.word(E, V, v, minus1)
                     elif size == 3:
                         f = long_form(E, V, v + minus1)
                         if f is not None:
@@ -1973,8 +1988,8 @@ class Generator:
         text = None
         if rt is not None:
             E, V = rt
-            if size == 2 and (V & 0xFFFF) == (a24 & 0xFFFF):
-                text = "    .addr .loword(%s)" % E
+            if size == 2 and views.word(E, V, a24 & 0xFFFF) is not None:
+                text = "    .addr " + views.word(E, V, a24 & 0xFFFF)
             elif size == 3:
                 text = far_statement(self.p.packed.get(o), E, V, a24, int.from_bytes(self.p.img[o:o + 3], "little"))
         if text is None:

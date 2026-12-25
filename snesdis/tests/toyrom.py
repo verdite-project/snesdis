@@ -160,6 +160,101 @@ C2:0000-C3:0000 data data/bank2.s
 C3:0000-C4:0000 data data/bank3.s
 """
 
+# an SA-1 cartridge: banks C0-C1, the vectors at C0:7FE0, which bank $00 shows at $FFE0. It has C0:0000 at $00:8000.
+SA1_SOURCE = r"""
+.p816
+.smart -
+.define LOW(addr) .loword(addr) & $7FFF | $8000
+.segment "LOW0"                                     ; C0:0000
+stop:   bra stop                                    ; the BRK vector
+main:   rep #$30
+.a16
+.i16
+        ldx #$1FFF
+        txs
+        lda #$0000
+        tcd
+        ldx #$2200
+        lda #LOW start2                             ; where the SA-1 starts, in bank $00
+        sta $03,x
+        lda #$0008                                  ; its NMI: a JML in I-RAM
+        sta $05,x
+        lda #.loword(nmi2)
+        sta a:$3009
+        ldx #.loword(nmi)                           ; the NMI vector is $0008 in RAM: another JML
+        stx $09
+        sep #$20
+.a8
+        lda #$5C
+        sta $08
+        sta a:$3008
+        lda #^nmi
+        sta $0A + 1
+        lda #^nmi2
+        sta a:$300B
+        lda f:$008000 | .loword(word)               ; C0:0000 and up through bank $00
+        jml high
+        .byte $60
+nmi:    rep #$20
+.a16
+        pha
+        pla
+        rti
+back:   bra back
+word:   .word $1234
+        .res 16, $12
+
+.segment "HEAD"                                     ; C0:7F90
+reset:  sei
+        clc
+        xce
+        jml main
+        .res 9, $FF
+start2: sei                                         ; C0:7FA0
+        clc
+        xce
+        jml main2
+        .res 25, $FF
+        .byte "TOOLKIT SA-1 GAME    "
+        .byte $23, $35, $07, $03, $01, $00, $00
+        .word $FFFF, $0000
+        .word 0, 0, LOW stop, LOW stop, 0, $0008, 0, $000C
+        .word 0, 0, 0, 0, 0, $0008, LOW reset, $000C
+
+.segment "HIGH0"                                    ; C0:8000
+.a8
+high:   lda #$01
+        .res 12, $EA
+        brl back
+        .byte $60
+main2:  sep #$20
+.a8
+@loop:  lda $10
+        bra @loop
+nmi2:   rep #$20
+.a16
+        inc $10
+        rti
+        .res $5000, $11
+"""
+SA1_CONFIG = """
+MEMORY {
+  L0: start=$C00000, size=$7F90, fill=yes, fillval=$FF;
+  MH: start=$C07F90, size=$70, fill=yes, fillval=$FF;
+  M0: start=$C08000, size=$8000, fill=yes, fillval=$FF;
+  M1: start=$C10000, size=$10000, fill=yes, fillval=$FF;
+}
+SEGMENTS { LOW0: load=L0, type=ro; HEAD: load=MH, type=ro; HIGH0: load=M0, type=ro; B1: load=M1, type=ro, optional=yes; }
+"""
+SA1_PROFILE = PROFILE.replace("lorom", "sa1").replace("[0x00]", "[]").replace("expand = 0x40000\n", "")
+SA1_MODULES = """
+C0:0000-C0:7F90 main main/low0.s
+C0:7F90-C0:8000 main main/header.s fixed
+C0:8000-C1:0000 main main/high0.s
+C1:0000-C2:0000 data data/bank1.s
+"""
+MAPS = {"lorom": (CONFIG, PROFILE, MODULES), "hirom": (HIROM_CONFIG, HIROM_PROFILE, HIROM_MODULES), "sa1": (SA1_CONFIG, SA1_PROFILE, SA1_MODULES)}
+
 
 def have_toolchain():
     return toolchain.is_ready()
@@ -238,13 +333,14 @@ def remove(folder):
 class Game:
     """A temporary game root with the made-up ROM; run(command, *args) -> (exit code, text)."""
 
-    def __init__(self, seeds=(), ram=(), source=SOURCE, profile="", modules="", files={}, hirom=False):
+    def __init__(self, seeds=(), ram=(), source=SOURCE, profile="", modules="", files={}, hirom=False, mode=None):
         self.dir = tempfile.TemporaryDirectory(prefix="toygame")
         self.root = self.dir.name
-        self.rom, self.names = assemble(self.root, source, HIROM_CONFIG if hirom else CONFIG)
+        config, about, regions = MAPS[mode or ("hirom" if hirom else "lorom")]
+        self.rom, self.names = assemble(self.root, source, config)
         self.write("toy-original.sfc", self.rom)
-        self.write("game.toml", (HIROM_PROFILE if hirom else PROFILE) % hashlib.sha1(self.rom).hexdigest() + profile)
-        self.write("db/modules.txt", (HIROM_MODULES if hirom else MODULES) + modules)
+        self.write("game.toml", about % hashlib.sha1(self.rom).hexdigest() + profile)
+        self.write("db/modules.txt", regions + modules)
         self.write("db/seeds.txt", "\n".join(seeds) + "\n")
         for rel, text in files.items():
             self.write(rel, text)

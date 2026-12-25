@@ -27,8 +27,14 @@ DIR defaults to build/emu/coverage. Finding kinds:
     ijmp         target of an indirect jump/call, with the entry M/X, D, DB seen there
     rjmp         RTS/RTL used as a jump
     confirm      heuristic (tier 2/3) database range with executed bytes
+
+On an SA-1 cartridge both processors count. A finding that only the SA-1 or both of them made says so at its end, an entry
+of the SA-1 has `sa1` in the column `how`, and one more section and file say which processor ran what:
+
+    DIR/cpu.tsv          first address, last address, main / SA-1 / both, instructions
 """
 import bisect
+import collections
 import os
 import sys
 
@@ -36,12 +42,40 @@ import numpy as np
 
 from snesdis import cli
 from snesdis.emu import coverage
-from snesdis.emu.coverage import canon, rom_offset
+from snesdis.emu.coverage import canon
 from snesdis.emu.env import M, P
 
 M_IMM = {0x09, 0x29, 0x49, 0x69, 0x89, 0xA9, 0xC9, 0xE9}
 X_IMM = {0xA0, 0xA2, 0xC0, 0xE0}
 IJ_NAMES = {0x6C: "JMP (a)", 0x7C: "JMP (a,X)", 0xDC: "JML [a]", 0xFC: "JSR (a,X)"}
+
+
+SECOND = 1 << 24                                     # in the key of a record: the SA-1 made it
+
+
+def rom_offset(a):
+    return coverage.rom_offset(a & 0xFFFFFF)
+
+
+def records(cov):
+    """{address: Seen}, those of the SA-1 with SECOND in the address"""
+    if cov.sa1 is None:
+        return cov.recs
+    return {**cov.recs, **{a | SECOND: r for a, r in cov.sa1.recs.items()}}
+
+
+def rows(cov):
+    return cov.acc.rows + (cov.sa1.acc.rows if cov.sa1 else 0)
+
+
+def romread(cov):
+    return np.concatenate((cov.acc.romread, cov.sa1.acc.romread)) if cov.sa1 else cov.acc.romread
+
+
+def who(keys):
+    """The end of a line about what these records did."""
+    n = len({a & SECOND for a in keys})
+    return "" if not any(a & SECOND for a in keys) else " (SA-1)" if n == 1 else " (both processors)"
 
 
 def _ranges(sorted_ints, gap=1):
@@ -143,7 +177,7 @@ class Static:
 def executed_map(cov):
     """uint8[ROM size]: 1 instruction start, 2 operand byte."""
     k = np.zeros(M.size, dtype=np.uint8)
-    for a, r in cov.recs.items():
+    for a, r in records(cov).items():
         o = rom_offset(a)
         if o is None or not r.bytes:
             continue
@@ -155,7 +189,7 @@ def executed_map(cov):
 
 def romread_map(cov):
     """bool[ROM size] of bytes read through a memory operand, and {offset: [reader pcs]} lazily."""
-    rr = cov.acc.romread
+    rr = romread(cov)
     m = np.zeros(M.size, dtype=bool)
     if rr.size:
         off = (rr >> np.uint64(26)).astype(np.int64)
@@ -167,7 +201,7 @@ def romread_map(cov):
 
 
 def readers_of(cov, lo, hi):
-    rr = cov.acc.romread
+    rr = romread(cov)
     if not rr.size:
         return []
     off = (rr >> np.uint64(26)).astype(np.int64)
@@ -224,10 +258,10 @@ def main(argv=None):
         md_ = S.module_of(o)
         notcode_bytes.setdefault(md_, [0, 0])[0 if exL[o] else 1] += 1
     P("Runtime coverage vs the database code map (db/modules/*/code.txt)")
-    P("  legit set:  %s  (%d trace rows, %d executed addresses)" % (os.path.basename(coverage.MERGED), legit.acc.rows, len(legit.recs)))
+    P("  legit set:  %s  (%d trace rows, %d executed addresses)" % (os.path.basename(coverage.MERGED), rows(legit), len(records(legit))))
     if os.path.exists(coverage.MERGED_FORCED):
         f_ = coverage.load(coverage.MERGED_FORCED)
-        P("  forced set: %s  (%d trace rows, %d executed addresses)" % (os.path.basename(coverage.MERGED_FORCED), f_.acc.rows, len(f_.recs)))
+        P("  forced set: %s  (%d trace rows, %d executed addresses)" % (os.path.basename(coverage.MERGED_FORCED), rows(f_), len(records(f_))))
     P()
     P("== code bytes per module: database (by tier) vs executed (L = legit set, A = legit+forced) ==")
     hdr = "%-11s %7s %7s %6s %6s | %7s %5s | %7s %5s | t1 L%%  t2 L/A    t3 L/A    | exec-not-code L/F"
@@ -258,6 +292,21 @@ def main(argv=None):
         tot[1][2], tot[2][2], tot[1][3], tot[2][3], tnc[0], tnc[1]))
     P()
 
+    if both.sa1:
+        parts = coverage.processors(both)
+        with open(os.path.join(out_dir, "cpu.tsv"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("#first\tlast\tprocessor\tinstructions\n")
+            f.writelines("%06X\t%06X\t%s\t%d\n" % p for p in parts)
+        per = {m: collections.Counter() for m in mods}
+        for lo, _hi, cpu, n in parts:
+            per.setdefault(S.module_of(coverage.rom_offset(lo)), collections.Counter())[cpu] += n
+        P("== which processor ran it: instructions (ranges in cpu.tsv) ==")
+        P("%-11s %7s %7s %7s" % ("module", "main", "SA-1", "both"))
+        for m, c in per.items():
+            if c:
+                P("%-11s %7d %7d %7d" % (m, c["main"], c["SA-1"], c["both"]))
+        P()
+
     # ---------------------------------------------------------------- confirmations (t2/t3 ranges executed)
     conf = []
     for lo, hi, mm, xx, t, mod in S.ranges:
@@ -270,7 +319,7 @@ def main(argv=None):
                                  "t%d %s-%s %d of %d bytes executed (legit %d)" % (t, fa(canon(lo)), fa(canon(hi - 1)), e, hi - lo, el)))
 
     # ---------------------------------------------------------------- executed instructions vs database
-    recs = both.recs
+    recs = records(both)
     by_off = {}
     for a in recs:
         o = rom_offset(a)
@@ -309,26 +358,27 @@ def main(argv=None):
         end = max(o + max(len(b) for a in by_off[o] for b in recs[a].bytes) for o in offs) - 1
         sets = "".join(sorted({setof(o) for o in offs}))
         fl = sorted({f for o in offs for a in by_off[o] for f in recs[a].flags})
-        runb = sorted({a >> 16 for o in offs for a in by_off[o]})
-        nc_ranges.append((lo, end, n, sets, fl, runb))
-        findings.append(("notcode", canon(lo), sets, "to %s, %d instructions, flags %s, run bank %s, module %s" % (
-            fa(canon(end)), n, ",".join(fl), ",".join("%02X" % b for b in runb), S.module_of(lo))))
+        runb = sorted({a >> 16 & 0xFF for o in offs for a in by_off[o]})
+        cpu = who([a for o in offs for a in by_off[o]])
+        nc_ranges.append((lo, end, n, sets, fl, runb, cpu))
+        findings.append(("notcode", canon(lo), sets, "to %s, %d instructions, flags %s, run bank %s, module %s%s" % (
+            fa(canon(end)), n, ",".join(fl), ",".join("%02X" % b for b in runb), S.module_of(lo), cpu)))
     P("-- executed, not code in the database (%d ranges) --" % len(nc_ranges))
-    for lo, end, n, sets, fl, runb in nc_ranges:
-        P("  %s-%s %4d instr  set %s  %s  run %s  %s" % (fa(canon(lo)), fa(canon(end)), n, sets, ",".join(fl),
-                                                       ",".join("%02X" % b for b in runb), S.module_of(lo)))
+    for lo, end, n, sets, fl, runb, cpu in nc_ranges:
+        P("  %s-%s %4d instr  set %s  %s  run %s  %s%s" % (fa(canon(lo)), fa(canon(end)), n, sets, ",".join(fl),
+                                                       ",".join("%02X" % b for b in runb), S.module_of(lo), cpu))
     P()
     for o in misal:
         r = recs[by_off[o][0]]
-        findings.append(("misaligned", canon(o), setof(o), "bytes %s flags %s" % (
-            "|".join(b.hex().upper() for b in r.bytes), ",".join(sorted(r.flags)))))
+        findings.append(("misaligned", canon(o), setof(o), "bytes %s flags %s%s" % (
+            "|".join(b.hex().upper() for b in r.bytes), ",".join(sorted(r.flags)), who(by_off[o]))))
     P("-- instruction starts inside a database instruction --")
     for lo, hi in _ranges(misal, gap=4):
         P("  %s-%s %d" % (fa(canon(lo)), fa(canon(hi)), sum(1 for o in misal if lo <= o <= hi)))
     P()
     for off, obs, dbs, dep, seen in flagdiff:
-        findings.append(("flags", canon(off), setof(off), "observed %s database %s%s%s" % (
-            ",".join(mxs(*s) for s in sorted(obs)), mxs(*dbs), "" if seen else " NEVER-SEEN", " len" if dep else "")))
+        findings.append(("flags", canon(off), setof(off), "observed %s database %s%s%s%s" % (
+            ",".join(mxs(*s) for s in sorted(obs)), mxs(*dbs), "" if seen else " NEVER-SEEN", " len" if dep else "", who(by_off[off]))))
     P("-- M/X differs (length-dependent or database state never seen; all in dbfindings.tsv) --")
     for off, obs, dbs, dep, seen in flagdiff:
         if dep or not seen:
@@ -365,7 +415,7 @@ def main(argv=None):
         op = r.bytes[0][0]
         operand = int.from_bytes(r.bytes[0][1:3], "little") if len(r.bytes[0]) >= 3 else None
         for t in r.ijmp:
-            tr = recs.get(t)
+            tr = recs.get(t | a & SECOND)
             to = rom_offset(t)
             dbt = ("t%d" % S.tier[to] if S.start[to] else ("in-instr" if S.tier[to] else "not-code")) if to is not None else "ram"
             fl = ",".join(sorted(tr.flags)) if tr else "-"
@@ -373,17 +423,17 @@ def main(argv=None):
             dbb = coverage._list_text(tr.db, tr.db_more, 2) if tr else "-"
             ij.append((a, op, operand, t, dbt, fl, dd, dbb))
             ao = rom_offset(a)
-            findings.append(("ijmp", a, setof(ao) if ao is not None else "?", "%s $%04X -> %06X db %s entry %s D %s DB %s" % (
-                IJ_NAMES.get(op, "%02X" % op), operand or 0, t, dbt, fl, dd, dbb)))
+            findings.append(("ijmp", a & 0xFFFFFF, setof(ao) if ao is not None else "?", "%s $%04X -> %06X db %s entry %s D %s DB %s%s" % (
+                IJ_NAMES.get(op, "%02X" % op), operand or 0, t, dbt, fl, dd, dbb, who([a]))))
     P("== indirect jumps and calls: %d sites, %d site/target pairs ==" % (len({x[0] for x in ij}), len(ij)))
     seeds = [x for x in ij if x[4] not in ("t1",)]
     P("targets that are not a tier-1 database instruction start: %d" % len(seeds))
     for x in seeds:
-        P("  %06X  from %06X %s $%04X  db %s  entry %s  D %s  DB %s" % (x[3], x[0], IJ_NAMES.get(x[1], "%02X" % x[1]), x[2] or 0, x[4], x[5], x[6], x[7]))
+        P("  %06X  from %06X %s $%04X  db %s  entry %s  D %s  DB %s%s" % (x[3], x[0] & 0xFFFFFF, IJ_NAMES.get(x[1], "%02X" % x[1]), x[2] or 0, x[4], x[5], x[6], x[7], who([x[0]])))
     P()
     rj = [(a, r) for a, r in sorted(recs.items()) if r.rjmp]
     for a, r in rj:
-        findings.append(("rjmp", a, "?", "targets " + ",".join("%06X" % t for t in r.rjmp)))
+        findings.append(("rjmp", a & 0xFFFFFF, "?", "targets " + ",".join("%06X" % t for t in r.rjmp) + who([a])))
 
     # ---------------------------------------------------------------- routine entries: D / DB
     entries = {}
@@ -395,22 +445,24 @@ def main(argv=None):
             for t in (r.ijmp if op == 0xFC else r.ea):
                 if op == 0x20:
                     t = (a & 0xFF0000) | (t & 0xFFFF)
-                entries.setdefault(t, set()).add("call")
+                entries.setdefault(t | a & SECOND, set()).add("call")
         if r.ijmp and op != 0xFC:
             for t in r.ijmp:
-                entries.setdefault(t, set()).add("ijmp")
+                entries.setdefault(t | a & SECOND, set()).add("ijmp")
     for lab_addr, lab in S.labels.items():
         kind = getattr(lab, "kind", None)
         if kind == "routine":
             o = rom_offset(lab_addr) if (lab_addr >> 16) not in (0x7E, 0x7F) else None
             hits = both.at_rom(o) if o is not None else ([recs[lab_addr]] if lab_addr in recs else [])
             for h in hits:
-                entries.setdefault(h.addr, set()).add("label")
+                entries.setdefault(h.addr | (SECOND if h.sa1 else 0), set()).add("label")
     erows = []
     for t in sorted(entries):
         r = recs.get(t)
         if r is None:
             continue
+        how = ",".join(sorted(entries[t])) + (",sa1" if t & SECOND else "")
+        t &= 0xFFFFFF
         o = rom_offset(t)
         canon_a = canon(o) if o is not None else t
         name = ""
@@ -418,7 +470,7 @@ def main(argv=None):
         if lab is not None:
             name = getattr(lab, "name", "")
         mod = S.module_of(o) if o is not None else "ram"
-        erows.append((canon_a, t, mod, name, ",".join(sorted(entries[t])), ",".join(sorted(r.flags)),
+        erows.append((canon_a, t, mod, name, how, ",".join(sorted(r.flags)),
                       coverage._list_text(r.d, r.d_more, 4), coverage._list_text(r.db, r.db_more, 2), r.count))
     with open(os.path.join(out_dir, "entries.tsv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("#canonical\trun\tmodule\tname\thow\tflags\td\tdb\tcount\n")
@@ -458,7 +510,7 @@ def write_findings(path, reach, S, mdrows, tot, tnc, conf, nc_ranges, misal, fla
     A("Full lists: `build/emu/coverage/dbfindings.tsv` and `entries.tsv` (regenerate with the command above).")
     A("")
     A("Coverage: legit %d trace rows, %d executed addresses; legit+forced %d rows, %d addresses." % (
-        legit.acc.rows, len(legit.recs), both.acc.rows, len(both.recs)))
+        rows(legit), len(records(legit)), rows(both), len(records(both))))
     A("")
     if reach and os.path.exists(reach):
         A(open(reach, encoding="utf-8").read().rstrip())
@@ -497,9 +549,9 @@ def write_findings(path, reach, S, mdrows, tot, tnc, conf, nc_ranges, misal, fla
     A("the listed flags.")
     A("")
     A("```")
-    for lo, end, n, sets, fl, runb in nc_ranges:
-        A("%s-%s %4d %-2s %-12s run %-6s %s" % (fa(canon(lo)), fa(canon(end)), n, sets, ",".join(fl),
-                                              ",".join("%02X" % b for b in runb), S.module_of(lo)))
+    for lo, end, n, sets, fl, runb, cpu in nc_ranges:
+        A("%s-%s %4d %-2s %-12s run %-6s %s%s" % (fa(canon(lo)), fa(canon(end)), n, sets, ",".join(fl),
+                                              ",".join("%02X" % b for b in runb), S.module_of(lo), cpu))
     A("```")
     A("")
     A("Instruction starts inside a database instruction (the database decodes these bytes as an operand): %d." % len(misal))
@@ -555,14 +607,14 @@ def write_findings(path, reach, S, mdrows, tot, tnc, conf, nc_ranges, misal, fla
     A("")
     A("```")
     for a, op, operand, t, dbt, fl, dd, dbb in ij:
-        A("%06X %-9s $%04X -> %06X %-8s %-10s D %-14s DB %s" % (a, IJ_NAMES.get(op, "%02X" % op), operand or 0, t, dbt, fl, dd, dbb))
+        A("%06X %-9s $%04X -> %06X %-8s %-10s D %-14s DB %s%s" % (a & 0xFFFFFF, IJ_NAMES.get(op, "%02X" % op), operand or 0, t, dbt, fl, dd, dbb, who([a])))
     A("```")
     A("")
     A("RTS/RTL used as jumps (%d sites):" % len(rj))
     A("")
     A("```")
     for a, r in rj:
-        A("%06X %s -> %s" % (a, "RTL" if r.bytes and r.bytes[0][0] == 0x6B else "RTS", ",".join("%06X" % t for t in r.rjmp[:24]) +
+        A("%06X %s -> %s" % (a & 0xFFFFFF, "RTL" if r.bytes and r.bytes[0][0] == 0x6B else "RTS", ",".join("%06X" % t for t in r.rjmp[:24]) +
                            (" ..." if len(r.rjmp) > 24 else "")))
     A("```")
     A("")

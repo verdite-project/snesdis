@@ -1,6 +1,6 @@
 """new.py -- start a game: everything up to the first byte-identical build.
 
-    python -m snesdis new ROM DIR [--name NAME] [--title TITLE] [--map hirom|lorom|exhirom] [--no-build] [--url URL]
+    python -m snesdis new ROM DIR [--name NAME] [--title TITLE] [--map hirom|lorom|exhirom|sa1] [--no-build] [--url URL]
 
 Reads the cartridge header of ROM and writes in DIR (new or empty): the profile (game.toml), a module
 map with one or two files per bank, seeds for the interrupt vectors, a Makefile, a README, a
@@ -12,12 +12,13 @@ the toolkit when it is there, otherwise fetched) and builds: the result must be 
 At that point the source is one block of bytes per file; tracing (`python tools/dis/trace.py
 --set-run`) turns them into code.
 
-A ROM with a 512-byte copier header, a coprocessor, or a header that fits no map is refused with the
+A ROM with a 512-byte copier header, a coprocessor other than the SA-1, or a header that fits no map is refused with the
 reason; --map says which map it is when the header is wrong.
 """
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,37 @@ def vectors(rom, m):
     return out
 
 
+def ram_vectors(rom, m):
+    """{address: [names of its vectors]} of the vectors that point into work RAM."""
+    out = {}
+    for name, a in VECTORS:
+        v = word(rom, m.rom_off(a))
+        if 0 < v < 0x2000:
+            out.setdefault(v, []).append(name)
+    return out
+
+
+# LDA / LDX / LDY #$8000 or more, then its store to $2203 or to a place behind X
+STARTS = re.compile(rb"(?s)(?:\xA9|\xA2(?=..\x8E)|\xA0(?=..\x8C)).[\x80-\xFF]([\x8C-\x8E]\x03\x22|\x8F\x03\x22\x00|\x95.|\x9D.\x00)")
+
+
+def sa1_starts(rom, m):
+    """Start addresses of the SA-1: 16-bit constants that the program stores to $2203, straight or through an index register
+    that holds the address of a register block. -> sorted addresses in bank $00"""
+    out = set()
+    for found in STARTS.finditer(rom):
+        i, v, store = found.start(), word(rom, found.start() + 1), found.group(1)
+        if store[0] in (0x95, 0x9D):                        # STA $03,X behind LDX #$2200
+            at = rom.rfind(b"\xA2", max(0, i - 24), i)
+            while at >= 0 and word(rom, at + 1) + store[1] != 0x2203:
+                at = rom.rfind(b"\xA2", max(0, i - 24), at)
+            if at < 0:
+                continue
+        if v < 0xFFC0 and rom[m.rom_off(v)] not in (0x00, 0xFF):
+            out.add(v)
+    return sorted(out)
+
+
 def is_code(first, stops):
     """A vector that points at $FF, or at STP in a game where STP is an instruction, shows nothing about code."""
     return first != 0xFF and (first != 0xDB or stops)
@@ -138,7 +170,7 @@ def module_map(m, size):
             out.append("%s-%s  unsorted  unsorted/%s.s" % (fmt(a), fmt(end), name))
         elif m.mode == "sa1":                       # the header is in the middle of the first bank, and the code runs in $C0
             out.append("%s-%s  system  system/%s_lo.s" % (fmt(a), fmt(m.canon(m.header - 0x30)), name))
-            out.append("%s-%s  system  system/header.s  run=C0  fixed" % (fmt(m.canon(m.header - 0x30)), fmt(m.canon(off + 0x8000))))
+            out.append("%s-%s  system  system/header.s  fixed" % (fmt(m.canon(m.header - 0x30)), fmt(m.canon(off + 0x8000))))
             out.append("%s-%s  unsorted  unsorted/%s_hi.s" % (fmt(m.canon(off + 0x8000)), fmt(end), name))
             continue
         elif m.mode == "lorom":
@@ -157,7 +189,8 @@ def fmt(a):
     return "%02X:%04X" % (a >> 16, a & 0xFFFF)
 
 
-def seeds_text(vecs, stops):
+def seeds_text(vecs, stops, ram=None, second=None):
+    """ram: ram_vectors(); second: sa1_starts(), or None when there is no second processor."""
     out = ["# Where the trace starts (docs/database.md of the toolkit, \"Tracing\"): the interrupt vectors.",
            "# seed <address in the bank it runs in> <A width> <index width> <tier>",
            "# An interrupt keeps the register widths of the code it interrupts, so those of the handlers other",
@@ -167,6 +200,16 @@ def seeds_text(vecs, stops):
             out.append("seed 00:%04X %s t1      # %s" % (v, "m8 x8" if "Reset" in names else "m16 x16", ", ".join(names)))
         else:
             out.append("# 00:%04X %s: starts with $%02X, not taken for code" % (v, ", ".join(names), first))
+    if ram:
+        out.append("# These vectors point into RAM: when the program builds a JML there, its address is that of the handler")
+        for v, names in sorted(ram.items()):
+            out.append("hook $%04X m16 x16      # %s: $%04X" % (v + 1, ", ".join(names), v))
+    if second is not None:
+        out.append("# The second processor (SA-1) starts at the address that the program stores to $2203, in bank $00")
+        for v in second:
+            out.append("seed 00:%04X m8 x8 t1      # SA-1 reset" % v)
+        if not second:
+            out.append("# No constant that is stored there was found. When you know the address: seed 00:XXXX m8 x8 t1")
     return "\n".join(out) + "\n"
 
 
@@ -220,7 +263,7 @@ def create(rom_path, root, name=None, title=None, mode=None, url=link.URL):
         text = text.replace("\n\n[run]", "\nheader_check = false        # the header names another map\n\n[run]", 1)
     write(root, "game.toml", text)
     write(root, "db/modules.txt", module_map(m, len(rom)))
-    write(root, "db/seeds.txt", seeds_text(vecs, stops))
+    write(root, "db/seeds.txt", seeds_text(vecs, stops, ram_vectors(rom, m), sa1_starts(rom, m) if mode == "sa1" else None))
     labels, data = handler_texts(rom, m, vecs, stops)
     write(root, "db/modules/system/labels.txt", labels)
     write(root, "db/modules/system/data.txt", data)

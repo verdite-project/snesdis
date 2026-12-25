@@ -18,7 +18,12 @@ With a moved build, every address made of parts the database does know is also w
 build: it has to reach the same byte there. If not, a table was cut (`apart`). A block that DMA reads has to be in one piece.
 
 It is an account, not an emulation: values come from the trace, and only work RAM is kept beside it.
-Loads from work RAM are compared with that copy; "mismatch" in the output counts where they differ. */
+Loads from work RAM are compared with that copy; "mismatch" in the output counts where they differ.
+
+A cartridge with an SA-1 has "ORG2" and one more u32 behind the bank shift, the size of its BW-RAM. Its trace holds the
+rows of both processors, those of the SA-1 with a `+` in column 22. Each has registers of its own; the RAM is one: work RAM,
+then the 2 KB of I-RAM, then BW-RAM. The rows are worked through in the order they came, but each needs the next one of its
+processor, so they wait in a queue. An interrupt is known by the stack, since its vector may be in a register. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +52,7 @@ typedef struct { u32 org, by, sub; u16 subv; u8 k, arith, bank, subk; } Cell;
     /* org: file offset; by: the instruction that read it; bank: see CONFIG; sub: the place of a word of $100 or more that was
        subtracted from it, with its value and k (subk 0: none): the rest may be a distance and no address any more */
 
-typedef struct { u32 pc; u8 b[4]; int n; u8 p, db; u16 s, d, a, x, y; int has_ea; u32 ea; } Row;
+typedef struct { u32 pc; u8 b[4]; int n; u8 p, db; u16 s, d, a, x, y; int has_ea; u32 ea; int sa1; } Row;
 
 /* use of an address; the order is that of audit.USES */
 enum { U_POINTER, U_INDEX, U_OPERAND, U_JUMP, U_RETURN, U_DMA, U_HDMA, U_HDMA_IND, U_MOVE, U_COMPARE, U_BANK, U_SAME, U_WRONG, U_APART,
@@ -57,9 +62,18 @@ typedef struct { u32 use, pc, org, hi, bank, by, arith, tmin, tmax, vmin, first;
 static u32 size, shift, page[2048];
 static u8 op_of[256], mode_of[256], *rom, *known;
 static u32 handlers[32], nhandlers;
-static Cell wram[0x20000], ca[2], cx[2], cy[2], cd[2], cdb, io[0x80];
-static u8 val[0x20000], held[0x20000][33], iov[0x80], exec_[1 << 23];
-static u32 wmadd, *from_, prev_pc = NONE;
+enum { WRAM = 0x20000, IRAM = 0x800, RAM = WRAM + IRAM + 0x40000 };
+static struct { Cell a[2], x[2], y[2], d[2], db; u32 prev_pc; } cpu[2] = {{.prev_pc = NONE}, {.prev_pc = NONE}};
+static int me;                              /* the processor whose instruction is worked on: 0, or 1 for the SA-1 */
+#define ca cpu[me].a
+#define cx cpu[me].x
+#define cy cpu[me].y
+#define cd cpu[me].d
+#define cdb cpu[me].db
+#define prev_pc cpu[me].prev_pc
+static Cell wram[RAM], io[0x80], sio[0x100];
+static u8 val[RAM], held[RAM][33], iov[0x80], siov[0x100], exec_[1 << 23];      /* sio, siov: $2200-22FF of an SA-1 */
+static u32 wmadd, *from_, ram_size = WRAM, bw_size; static int two;             /* two: the cartridge has an SA-1 */
 static u64 rows, loads, mismatch, nframes;
 static struct { u32 size, *to; u8 *rom; } builds[8]; static u32 nbuilds;
 static Find *finds; static u32 nfind; enum { HASH = 1 << 21 };
@@ -68,12 +82,21 @@ static int strong(Cell c) { return c.k == K_KNOWN || c.k == K_CODE; }
 
 static u32 rom_off(u32 a) { u32 p = page[(a >> 13) & 0x7FF]; return p == NONE ? NONE : p + (a & 0x1FFF); }
 static u32 ram_off(u32 a) {
-    u32 b = (a >> 16) & 0xFF;
-    if (b == 0x7E || b == 0x7F) return a & 0x1FFFF;
-    if (!(b & 0x40) && (a & 0xFFFF) < 0x2000) return a & 0x1FFF;
+    u32 b = (a >> 16) & 0xFF, lo = a & 0xFFFF;
+    if (!me && (b == 0x7E || b == 0x7F)) return a & 0x1FFFF;
+    if (!me && !(b & 0x40) && lo < 0x2000) return a & 0x1FFF;
+    if (!two) return NONE;
+    if (b >= 0x40 && b < 0x50) return bw_size ? WRAM + IRAM + ((a & 0xFFFFF) & (bw_size - 1)) : NONE;
+    if (b & 0x40) return NONE;
+    if ((me && lo < IRAM) || (lo >= 0x3000 && lo < 0x3000 + IRAM)) return WRAM + (lo & (IRAM - 1));
+    if (lo >= 0x6000 && lo < 0x8000 && bw_size) {                    /* the block chosen by $2224, for the SA-1 by $2225 */
+        u8 m = siov[me ? 0x25 : 0x24];
+        if (me && m & 0x80) return NONE;                             /* the view as single pixels */
+        return WRAM + IRAM + (((m & 0x1Fu) << 13 | (lo & 0x1FFF)) & (bw_size - 1));
+    }
     return NONE;
 }
-static int dma_reg(u32 a) { return !(a & 0x400000) && (a & 0xFF80) == 0x4300 ? (int)(a & 0x7F) : -1; }
+static int dma_reg(u32 a) { return !me && !(a & 0x400000) && (a & 0xFF80) == 0x4300 ? (int)(a & 0x7F) : -1; }
 
 static Cell get(u32 a, u32 by) {
     Cell c = none; u32 o = ram_off(a);
@@ -92,7 +115,7 @@ static int peek(u32 a) {
 /* a word of RAM that holds an address: both halves of one, side by side; held[][bank] for the report */
 static void note(u32 o) {
     Cell *l = &wram[o], *h = l + 1;
-    if (o < 0x1FFFF && l->bank >= 2 && h->bank == l->bank && h->org == l->org + 1 && l->k >= K_KNOWN && h->k == l->k)
+    if (o + 1 < ram_size && l->bank >= 2 && h->bank == l->bank && h->org == l->org + 1 && l->k >= K_KNOWN && h->k == l->k)
         held[o][l->bank >> 3] |= 1 << (l->bank & 7);
 }
 static void put(u32 a, Cell c, u8 v) {
@@ -102,6 +125,8 @@ static void put(u32 a, Cell c, u8 v) {
     a &= 0xFFFF;
     r = dma_reg(a);
     if (r >= 0) { io[r] = c; iov[r] = v; return; }
+    if (two && (a & 0xFF00) == 0x2200) { sio[a & 0xFF] = c; siov[a & 0xFF] = v; return; }
+    if (me) return;
     if (a == 0x2180) { wram[wmadd] = c; val[wmadd] = v; wmadd = (wmadd + 1) & 0x1FFFF; }
     if (a == 0x2181) wmadd = (wmadd & 0x1FF00) | v;
     if (a == 0x2182) wmadd = (wmadd & 0x100FF) | v << 8;
@@ -295,10 +320,41 @@ static void dma(const Row *r, u8 mask, int hdma) {
     }
 }
 
+/* the registers of an SA-1 that take an address: start and interrupt vectors, and the source of its own DMA */
+static void second_chip(const Row *r, u32 reg) {
+    static const u8 vectors[] = {0x04, 0x06, 0x08, 0x0D, 0x0F};      /* the upper half of each */
+    u32 i, n, src, dst, to_bw;
+    Part p;
+    for (i = 0; i < sizeof vectors; i++) if (reg == vectors[i] && siov[reg] >= 0x80) {
+        p.use = U_JUMP; p.lo = sio[reg - 1]; p.hi = sio[reg]; p.value = siov[reg - 1] | siov[reg] << 8;
+        address(r->pc, &p, 1, none, p.value);
+    }
+    to_bw = siov[0x30] & 4;
+    if ((siov[0x30] & 0xA0) != 0x80 || reg != (to_bw ? 0x37 : 0x36)) return;      /* off, or it makes tiles of a bitmap */
+    src = siov[0x32] | siov[0x33] << 8 | (u32)siov[0x34] << 16; n = siov[0x38] | siov[0x39] << 8;
+    dst = siov[0x35] | siov[0x36] << 8 | (u32)siov[0x37] << 16;
+    if (to_bw && !bw_size) return;
+    if (!(siov[0x30] & 3)) {
+        p.use = U_DMA; p.lo = sio[0x32]; p.hi = sio[0x33]; p.value = src & 0xFFFF;
+        address(r->pc, &p, 1, sio[0x34], src);
+        if (nbuilds) in_one_piece(r->pc, &p, src, n, 1);
+    }
+    for (i = 0; i < n; i++) {
+        u32 a = src + i, o = to_bw ? WRAM + IRAM + ((dst + i) & (bw_size - 1)) : WRAM + ((dst + i) & (IRAM - 1)); Cell c; u8 v;
+        if ((siov[0x30] & 3) == 1) a = 0x400000 | (a & 0xFFFFF);
+        if ((siov[0x30] & 3) == 2) a = 0x3000 | (a & (IRAM - 1));
+        c = get(a & 0xFFFFFF, r->pc); v = peek(a & 0xFFFFFF);
+        wram[o] = c; val[o] = v;
+        if (c.bank >= 2) { note(o); if (o) note(o - 1); }
+    }
+}
+
 static void store(const Row *r, u32 ea, const Cell *c, u16 v, int w) {
     int i;
     for (i = 0; i < w; i++) put(ea + i, c ? c[i] : none, v >> 8 * i);
-    if (!(ea & 0x400000))
+    if (two && !(ea & 0x400000))
+        for (i = 0; i < w; i++) if (((ea + i) & 0xFF00) == 0x2200) second_chip(r, (ea + i) & 0xFF);
+    if (!me && !(ea & 0x400000))
         for (i = 0; i < w; i++) {
             if (((ea + i) & 0xFFC0) == 0x2100 && c) shown(r->pc, c[i], 0x2100 | ((ea + i) & 0x3F), NONE);
             if (((ea + i) & 0xFFFF) == 0x420B) dma(r, v >> 8 * i, 0);
@@ -338,13 +394,51 @@ static int vector_target(u32 pc) {
     return 0;
 }
 
-static void step(const Row *r, const Row *nx) {
+/* S behind an instruction that no interrupt follows */
+static u16 stack_after(const Row *r) {
+    int a = r->p & 0x20 ? 1 : 2, x = r->p & 0x10 ? 1 : 2, n = 0;
+    switch (op_of[r->b[0]]) {
+    case O_PHA: n = -a; break;
+    case O_PHX: case O_PHY: n = -x; break;
+    case O_PLA: n = a; break;
+    case O_PLX: case O_PLY: n = x; break;
+    case O_PHB: case O_PHK: case O_PHP: n = -1; break;
+    case O_PLB: case O_PLP: n = 1; break;
+    case O_PHD: case O_PEA: case O_PEI: case O_PER: case O_JSR: n = -2; break;
+    case O_PLD: case O_RTS: n = 2; break;
+    case O_JSL: n = -3; break;
+    case O_RTL: n = 3; break;
+    case O_RTI: n = 4; break;
+    case O_TCS: return r->a;
+    case O_TXS: return r->x;
+    }
+    return r->s + n;
+}
+
+/* does an interrupt handler begin between the two? */
+static int interrupted(const Row *r, const Row *nx) {
+    return two ? nx->s == (u16)(stack_after(r) - 4) : vector_target(nx->pc);
+}
+
+/* The CPU has pushed P and the address it goes back to */
+static void enter(const Row *r, const Row *nx) {
+    /* a COP or BRK pushes the address behind its second byte, and the handler may read parameters there; for the
+       others the place is near enough: only its bank is used */
+    u8 op = r->b[0]; int soft = op == 0x00 || op == 0x02; u32 at = r->pc + (soft ? 2 : 0);
+    put(nx->s + 1, none, nx->p); put(nx->s + 2, code(at, 0), soft ? at : 0); put(nx->s + 3, code(at, 1), soft ? at >> 8 : 0);
+    put(nx->s + 4, none, at >> 16);
+    if (!me && ((nx->pc & 0x7FFFFF) == handlers[0] || (two && siov[0x09] & 0x10 && (nx->pc & 0x7FFFFF) == (siov[0x0C] | (u32)siov[0x0D] << 8)))) nframes++;
+}
+
+/* nx: the next row of the same processor. behind = 0: it has not come yet, and what needs it is left out */
+static void step(const Row *r, const Row *nx, int behind) {
     u8 op = r->b[0]; int o = op_of[op], mode = mode_of[op];
     int m8 = r->p >> 5 & 1, x8 = r->p >> 4 & 1, wa = m8 ? 1 : 2, wx = x8 ? 1 : 2, w = wa, i;
     u32 opnd = r->b[1] | r->b[2] << 8, ea = r->ea, off = rom_off(r->pc);
     int mem = mode >= M_D && mode <= M_ALX && o != O_JMP && o != O_JML && o != O_JSR && o != O_JSL && o != O_PEA && o != O_PEI;
     Cell m[2] = {none, none}, imm[3], *reg; u16 mv = 0, s = r->s;
     Part p[3];
+    int intr = behind && interrupted(r, nx), goes = behind && !intr;       /* goes: nx is where the instruction leads */
     rows++;
     if (off != NONE && off < size) {
         if (!exec_[off]) from_[off] = prev_pc;
@@ -385,7 +479,7 @@ static void step(const Row *r, const Row *nx) {
         reg = o == O_LDA ? ca : o == O_LDX ? cx : cy;
         if (o != O_LDA) reg[1] = none;
         for (i = 0; i < w; i++) reg[i] = m[i];
-        if (mem && ram_off(ea) != NONE) {
+        if (behind && mem && ram_off(ea) != NONE) {
             u16 got = o == O_LDA ? nx->a : o == O_LDX ? nx->x : nx->y;
             loads++;
             if (((got ^ mv) & (w == 1 ? 0xFF : 0xFFFF)) != 0) {
@@ -468,9 +562,9 @@ static void step(const Row *r, const Row *nx) {
         if (cell != NONE) {
             p[0].use = U_JUMP; p[0].lo = get(cell, r->pc); p[0].hi = get(cell + 1, r->pc); p[0].value = nx->pc & 0xFFFF;
             if (mode == M_AIL) bank = get(cell + 2, r->pc);
-            if (!vector_target(nx->pc)) address(r->pc, p, 1, bank, nx->pc);
+            if (goes) address(r->pc, p, 1, bank, nx->pc);
         }
-        if ((mode == M_A || mode == M_AL) && ram_off(r->pc) != NONE && !vector_target(nx->pc)) {      /* an instruction built in RAM */
+        if ((mode == M_A || mode == M_AL) && ram_off(r->pc) != NONE && goes) {      /* an instruction built in RAM */
             p[0].use = U_JUMP; p[0].lo = imm[0]; p[0].hi = imm[1]; p[0].value = opnd;
             address(r->pc, p, 1, mode == M_AL ? imm[2] : none, nx->pc);
         }
@@ -480,11 +574,11 @@ static void step(const Row *r, const Row *nx) {
         break; }
     case O_RTS: case O_RTL:
         p[0].use = U_RETURN; p[0].lo = get(s + 1, 0); p[0].hi = get(s + 2, 0); p[0].value = nx->pc & 0xFFFF;
-        if (!vector_target(nx->pc)) address(r->pc, p, 1, o == O_RTL ? get(s + 3, 0) : none, nx->pc);
+        if (goes) address(r->pc, p, 1, o == O_RTL ? get(s + 3, 0) : none, nx->pc);
         break;
     case O_RTI:                                                      /* P is on top; a handler may have put another address below it */
         p[0].use = U_RETURN; p[0].lo = get(s + 2, 0); p[0].hi = get(s + 3, 0); p[0].value = nx->pc & 0xFFFF;
-        if (!vector_target(nx->pc)) address(r->pc, p, 1, get(s + 4, 0), nx->pc);
+        if (goes) address(r->pc, p, 1, get(s + 4, 0), nx->pc);
         break;
     case O_MVN: case O_MVP: {                                        /* one row for each byte */
         u32 src = (u32)r->b[2] << 16 | r->x, dst = (u32)r->b[1] << 16 | r->y; Cell c = get(src, r->pc);
@@ -496,17 +590,34 @@ static void step(const Row *r, const Row *nx) {
         cdb = imm[0];
         break; }
     }
-    if (x8 || nx->p & 0x10) cx[1] = cy[1] = none;
+    if (x8 || (behind && nx->p & 0x10)) cx[1] = cy[1] = none;
 
-    /* an interrupt: the CPU has pushed P and the address it goes back to */
-    if (vector_target(nx->pc) && o != O_JSL && o != O_JML && o != O_JSR && o != O_JMP) {
-        /* a COP or BRK pushes the address behind its second byte, and the handler may read parameters there; for the
-           others the place is near enough: only its bank is used */
-        int soft = op == 0x00 || op == 0x02; u32 at = r->pc + (soft ? 2 : 0);
-        put(nx->s + 1, none, nx->p); put(nx->s + 2, code(at, 0), soft ? at : 0); put(nx->s + 3, code(at, 1), soft ? at >> 8 : 0);
-        put(nx->s + 4, none, at >> 16);
-        if ((nx->pc & 0x7FFFFF) == handlers[0]) nframes++;
+    if (intr && (two || (o != O_JSL && o != O_JML && o != O_JSR && o != O_JMP))) enter(r, nx);
+}
+
+/* The rows that wait for the next one of their processor, oldest first. One processor can stand still for long (WAI, a DMA) while
+   the other goes on: when the queue is full, the oldest is worked through without knowing what follows. */
+enum { QUEUE = 1 << 14 };
+static Row queue[QUEUE]; static u32 head, tail, next_[QUEUE];         /* next_: the number of the next row, NONE while there is none */
+static u32 newest[2] = {NONE, NONE}; static Row late[2]; static int is_late[2];
+static void work(void) {                                             /* the oldest row */
+    u32 k = head++ % QUEUE; Row *r = &queue[k];
+    me = r->sa1;
+    if (next_[k] != NONE) { step(r, &queue[next_[k] % QUEUE], 1); return; }
+    step(r, r, 0);
+    late[me] = *r; is_late[me] = 1; newest[me] = NONE;
+}
+static void arrive(const Row *r) {
+    int c = r->sa1;
+    if (tail - head == QUEUE) work();
+    if (is_late[c]) {
+        is_late[c] = 0; me = c;
+        if (interrupted(&late[c], r)) enter(&late[c], r);
     }
+    queue[tail % QUEUE] = *r; next_[tail % QUEUE] = NONE;
+    if (newest[c] != NONE) next_[newest[c] % QUEUE] = tail;
+    newest[c] = tail++;
+    while (head != tail && next_[head % QUEUE] != NONE) work();
 }
 
 static int hexv[256];
@@ -517,6 +628,7 @@ static void parse(const char *t, Row *r) {
     for (i = 0; i < 4; i++) { r->b[i] = t[8 + 3 * i] == ' ' ? 0 : hex(t + 8 + 3 * i, 2); if (t[8 + 3 * i] != ' ') r->n = i + 1; }
     r->p = hex(t + 20, 2); r->s = hex(t + 23, 4); r->d = hex(t + 28, 4); r->db = hex(t + 33, 2);
     r->a = hex(t + 36, 4); r->x = hex(t + 41, 4); r->y = hex(t + 46, 4);
+    r->sa1 = two && t[22] == '+';
     r->has_ea = t[51] == '['; r->ea = r->has_ea ? hex(t + 53, 6) : 0;
 }
 
@@ -527,10 +639,16 @@ int main(int argc, char **argv) {
     Row cur, nx;
     if (argc != 4 || !(f = fopen(argv[1], "rb"))) { fprintf(stderr, "origins CONFIG OUT PIPE|-\n"); return 2; }
     need(magic, 4, f);
-    if (memcmp(magic, "ORG1", 4)) { fprintf(stderr, "origins: not a config\n"); return 2; }
+    two = magic[3] == '2';
+    if (memcmp(magic, "ORG", 3) || (magic[3] != '1' && !two)) { fprintf(stderr, "origins: not a config\n"); return 2; }
     need(&size, 4, f); need(page, sizeof page, f); need(op_of, 256, f); need(mode_of, 256, f); need(&nhandlers, 4, f);
     if (size > sizeof exec_ || nhandlers < 1 || nhandlers > 32) { fprintf(stderr, "origins: bad config\n"); return 2; }
     need(handlers, 4 * nhandlers, f); need(&shift, 4, f);
+    if (two) {
+        need(&bw_size, 4, f);
+        if (bw_size > RAM - WRAM - IRAM || bw_size & (bw_size - 1)) { fprintf(stderr, "origins: bad config\n"); return 2; }
+        ram_size = WRAM + IRAM + bw_size;
+    }
     if (shift != 15 && shift != 16) { fprintf(stderr, "origins: bad config\n"); return 2; }
     rom = malloc(size); known = malloc(size); finds = calloc(HASH, sizeof *finds); from_ = calloc(size, 4);
     need(rom, size, f); need(known, size, f); need(&nbuilds, 4, f);
@@ -567,7 +685,8 @@ int main(int argc, char **argv) {
             const char *t = buf + i * ROW;
             if (t[ROW - 1] != '\n' || t[6] != ' ') { fprintf(stderr, "origins: unexpected row layout\n"); return 2; }
             parse(t, &nx);
-            if (!first) step(&cur, &nx);
+            if (two) { arrive(&nx); continue; }
+            if (!first) step(&cur, &nx, 1);
             cur = nx; first = 0;
         }
         have -= whole * ROW;
@@ -582,7 +701,7 @@ int main(int argc, char **argv) {
         fprintf(f, "F\t%u\t%X\t%X\t%X\t%X\t%X\t%u\t%X\t%X\t%X\t%u\t%llu\n", q->use, q->pc, q->org, q->hi, q->bank, q->by, q->arith,
                 q->tmin, q->tmax, q->vmin, q->first, (unsigned long long)q->count);
     }
-    for (i = 0; i < 0x20000; i++) { int k; for (k = 2; k < 264; k++) if (held[i][k >> 3] >> (k & 7) & 1) fprintf(f, "P\t%X\t%X\n", (u32)i, k - 2); }
+    for (i = 0; i < ram_size; i++) { int k; for (k = 2; k < 264; k++) if (held[i][k >> 3] >> (k & 7) & 1) fprintf(f, "P\t%X\t%X\n", (u32)i, k - 2); }
     fclose(f);
     return 0;
 }

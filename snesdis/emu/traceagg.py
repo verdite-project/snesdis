@@ -30,6 +30,15 @@ The effective address column is, per the core (SnesDisUtils::GetEffectiveAddress
 
 The emulation flag E is not in P. It is reconstructed from the XCE instructions in the
 stream (new E = carry before XCE) starting from the value the host read at the chunk start.
+
+With an SA-1 the stream holds the rows of both processors; those of the SA-1 have a `+` in col 22.
+split() takes them apart, and each is parsed on its own. Three things are different then:
+  * the SA-1 sees its I-RAM at $0000-07FF of a bank with registers: such an address in the column
+    of effective addresses becomes $00:3000-37FF, the address both processors have for that cell;
+  * interrupt vectors are values in registers, so an interrupt behind a return instruction is known
+    by the stack: S is lower than the return leaves it;
+  * the main processor can reset the SA-1 at any time, and then E is 1 without an XCE: a row with all
+    registers as a reset leaves them.
 """
 import numpy as np
 
@@ -37,6 +46,7 @@ from snesdis.emu.env import M
 
 ROW = 46
 TRACE_FORMAT = "[ByteCode,11] [P,2h] [SP,4h] [D,4h] [DB,2h][EffectiveAddress,10][Align,45]"
+MARK, MARK_COL = "[P,2h] [SP,4h]", 22         # where a row of the SA-1 has its `+` (Mesen.trace_both)
 
 OP_XCE = 0xFB
 CALL_OPS = (0x20, 0x22, 0xFC)                 # JSR a, JSL al, JSR (a,X)
@@ -73,16 +83,26 @@ def rom_offset_array(addr):
     return M.rom_off_array(addr)
 
 
+def split(raw):
+    """A block of whole rows of both processors -> (rows of the main processor, rows of the SA-1)"""
+    if raw.size % ROW:
+        raise ValueError("trace: size %d is not a multiple of the row width" % raw.size)
+    a = raw.reshape(raw.size // ROW, ROW)
+    second = a[:, MARK_COL] == ord("+")
+    return a[~second].reshape(-1), a[second].reshape(-1)
+
+
 def parse_chunk(path, e_init=0, vectors=()):
     """Reduce one trace file (see parse_rows)."""
     return parse_rows(np.fromfile(path, dtype=np.uint8), e_init, vectors, path)
 
 
-def parse_rows(raw, e_init=0, vectors=(), what="trace"):
+def parse_rows(raw, e_init=0, vectors=(), what="trace", sa1=False, by_stack=False):
     """Reduce a block of whole trace rows (uint8 array). Returns a dict of numpy arrays
     (see keys below) plus 'rows' and 'e_end' (the emulation flag after the last row).
     `vectors` = interrupt entry addresses (24-bit) to ignore as the successor of a return
-    instruction."""
+    instruction; by_stack: a successor with S lower than the return leaves it is one as well.
+    sa1: the rows are those of the SA-1 (see above)."""
     n = raw.size // ROW
     if n == 0:
         return {"rows": 0, "e_end": e_init}
@@ -110,10 +130,23 @@ def parse_rows(raw, e_init=0, vectors=(), what="trace"):
     del a
     op = b0.astype(np.uint8)
     pc64 = pc.astype(np.uint64)
+    is_jump_ea = _isin_ops(op, JUMP_EA_OPS)
+    if sa1:
+        low = ea & np.uint32(0xFFFF)
+        cell = has_ea & ~is_jump_ea & (ea & np.uint32(0x400000) == 0) & ((low < 0x800) | (low >= 0x3000) & (low < 0x3800))
+        ea = np.where(cell, np.uint32(0x3000) | low & np.uint32(0x7FF), ea).astype(np.uint32)
 
     # ---- emulation flag ------------------------------------------------------------
     xce = np.flatnonzero(op == OP_XCE)
-    if xce.size:
+    if sa1:
+        fresh = (ps == 0x34) & (sp == 0x1FF) & (dreg == 0) & (db == 0) & (pc < 0x10000)
+        fresh[1:] &= ~fresh[:-1]
+        at = np.concatenate((xce + 1, np.flatnonzero(fresh)))
+        order = np.argsort(at, kind="stable")
+        vals = np.concatenate(([e_init], np.concatenate((ps[xce] & 1, np.ones(at.size - xce.size, dtype=ps.dtype)))[order])).astype(np.uint64)
+        e = np.repeat(vals, np.diff(np.concatenate(([0], at[order], [n]))))
+        e_end = int(vals[-1])
+    elif xce.size:
         vals = np.concatenate(([e_init], (ps[xce] & 1))).astype(np.uint64)
         bounds = np.concatenate(([0], xce + 1, [n]))
         e = np.repeat(vals, np.diff(bounds))
@@ -141,7 +174,6 @@ def parse_rows(raw, e_init=0, vectors=(), what="trace"):
     out["sp"] = spk[first | last]
     out["sp_pages"] = np.unique(sp >> np.uint32(8)).astype(np.uint32)
 
-    is_jump_ea = _isin_ops(op, JUMP_EA_OPS)
     mem = has_ea & ~is_jump_ea
     ea64 = ea.astype(np.uint64)
     out["ea"] = np.unique((pc64[mem] << np.uint64(24)) | ea64[mem])
@@ -155,6 +187,10 @@ def parse_rows(raw, e_init=0, vectors=(), what="trace"):
     nxt = pc64[ri + 1] if ri.size else np.zeros(0, dtype=np.uint64)
     if len(vectors) and ri.size:
         ok = ~np.isin(nxt, np.array(list(vectors), dtype=np.uint64))
+        ri, nxt = ri[ok], nxt[ok]
+    if sa1 or by_stack:
+        mask = np.where(e[ri] == 1, 0xFF, 0xFFFF)
+        ok = sp[ri + 1] & mask == (sp[ri] + np.where(op[ri] == 0x6B, 3, 2)) & mask
         ri, nxt = ri[ok], nxt[ok]
     out["ret"] = np.unique((pc64[ri] << np.uint64(24)) | nxt)
 

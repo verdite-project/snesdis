@@ -15,6 +15,9 @@ emulator waits when the reducer is behind).
 
 A segment is one uninterrupted stretch of execution. Segments matter because two things
 are inferred from row order: the E flag (from XCE) and the successor of RTS/RTL.
+
+With an SA-1 the rows of both processors arrive in one stream. They are taken apart first, so
+row order means the order of one processor, and what the SA-1 did is an Acc of its own, acc.sa1.
 """
 import multiprocessing as mp
 import os
@@ -53,7 +56,7 @@ def _worker(pipe_name, vectors, cmd_q, res_q):
             if cmd[0] == "finish":
                 res_q.put(("acc", acc))
                 return
-            e = cmd[1]
+            e, e_sa1 = cmd[1], cmd[2]               # e_sa1: None without an SA-1
             # A new pipe instance for every segment: a new instance accepts a client from the
             # moment it exists, so the emulator may open it at any time after "ready" and
             # ConnectNamedPipe then just waits for (or confirms) that client. A re-used,
@@ -71,13 +74,19 @@ def _worker(pipe_name, vectors, cmd_q, res_q):
             err = []
 
             def reduce_loop():
-                nonlocal e
+                nonlocal e, e_sa1
                 try:
                     while True:
                         b = blocks.get()
                         if b is None:
                             return
-                        r = traceagg.parse_rows(np.frombuffer(b, dtype=np.uint8), e, vectors)
+                        raw = np.frombuffer(b, dtype=np.uint8)
+                        if e_sa1 is not None:
+                            raw, second = traceagg.split(raw)
+                            r = traceagg.parse_rows(second, e_sa1, sa1=True)
+                            e_sa1 = r["e_end"]
+                            acc.of_sa1().add(r)
+                        r = traceagg.parse_rows(raw, e, vectors, by_stack=e_sa1 is not None)
                         e = r["e_end"]
                         acc.add(r)
                 except BaseException as ex:          # keep draining so the emulator is not blocked
@@ -142,10 +151,10 @@ class Tracer:
         return r
 
     def begin(self, m, e_init):
-        from snesdis.emu import traceagg
-        self.cmd_q.put(("seg", int(e_init)))
+        from snesdis.emu import mesen, traceagg
+        self.cmd_q.put(("seg", int(e_init), int(m.cpu(mesen.CPU_SA1).EmulationMode) if m.sa1 else None))
         self._get()                                  # "ready": the pipe is listening
-        m.trace_options(traceagg.TRACE_FORMAT)
+        m.trace_both(traceagg.TRACE_FORMAT, traceagg.MARK)
         m.dll.StartLogTraceToFile(self.pipe.encode("ascii"))
         m._trace_on = True
         self.active = True

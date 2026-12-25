@@ -221,7 +221,7 @@ def main(argv=None):
         st = {"fired": None, "idle": 0}
 
         def on_frame(m, f):
-            w = m.wram()
+            w = m.ram()
             if st["fired"] is None:
                 if action.ready(w):
                     action.start(m)
@@ -242,7 +242,7 @@ def main(argv=None):
 
         n = m.run(on_frame, args.timeout_frames)
         log.append("%s fired=%s frames=%d %s room=%03X" % (step, st["fired"], n, "idle" if st["idle"] >= 30 else "TIMEOUT",
-                                                       GAME.room(m.wram())))
+                                                       GAME.room(m.ram())))
         print(log[-1], flush=True)
     m.save_state(out + ".part")             # it is there when it is whole
     os.replace(out + ".part", out)

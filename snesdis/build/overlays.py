@@ -79,6 +79,13 @@ def of(prog):
     return out
 
 
+def slot_line(prog, v):
+    """What to do for an overlay whose packed bytes no manifest names, as text."""
+    used = v.packing.unpack(prog.img, v.src)[1]
+    return "To have it assembled and packed, name its place in db/assets/programs.txt: `%s %s {build}/assets/programs/%s.bin`" % (
+        fa(canon(v.src)), fa(M.canon_end(v.src + used)), v.image or "%06X" % v.ram)
+
+
 def at_slot(prog, off):
     """The overlay whose packed bytes start at file offset `off`, or None."""
     return next((v for v in of(prog) if v.src == off), None) if prog.db.overlays else None
