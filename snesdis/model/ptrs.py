@@ -113,6 +113,7 @@ class Finder:
         prog.routine_set = set(prog.routines)
         self.out = {}            # site -> (expr, reason)
         self.why = collections.Counter()
+        self.stored = None                          # _stores: routine -> cells
         self.told = {}                              # site of a ptrimm line -> the offset it names
 
     def prev(self, off):
@@ -474,7 +475,7 @@ class Finder:
             src = ins.val >> 8
             # find ldx #imm in straight line
             q = off
-            x = None
+            x = added = None
             for _ in range(16):
                 q = self.prev(q)
                 if q is None:
@@ -490,12 +491,13 @@ class Finder:
                     ci = p.prev_insn(ai.off) if ai is not None else None
                     if ai is not None and ai.op == 0x69 and ai.ln == 3 and ci is not None and OPS[ci.op][0] == "CLC":
                         x = ai
+                        added = self._rom_word(ci)
                     break
                 if mn in CHANGES["X"] or mn in STOP:
                     break
             if x is None:
                 continue
-            a24 = (src << 16) | x.val
+            a24 = (src << 16) | (x.val if added is None else added)
             o = _is_rom_addr(p, a24)
             if o is None:
                 continue
@@ -503,10 +505,19 @@ class Finder:
             if E is None:
                 continue
             what = "source" if ins.op == 0x54 else "source end"
-            self.add(x.off, self._low(x.off, E, V), "mvn %s of %s" % (what, fa(canon(off))))
+            if added is None:
+                self.add(x.off, self._low(x.off, E, V), "mvn %s of %s" % (what, fa(canon(off))))
             bf = _bank_form(E, V, src)
             if bf is not None:
                 self.add(off, "%s,$%02X0000" % (bf, ins.val & 0xFF), "mvn bank of %s" % fa(canon(off)))
+
+    def _rom_word(self, clc):
+        """`lda pointer / clc / adc #n`, where `pointer` is one word of the ROM: that word, else None. The word is the address then,
+        and n a distance from it; a table's base would be added to an index."""
+        ins = self.p.prev_insn(clc.off)
+        if ins is None or ins.m or OPS[ins.op] not in (("LDA", "a"), ("LDA", "al")) or ins.tgt is None or ins.tgt >= M.size:
+            return None
+        return int.from_bytes(self.p.img[ins.tgt:ins.tgt + 2], "little")
 
     # ---------------------------------------------------------------- stored pointers
     def _cell(self, ins, off):
@@ -749,6 +760,76 @@ class Finder:
             work.append(o + ins.ln)
         return False
 
+    def _stored_before(self, load, cell):
+        """The stores that give `cell` its value at `load`, followed back through branches, calls and callers; None when another could too.
+        A scratch cell has many meanings: what other code stores there does not come here."""
+        p = self.p
+        out, work, seen = set(), [load], set()
+        while work:
+            off = work.pop()
+            if off in seen:
+                continue
+            seen.add(off)
+            if len(seen) > 400:
+                return None
+            kinds = p.refs.get(off, ())
+            entry = off in p.routine_set
+            before = p.prev_insn(off)
+            if before is not None and before.op in TERMINATORS:
+                before = None
+            if any(kind not in ("data", "branch", "jump", "call") for (_site, kind) in kinds) or before is None and all(kind == "data" for (_site, kind) in kinds):
+                return None                             # reached in a way nobody knows
+            if entry and all(kind == "data" for (_site, kind) in kinds):
+                return None
+            for site, kind in kinds:
+                if kind != "data":
+                    work.append(site)                   # the jump or call itself changes nothing
+            if before is None:
+                continue
+            ins, off = before, before.off
+            mn, mode = OPS[ins.op]
+            if mn in ("JSR", "JSL") and (ins.tgt is None or self._stores(ins.tgt) & {None, cell, cell + 1}) or mn in ("COP", "BRK", "MVN", "MVP"):
+                return None
+            if mn in ("STA", "STX", "STY", "STZ"):
+                c = self._cell(ins, off)
+                if c == cell:
+                    if ins.m and mn in ("STA", "STZ") or ins.x and mn in ("STX", "STY"):
+                        return None
+                    out.add(off)
+                    continue
+                if c in (cell - 1, cell + 1):
+                    return None
+            work.append(off)
+        return frozenset(out)
+
+    def _stores(self, routine):
+        """The cells a routine and what it calls store to; None among them: also calls that nobody knows."""
+        p = self.p
+        if self.stored is None:
+            self.stored, self.callees = collections.defaultdict(set), collections.defaultdict(set)
+            for off in p.insn_offs:
+                ins, r = p.insn[off], p.routine_of(off)
+                mn, mode = OPS[ins.op]
+                if mn in ("STA", "STX", "STY", "STZ"):
+                    c = self._cell(ins, off)
+                    if c is not None:
+                        self.stored[r].add(c)
+                elif mn in ("JSR", "JSL", "JMP", "JML", "BRL", "BRA") or mode == "r":
+                    if ins.tgt is None:
+                        self.stored[r].add(None)
+                    elif p.routine_of(ins.tgt) != r:
+                        self.callees[r].add(p.routine_of(ins.tgt))
+                if ins.op not in TERMINATORS and p.routine_of(off + ins.ln) != r:
+                    self.callees[r].add(p.routine_of(off + ins.ln))
+        out, work, seen = set(), [p.routine_of(routine)], set()
+        while work:
+            r = work.pop()
+            if r not in seen:
+                seen.add(r)
+                out |= self.stored[r]
+                work += self.callees[r]
+        return out
+
     def xcells(self):
         """RAM cells whose value is later loaded into X/Y (`ldx cell`, `lda cell / tax`) and used as the
         index of a bank-start operand (`lda $0000,x` under DB=$C7): the cell holds a pointer into that
@@ -768,7 +849,7 @@ class Finder:
             ib = self._index_base(off + ins.ln, reg, branches=False)
             if ib is None:
                 continue
-            cells.setdefault(c, set()).add(ib)
+            cells.setdefault(c, set()).add((*ib, self._stored_before(off, c)))
         for off in p.insn_offs:
             if off in self.out:
                 continue
@@ -796,9 +877,15 @@ class Finder:
                     break
                 q += ni.ln
             uses = cells.get(cell)
-            if not uses or len(set(b for (b, _s) in uses)) != 1:
+            before = p.prev_insn(off)
+            if ins.op == 0x69 and before is not None and OPS[before.op][0] == "CLC" and self._rom_word(before) is not None:
                 continue
-            bank, site = sorted(uses)[0]
+            if not uses or len(set(b for (b, _s, _f) in uses)) != 1:
+                continue
+            reached = sorted((b, s) for (b, s, feeds) in uses if feeds is None or q in feeds)
+            if not reached:
+                continue                  # the index always comes from somewhere else
+            bank, site = reached[0]
             o = _is_rom_addr(p, (bank << 16) | ins.val)
             if o is None or p.kind[o] != 0:
                 continue                  # the cell is read as data: a value pointing into code is not this

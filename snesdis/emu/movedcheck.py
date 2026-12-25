@@ -9,8 +9,9 @@ In DIR:
 
     <name>/         the ROM of each layout, `tools/build.py --shift SPEC` (built anew each time,
                     unless --keep-roms)
-    states/<name>/  the start states of the original (base) and of each moved ROM, `mkstate.py --states`
-                    (kept while nothing they are made from has changed); skipped when no job has a state
+    states/<name>/  the start states of the original (base) and of each moved ROM that the jobs begin from,
+                    `mkstate.py --states --only` (kept while nothing they are made from has changed). One that cannot be made
+                    is named with the reason, its jobs are not played, all others are, and the result is NOT OK
     jobs-<hash>/    the results of `jobcmp.py run`, one folder per set of inputs: the same tree gives the
                     same folder, so a run that was stopped goes on
 
@@ -79,6 +80,32 @@ def expected_files(lst, name):
             (dict.fromkeys(p for p, _ in jobcmp.sample_lines(lst)) if jobcmp.sample_of(lst) else (lst,))]
 
 
+def lint(lists):
+    """A list that cannot be run is said before anything is built."""
+    with open(ROM, "rb") as f:
+        rom = f.read()
+    bad = []
+    for l in lists:
+        js = jobcmp.load_list(l)
+        bad.append((l, jobcmp.lint_list(js, rom) + ["%s: input or battery file not found" % j["id"] for j in js if jobcmp.job_sha(j) is None]))
+    if any(b for _, b in bad):
+        raise SystemExit("\n".join("%s:\n  %s" % (jobcmp.short_path(l), "\n  ".join(b)) for l, b in bad if b))
+
+
+def state_of(job):
+    """The name of the start state a job begins from, or None."""
+    return os.path.splitext(os.path.basename(job["state"]))[0] if job.get("state") and not job.get("sram") else None
+
+
+def not_made(states, name, js):
+    """Say which start states mkstate.py could not make for a ROM: -> {name: why}."""
+    from snesdis.emu import mkstate
+    missing = mkstate.note_of(states).get("missing", {})
+    for n, why in missing.items():
+        print("NO START STATE %s on %s: %s; %d job(s) begin there" % (n, name, why, sum(state_of(j) == n for j in js)), flush=True)
+    return missing
+
+
 def inputs_of(lists, layouts, roms):
     """Everything the verdict of a run depends on, as JSON values."""
     from snesdis.emu import jobs, mesen, mkstate
@@ -134,6 +161,7 @@ def main(argv=None):
         if not P.sample:
             raise SystemExit("the profile names no sample ([emulator] sample): give --list")
         lists = [P.at(*P.sample.split("/"))]
+    lint(lists)
     layouts = dict(x.split("=", 1) for x in a.layout) or dict(MOVED)
     d = os.path.abspath(a.dir)
     os.makedirs(os.path.join(d, "states"), exist_ok=True)
@@ -166,20 +194,29 @@ def main(argv=None):
         print("OK, %.0f s" % (time.time() - t0))
         return 0
     t1 = time.time()
-    making, logs = [], []
-    if any(j.get("state") and not j.get("sram") for l in lists for j in jobcmp.load_list(l)):
+    rc, making, nobase, absent = 0, {}, {}, False       # making: ROM name -> process; nobase: states the original has not; absent: a moved ROM lacks one
+    every = [j for l in lists for j in jobcmp.load_list(l)]
+    wanted = sorted({state_of(j) for j in every} - {None})
+    if wanted:
         from snesdis.emu import mkstate
-        states = lambda n, r: command("emu mkstate", "--rom", r, "--states", os.path.join(d, "states", n))
+        dir_of = lambda n: os.path.join(d, "states", n)
+        states = lambda n, r: command("emu mkstate", "--rom", r, "--states", dir_of(n), "--only", ",".join(wanted))
         log = lambda n: os.path.join(d, "states_%s.log" % n)
-        together([states("base", ROM)], "making the start states of the original", [log("base")])
+        made = lambda n: mkstate.done(dir_of(n))
+        p = start(states("base", ROM), log("base"))
+        if p.wait():
+            nobase = made("base") and not_made(dir_of("base"), "the original", every)
+            if not nobase:
+                finish([p], "making the start states of the original", [log("base")])
+            print("  see %s" % log("base"))
+            rc = 1
+            wanted = [n for n in wanted if n not in nobase]
         t1 = time.time()
         for n, r in roms.items():
-            if not mkstate.up_to_date(r, os.path.join(d, "states", n)):
-                mkstate.clear(os.path.join(d, "states", n))
-                logs.append(log(n))
-                making.append(start(states(n, r), log(n)))
+            if wanted and not mkstate.up_to_date(r, dir_of(n), None, wanted):
+                mkstate.clear(dir_of(n), mkstate.good_states(r, dir_of(n)))
+                making[n] = start(states(n, r), log(n))
     print("ROMs and start states of the original %.0f s" % (t1 - t0), flush=True)
-    rc = 0
     for lst in lists:
         key = hashlib.sha1(json.dumps([lst, jobcmp.harness_shas(), [jobcmp._sha(r) for r in roms.values()],
                                        [jobcmp.job_sha(j) for j in jobcmp.load_list(lst)]]).encode()).hexdigest()[:10]
@@ -193,17 +230,32 @@ def main(argv=None):
         cmd = command("emu jobcmp", "run", lst, out, "--states", os.path.join(d, "states"))
         for n, r in roms.items():
             cmd += ["--b", "%s=%s" % (n, r)]
-        cmd += (["--workers", str(a.workers)] if a.workers else []) + (["--fresh-base"] if a.fresh_base else []) + (["--wait-states"] if making else []) + (["--wram"] if a.wram else [])
+        cmd += (["--workers", str(a.workers)] if a.workers else []) + (["--fresh-base"] if a.fresh_base else []) + (["--wait-states"] if making or absent else []) + (["--wram"] if a.wram else [])
+        left = [j["id"] for j in jobcmp.load_list(lst) if state_of(j) not in nobase]
+        if not left:
+            print("%s: no job can be played" % jobcmp.short_path(lst))
+            continue
+        if nobase:
+            with open(os.path.join(out, "ids.txt"), "w", encoding="utf-8") as f:
+                f.write("\n".join(left) + "\n")
+            cmd += ["--ids", "@" + os.path.join(out, "ids.txt")]
         run = start(cmd, os.path.join(out, "run.txt"))
         while run.poll() is None:
-            if any(p.poll() for p in making):       # a state that is never made would be waited for without end
+            if any(p.poll() and not made(n) for n, p in making.items()):       # its states would be waited for without end
                 open(stop, "w").close()
                 break
             time.sleep(0.2)
         run.wait()
-        if making:
-            finish(making, "making the start states", logs)
-            making = []
+        for n, p in making.items():
+            if p.wait():
+                if not (made(n) and not_made(dir_of(n), n, every)):
+                    finish([p], "making the start states", [log(n)])
+                print("  see %s" % log(n))
+                rc, absent = 1, True
+        making = {}
+        if not os.path.exists(os.path.join(out, "manifest.json")):
+            print(said(os.path.join(out, "run.txt")).rstrip())
+            raise SystemExit("jobcmp.py run did not begin: %s" % os.path.join(out, "run.txt"))
         with open(os.path.join(out, "run.txt"), encoding="utf-8") as f:
             print("\n".join(l for l in f.read().splitlines() if " frames p" in l or l.startswith(("worker", "PROBLEM", "restarted"))), flush=True)
         rc = rc or run.returncode

@@ -359,6 +359,63 @@ own:    lda #.loword(blob+4)
         self.assertRegex(ops[at(self.n["own"])], r"^\.loword\(data_82\w+(\+4)?\)$")
         self.moved()
 
+    def test_an_index_that_always_comes_from_another_store(self):
+        """$30 is the index of a bank, but what `counts` puts there never gets to one of these loads; `keeps` hands it to `read`."""
+        code = """
+extra:  jsr walks
+        jsr counts
+        jmp keeps
+walks:  lda a:$0014
+        sta z:$30
+        jsr nothing
+        jsr read
+again:  inc z:$30
+        ldx z:$30
+        lda f:$820000,x
+        bne again
+        rts
+nothing: stz z:$44
+        rts
+read:   ldx z:$30
+        lda f:$820000,x
+        rts
+counts: tya
+        clc
+number: adc #.loword(blob)                          ; by chance
+        sta z:$30
+        cpy z:$30
+        rts
+keeps:  lda #.loword(blob)
+        sta z:$30
+        jmp read
+"""
+        ops = self.game(code)
+        self.assertIn(at(self.n["keeps"]), ops)
+        self.assertNotIn(at(self.n["number"]), ops)
+        self.moved()
+        # a call in between that may store there
+        self.g.close()
+        ops = self.game(code.replace("stz z:$44", "stz z:$30"))
+        self.assertIn(at(self.n["number"]), ops)
+
+    def test_a_distance_from_a_pointer_in_the_rom(self):
+        """`lda pointer / clc / adc #n / tax / mvn`: the word is the address, not n."""
+        ops = self.game("""
+extra:  phb
+        lda f:pointer
+        clc
+number: adc #.loword(blob)                          ; by chance
+        tax
+        ldy #$0200
+        lda #$0003
+copies: .byte $54, $7E, $82
+        plb
+        rts
+""", data="pointer: .addr .loword(pointed)\n        .res 8, $11\npointed: .byte 1, 2, 3, 4\n", seeds=["ptrfield {pointer} ptr16"])
+        self.assertNotIn(at(self.n["number"]), ops)
+        self.assertEqual(ops[at(self.n["copies"])], "data_%06X,$7E0000" % self.n["pointed"])
+        self.moved()
+
     def test_address_in_two_halves(self):
         code = """
 extra:  clc

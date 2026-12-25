@@ -181,7 +181,9 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
 
 A save state belongs to the ROM it was made on. `mkstate.py --rom ROM --states DIR` makes each ROM its own by the same steps:
 the input scripts named in the profile (`[emulator] boot`), whose `save NAME` lines are the states, and the recipes of the plug-in. A script that ends before one of its `save` lines, or a step that fails, is an error that names the states that are missing; the others are made, and
-`DIR/made.json` lists both. A state file that is missing, empty or cut short is an error for the job that starts from it.
+`DIR/made.json` lists both. An action that never begins, or is not over in time, is a failed step: the game hangs, and no state is written. `open:KIND:ARG` is for an action that
+is meant to stay open (a menu that waits for an answer). `--only NAME,...` makes these states and those they are made from; `movedcheck.py` asks for the ones its jobs
+begin from. One that cannot be made does not stop it: it names the state and the reason, plays all other jobs, and ends with NOT OK. A state file that is missing, empty or cut short is an error for the job that starts from it.
 
 ## The sample
 

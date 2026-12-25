@@ -1,5 +1,6 @@
 """How the source writes an operand whose index register holds the address of a record. Made-up LoROM game."""
 import os
+import re
 import unittest
 
 from snesdis.tests import toyrom
@@ -68,6 +69,115 @@ class Records(unittest.TestCase):
         """The register holds an address: no line says so, but the operand is below $10, and the next one belongs to it."""
         self.assertIn("lda a:$0004,x", self.text)
         self.assertNotIn("cellA", self.text)
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class Listing(unittest.TestCase):
+    """show.py on a range: code, the data in it, the code behind, and the next file."""
+
+    @classmethod
+    def setUpClass(cls):
+        source = toyrom.SOURCE.replace("nmi:    rti", """nmi:    rti
+more:   lda #$05
+        rts
+table:  .byte $AA, $BB, $CC, $DD
+after:  lda #$07
+        rts
+""").replace("        jsl f:far ", "        jsr more\n        jsr after\n        jsl f:far ")
+        cls.g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry", "hook $0125 m8 x16"], source=source)
+        cls.n = cls.g.names
+        assert cls.g.run("trace")[0] == 0
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.g.close()
+
+    def show(self, *args, code=0):
+        got, out = self.g.run("show", *args)
+        self.assertEqual(got, code, out)
+        return out
+
+    def test_a_range(self):
+        at = lambda name, n=0: toyrom.at(self.n[name] + n)
+        for args in (("%s-%s" % (at("more"), at("after", 3)),), (at("more"), "+$A"), (at("more"), "+10")):
+            out = self.show(*args)
+            self.assertRegex(out, r"(?s)lda #\$05.*rts.*\$AA, \$BB, \$CC, \$DD.*lda #\$07.*rts")
+            self.assertEqual(out.count("rts"), 2)
+        self.assertNotIn("lda #$07", self.show(at("more"), "+7"))
+
+    def test_the_next_file(self):
+        self.assertEqual(len(re.findall("(?m)^; .* file ", self.show("80:FFF0-81:8008"))), 2)
+        self.assertIn("... (", self.show("80:8000-81:8008", "-n", "5"))
+        self.show("83:FFF0-83:FFFF")
+
+    def test_a_routine_in_front_of_data(self):
+        out = self.show(toyrom.at(self.n["more"]))
+        self.assertNotIn("$BB", out)
+        self.assertRegex(out, r"ends here: data at %s \(a range shows both: python tools/show.py %s-" % (toyrom.at(self.n["table"]), toyrom.at(self.n["more"])))
+        self.assertRegex(self.show(toyrom.at(self.n["table"])), r"ends here: code at %s" % toyrom.at(self.n["after"]))
+
+    def test_no_range(self):
+        self.assertIn("no range of the ROM", self.show("80:8000", "12", code=1))
+        self.assertIn("cannot resolve", self.show("80:8010-80:8000", code=1))
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class InRom(unittest.TestCase):
+    """The data bank is a ROM bank of 64 KB, so that `lda a:$0012,x` could be an address of it."""
+
+    def test_a_field_is_no_address(self):
+        source = SOURCE_HIROM
+        g = toyrom.Game(["seed 00:8000 m8 x8 t1 entry"], (), source, hirom=True)
+        self.addCleanup(g.close)
+        g.write("db/modules/main/structs.txt", STRUCTS)
+        first, last = (toyrom.at(g.names[n]) for n in ("first", "last"))
+        g.write("db/modules/main/context.txt", "%s-%s X=Record DB=$C2\n" % (first, last))
+        g.write("db/modules/data/data.txt", "C2:0000 +$10 bytes\nC2:0010 +$20 bytes\n")
+        for args in (("trace",), ("reloc",), ("build", "--build-dir", "build/s", "--shift", "pad=16,data=16")):
+            code, out = g.run(*args)
+            self.assertEqual(code, 0, out)
+        text = g.read("build", "s", "src", "main", "high0.s")
+        self.assertIn("lda a:Record::width,x", text)
+        self.assertIn("lda a:Record::kind,x", text)
+        self.assertNotIn("lda a:$0014,x", text)             # no field: a place in the bank, as before
+
+
+SOURCE_HIROM = r"""
+.p816
+.smart -
+.segment "B0"
+reset:  sei
+        clc
+        xce
+        jml main
+main:   rep #$30
+.a16
+.i16
+        ldx #$1FFF
+        txs
+        phb
+        pea $C2C2
+        plb
+        plb
+        ldy #$0002
+        ldx a:$0100,y
+first:  lda a:$0012,x
+        lda a:$0045,x
+        lda a:$0014,x
+last:   plb
+@loop:  bra @loop
+nmi:    rti
+.segment "LOW1"
+        .res $100, $11
+.segment "B1"
+        .res $100, $22
+.segment "B2"
+        .res $100, $44
+        .addr .loword(record), .loword(record)
+record: .res $80, $33
+.segment "B3"
+        .res $100, $88
+""" + toyrom.HIROM_HEAD
 
 
 if __name__ == "__main__":

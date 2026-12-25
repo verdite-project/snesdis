@@ -152,6 +152,179 @@ class StartStates(unittest.TestCase):
         self.assertEqual((sorted(note["states"]), sorted(note["missing"])), (files, ["five", "four", "late"]))
         self.assertEqual(n, 0)                              # not up to date: the next run tries again
 
+    def test_only_some(self):
+        """--only: these and what they are made from; what is good stays, and the whole set is not taken for made."""
+        ran = []
+
+        def call(argv):
+            opt = lambda n: argv[argv.index(n) + 1]
+            if "--inputs" in argv:
+                ran.append(os.path.basename(opt("--inputs")))
+                os.makedirs(os.path.join(opt("--out"), "states"))
+                open(os.path.join(opt("--out"), "states", {"a.inp": "one", "b.inp": "three"}[ran[-1]] + ".mss"), "w").close()
+                return 0
+            ran.append(os.path.basename(opt("--out"))[:-4])
+            open(opt("--out"), "w").close()
+            return 0
+        boot = [("a.inp", ["one"]), ("b.inp", None)]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mkstate.subprocess, "call", call), \
+                mock.patch.object(mkstate, "boot_scripts", lambda: boot), mock.patch.object(mkstate, "made_from", lambda *a: {"rom": "1"}), \
+                mock.patch.object(type(mkstate.GAME), "recipes", [("two", "one", []), ("four", "two", []), ("five", "one", [])]):
+            for only, want in ((["four"], ["a.inp", "two", "four"]), (["two"], []), (["five", "one"], ["five"]), (["three"], ["b.inp"]), (None, ["a.inp", "b.inp", "two", "four", "five"]),
+                               (None, []), (["one"], [])):
+                ran.clear()
+                mkstate.build_recipes("x.sfc", d, only=only)
+                self.assertEqual(ran, want, only)
+                self.assertTrue(mkstate.done(d))
+            with self.assertRaisesRegex(SystemExit, "nine: no input script and no recipe makes it"):
+                mkstate.build_recipes("x.sfc", d, only=["nine"])
+            mkstate.clear(d, ["one"])                       # what movedcheck.py does before it starts it again
+            self.assertFalse(mkstate.done(d))
+            self.assertEqual(([f for f in os.listdir(d) if f.endswith(".mss")], mkstate.good_states("x.sfc", d)), (["one.mss"], {"one"}))
+
+
+class Steps(unittest.TestCase):
+    """mkstate: an action that hangs gives no state."""
+
+    def make(self, step, ready, settled):
+        class Machine:
+            def __init__(self, _home):
+                pass
+
+            def run(self, on_frame, n):
+                for f in range(1, n + 1):
+                    if on_frame(self, f):
+                        return f
+                return n
+
+            def save_state(self, p):
+                open(p, "w").close()
+            load = set_input = close = ram = lambda self, *a, **k: None
+        game = mock.Mock(confirm=(), describe_rom=lambda: "", ready=lambda w: ready, settled=lambda w: settled, room=lambda w: 0,
+                         step_action=lambda kind, arg: {"do": arg} if kind == "do" else None)
+        action = mock.Mock(ready=lambda w: ready)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mkstate.mesen, "Mesen", Machine), mock.patch.object(mkstate, "GAME", game), \
+                mock.patch.object(mkstate.jobs, "use_rom"), mock.patch.object(mkstate.jobs, "Action", lambda a: action):
+            out = os.path.join(d, "s.mss")
+            for f in (out, out[:-4] + ".json"):
+                open(f, "w").close()                        # of an earlier run
+            text = None
+            try:
+                mkstate.main(["--rom", "x.sfc", "--from", os.path.join(d, "a.mss"), "--out", out, "--timeout-frames", "100", step, "frames:3"])
+            except SystemExit as e:
+                text = str(e)
+            left = [f for f in ("s.mss", "s.json", "s.mss.part") if os.path.exists(os.path.join(d, f))]
+            if text is None:
+                with open(out[:-4] + ".json", encoding="utf-8") as f:
+                    text = json.load(f)["steps"][0]
+            return text, left
+
+    def test_over(self):
+        self.assertEqual(self.make("do:x", True, True), ("do:x fired=1 frames=31 idle room=000", ["s.mss", "s.json"]))
+
+    def test_never_begins(self):
+        for step in ("do:x", "open:do:x"):
+            text, left = self.make(step, False, False)
+            self.assertIn("did not begin in 100 frames", text)
+            self.assertEqual(left, [])
+
+    def test_never_over(self):
+        text, left = self.make("do:x", True, False)
+        self.assertRegex(text, "NO STATE: do:x: it began and was not over in 100 frames .*open:do:x")
+        self.assertEqual(left, [])
+
+    def test_meant_to_stay_open(self):
+        text, left = self.make("open:do:x", True, False)
+        self.assertEqual((text, left), ("open:do:x fired=1 frames=100 open room=000", ["s.mss", "s.json"]))
+
+
+class MovedCheck(unittest.TestCase):
+    """movedcheck.py: what stops it, and what it says and goes on."""
+
+    def check(self, jobs, missing={}, begins=True):
+        """missing: {ROM name: {state: why}}; -> (exit status or text, what it printed, the commands)"""
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from snesdis.emu import movedcheck
+        ran = []
+
+        def start(cmd, log):
+            ran.append(cmd)
+            opt = lambda n: cmd[cmd.index(n) + 1]
+            rc = 0
+            open(log, "w").close()
+            if "mkstate" in " ".join(cmd):
+                bad = missing.get(os.path.basename(opt("--states")), {})
+                os.makedirs(opt("--states"), exist_ok=True)
+                with open(os.path.join(opt("--states"), "made.json"), "w", encoding="utf-8") as f:
+                    json.dump({"from": 1, "states": {}, "missing": bad}, f)
+                rc = int(bool(bad))
+            elif "jobcmp" in " ".join(cmd):
+                out = cmd[cmd.index("run") + 2]
+                with open(log, "w", encoding="utf-8") as f:
+                    f.write("the real reason\n")
+                if begins:
+                    open(os.path.join(out, "manifest.json"), "w").close()
+                rc = int(not begins or bool(missing))
+            else:
+                os.makedirs(opt("--build-dir"), exist_ok=True)
+                open(os.path.join(opt("--build-dir"), "g.sfc"), "w").close()
+            return SimpleNamespace(wait=lambda: rc, poll=lambda: rc, returncode=rc)
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            rom, lst = os.path.join(d, "o.sfc"), os.path.join(d, "l.jsonl")
+            open(rom, "w").close()
+            with open(lst, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(j) + "\n" for j in jobs))
+            with mock.patch.object(movedcheck, "start", start), mock.patch.object(movedcheck, "ROM", rom), mock.patch.object(movedcheck, "inputs_of", lambda *a: {}), \
+                    mock.patch.object(movedcheck, "passed", lambda x: None), mock.patch.object(movedcheck, "note_passed", lambda *a: None), \
+                    mock.patch.object(movedcheck, "P", mock.Mock(output=lambda e: "g.sfc")), mock.patch.object(jobcmp, "harness_shas", lambda: {}), \
+                    mock.patch.object(jobcmp, "job_sha", lambda j: self.sha), mock.patch.object(mkstate, "made_from", lambda *a: 1), \
+                    mock.patch.object(movedcheck.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", returncode=0)), contextlib.redirect_stdout(said):
+                try:
+                    rc = movedcheck.main([os.path.join(d, "x"), "--list", lst, "--layout", "rot=rotate"])
+                except SystemExit as e:
+                    rc = str(e)
+            ids = [c[c.index("--ids") + 1][1:] for c in ran if "--ids" in c]
+            for i, p in enumerate(ids):
+                with open(p, encoding="utf-8") as f:
+                    ids[i] = f.read().split()
+        return rc, said.getvalue(), ran, ids
+
+    sha = "1"
+    JOBS = [{"id": "a", "frames": 5, "state": "s/one.mss"}, {"id": "b", "frames": 5, "state": "s/two.mss"}, {"id": "c", "frames": 5}]
+
+    def test_the_states_the_jobs_use(self):
+        rc, _said, ran, ids = self.check(self.JOBS)
+        self.assertEqual((rc, ids), (0, []))
+        self.assertEqual([c[c.index("--only") + 1] for c in ran if "--only" in c], ["one,two"] * 2)
+        self.assertFalse(any("--only" in c for c in self.check(self.JOBS[2:])[2]))
+
+    def test_a_bad_list(self):
+        rc, _said, ran, _ids = self.check([{"id": "a", "frames": 5}, {"id": "a", "frames": 5}])
+        self.assertRegex(rc, r"l\.jsonl:\n  a: the id is used twice")
+        self.assertEqual(ran, [])                           # before anything is built
+        with mock.patch.object(self, "sha", None):
+            self.assertRegex(self.check(self.JOBS[2:])[0], "c: input or battery file not found")
+
+    def test_a_run_that_does_not_begin(self):
+        rc, said, _ran, _ids = self.check(self.JOBS, begins=False)
+        self.assertIn("did not begin", rc)
+        self.assertIn("the real reason", said)
+
+    def test_a_state_the_original_does_not_give(self):
+        rc, said, ran, ids = self.check(self.JOBS, {"base": {"one": "a step failed"}})
+        self.assertEqual((rc, ids), (1, [["b", "c"]]))
+        self.assertIn("NO START STATE one on the original: a step failed; 1 job(s) begin there", said)
+        self.assertEqual([c[c.index("--only") + 1] for c in ran if "--only" in c], ["one,two", "two"])
+
+    def test_a_state_a_moved_rom_does_not_give(self):
+        rc, said, ran, ids = self.check(self.JOBS, {"rot": {"two": "a step failed"}})
+        self.assertEqual((rc, ids), (1, []))
+        self.assertIn("NO START STATE two on rot: a step failed; 1 job(s) begin there", said)
+        self.assertTrue(any("--wait-states" in c for c in ran))
+
 
 class Orphans(unittest.TestCase):
     """The workers of `jobcmp.py run` learn from a pipe that it has ended."""
