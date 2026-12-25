@@ -64,6 +64,8 @@ C1:0000-C2:0000    unsorted  unsorted/bank_C1.s
   Data has the same trouble, and no check of the moved ROM reports it: the address stays right as a number, but bank `$86` shows nothing below `$8000`. So `lint` warns when addresses in the banks
   `$00`-`$3F` and `$80`-`$BF` reach data of a file without `run=`: cut the file at `xx:8000` and give the upper part the bank the game uses.
 - `fixed`: the file keeps its address (header and vectors; data addressed by bank and computed offset).
+- An SA-1 cartridge needs no `run=`: code runs in `$C0-$FF`. Its bank `00` shows C0:0000-7FFF, but at `8000-FFFF`, which `run=` cannot say. The few instructions
+  that run there (the start-up code behind the vectors) stay in the file of bank `C0`; `trace.py` warns only when one of them jumps with 16 bits.
 - `image=NAME`: not ROM, but a program that runs from RAM; needs an `overlay` seed and a packing plug-in.
 - `extra <module> <file under db/>`: further database files of a module.
 
@@ -91,7 +93,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
 | `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
 | `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8[@N]=<value>] [end] [partial]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below; better: [services.txt](#service-calls), which names it too). `brk` for `BRK #n`; `any` for every number without a line of its own |
-| `anybank <range>` | this code runs in more than one bank that shows it; no warning about it |
+| `anybank <range>` | this code runs in more than one bank that shows it; no warning about it. Code that bank `00` of an SA-1 cartridge shows at another address needs no such line |
 | `hook $0125 [ptr16] m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `ptr16`: the cell is only a word (`jmp ($0125)`), and what is stored behind it is something else. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
 | `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
 | `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`, `sta $7F1000,x`) are code addresses; `minus1` as above |
@@ -104,7 +106,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it; also when the trace tries whether an address leads to code |
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
-| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM, or a packed block of data that holds addresses (then `<ram>` may be any address that is no ROM). Types in `data.txt`, `ptrfield` lines and the pointer fields of a codec take its unpacked addresses. A range of `db/assets/` cannot lie in it: an edit comes in through `pack` of the packing |
+| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM, or a packed block of data that holds addresses (then `<ram>` may be any address that is no ROM). Types in `data.txt`, `ptrfield` lines and the pointer fields of a codec take its unpacked addresses. A range of `db/assets/` cannot lie in it: an edit comes in through `pack` of the packing. The build assembles and packs it only when a line in `db/assets/` names the place of the packed bytes, `C7:7C00 C7:B464 {build}/assets/programs/boot.bin`, which needs no `cmd`; without it the source has the bytes of the ROM, and the check of a moved ROM fails |
 
 **`COP` as a service call.** Some games call their system with `COP #n` and put the parameters behind it. Without a `cop` line for the
 number the trace ends there. The lists say at which offsets behind the two bytes of the `COP` an address is: `code16`, `code24` are
@@ -285,7 +287,7 @@ For a call of a service see [above](#service-calls).
 
 | Type | Generated as | Options |
 |---|---|---|
-| `ptr16` | `.addr .loword(Label)` | `bank=BB`, `to=code` |
+| `ptr16` | `.addr .loword(Label)` | `bank=BB` (else the bank of the program; bank `00` for the vectors of an SA-1 cartridge), `to=code` |
 | `ptr24` | `.faraddr Label` | `to=code` |
 | `bytes`, `words`, `longs` | rows | `cols=N` |
 | `struct` | a row per record | `of=Struct` |
@@ -320,6 +322,12 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `unit <range>` (also `<start> +<length>`) | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
 | `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
+
+**The two views of an SA-1 cartridge.** `$00:8000` is `$C0:0000` there, so an address differs in its lower 16 bits too. Labels have the address in `$C0-$FF`. With `bank=00` (`ptrimm`, `ptr16`,
+`ptrfield`) the value is read in that bank and written as `.loword(Label) & $7FFF | $8000`, and a long operand as `$8000 | (Label & $7FFF) | ((Label & $1F8000) << 1) | ((Label & $200000) << 2)`. Both follow
+the label. Bank `00` shows the first 32 KB only: when a moved ROM has the target behind them, the check says so. The start address of the SA-1, a constant stored to `$2203`, and handlers
+stored to `$2205`, `$2207`, `$220C` or `$220E` are found by `trace.py` (`immptr` in `code.txt`); so is the handler when the vector is a cell in RAM or I-RAM where the program builds a `JML`.
+Only 16-bit stores of a constant are seen. For others write the `seed` and `ptrimm ... bank=00`, or `<` and `>` of the expression in `operands.txt` for two stores of 8 bits.
 
 **Packed pointers.** Some games store an address as `(bank - BB) * $8000 + (address & $7FFF)`, so that a value plus a length is again a value. Their reader does `bank = BB + (value >> 15)`
 and sets bit 15 of the address, except from bank `$C0` on. `BB` is mostly the bank of the table or of the file that holds the pointers: read it in the code. In the source they are `packedptr Label, $BB`, a macro.

@@ -29,7 +29,6 @@ import bisect
 import collections
 import math
 import sys
-from types import SimpleNamespace
 
 from snesdis import c816
 from snesdis import db as dbmod
@@ -230,7 +229,7 @@ class Finder:
         """How the database settles an address kept in this RAM cell, or None."""
         for (c, *rest) in self.db.hooks:
             if c & 0xFFFF == cell & 0xFFFF:
-                n = len(tracemod.hook_scan(self.t, self.img, SimpleNamespace(hooks=[(c, *rest)])))
+                n = len(tracemod.hook_scan(self.t, self.img, [(c, *rest)]))
                 return "hook $%04X, %d constant(s)" % (cell, n)
         if cell in self.ijump_slots:
             return "ijump slot=$%04X" % cell

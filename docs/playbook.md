@@ -100,6 +100,8 @@ python tools/build.py --build-dir build/x
 python tools/lint.py
 ```
 
+`new` writes a `hook` line for each interrupt vector that points into RAM, where most programs build a `JML`; check that the trace finds the handler.
+
 The tracer starts at the interrupt vectors and follows every branch, call and jump table, keeping the width of A and
 of the index registers, without which the 65816 cannot be decoded. It stops where the program jumps through RAM. **`dispatch.py` lists those places**: every indirect jump and call, pushed
 address with `rts` or `rtl`, and software interrupt whose targets the database does not know, with its routine, the table it probably reads, and a line for `db/seeds.txt` where one can be
@@ -430,8 +432,9 @@ When a check outgrows its budget, make the list smaller, not the wait longer.
 ## What the kit does not support
 
 - **Coprocessors**: SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
-- **SA-1 is new.** The memory map, the names of its registers and its save RAM are there, and a project builds. `new` cannot know where the second processor
-  starts: the program writes that address to `$2203` (look for a second start-up routine beside the one of the reset vector) and it needs a line in `db/seeds.txt`.
+- **SA-1 is new.** The memory map, the names of its registers and its save RAM are there, and a project builds. `new` looks for the address
+  that the program stores to `$2203`, where the second processor starts, and writes the `seed` line. When it finds none it says so in `db/seeds.txt`: look for a second start-up routine beside
+  the one of the reset vector. The analysis does not tell the processors apart yet: a cell below `$0800` that only the SA-1 uses is I-RAM, and has the name of the work RAM cell.
   The block registers `$2220-$2223` are taken as they are at power-on. The emulator tools record both processors
   ([how](emulator.md#a-cartridge-with-an-sa-1)).
 - **ExHiROM is being tried on its first real game** (6 MB, FastROM): it builds, and is traced, audited and moved with the same tools. Expect faults, first in the rules that find pointers.

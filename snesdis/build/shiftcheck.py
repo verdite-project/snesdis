@@ -54,7 +54,7 @@ from snesdis import profile as gameprofile
 from snesdis.build.overlays import contents
 from snesdis.c816 import OPS, canon, fa, to_off
 from snesdis.mapping import M
-from snesdis.model import packed
+from snesdis.model import packed, views
 from snesdis.model.analysis import DP_MODES, ABS_MODES, LONG_MODES, AUTO_TOKEN_RE
 
 
@@ -224,6 +224,8 @@ def _operand_fields(prog, ins, out, problems, pinned):
             const()
             return
         a = prog.value(label)
+        if n == 2 and v not in (a & 0xFFFF, a - 1 & 0xFFFF) and views.word("", a, v) or views.MARK in ent_text(prog, off):
+            a = views.low_view(a)
         view = v << 16 | a & 0xFFFF
         if v < 0x100 and v != a >> 16 and to_off(view) == label and "^" in ent_text(prog, off):
             a = view                                    # the bank byte of another view of the label ($06 for $86)
@@ -312,7 +314,7 @@ def symbolic_fields(prog, g):
     banks, jumps = {}, {}
     for d in prog.datadefs:
         if d.args.get("_ents") is not None:
-            b = int(d.args["bank"], 16) if "bank" in d.args else prog.run_bank(d.args["_off"])
+            b = prog.ptr_bank(d.args, d.args["_off"])
             for i in range(d.args["_off"], d.args["_end"], d.args["_size"]):
                 banks[i] = ("ptr16" if d.args["_size"] == 2 else "ptr24", d.args["_size"], b)
     for o, tb in prog.table_at.items():
@@ -456,7 +458,7 @@ def expected(f, lay, res=None):
     """The value field `f` must hold in the new layout: an int, or an error text."""
     target, addr, bias = f.target, f.addr, f.bias
     if f.anchor is not None and (target is None or lay.delta(target) != lay.delta(f.anchor)) and not lay.one_thing(target, f.anchor):
-        a = lay.value(f.anchor)
+        a = views.like(addr, lay.value(f.anchor))
         k = ((addr & 0xFFFF) - (a & 0xFFFF)) if f.kind != "long" else addr - a
         if k >= 0:
             return "the address lies in another piece of the layout than the label the operand names"
@@ -471,6 +473,8 @@ def expected(f, lay, res=None):
         return "its target %s is not in the new layout" % fa(addr)
     mask = (1 << (8 * f.n)) - 1
     new = addr + d
+    if views.is_low(addr):                              # 32 KB pieces: a step over the end of one is a step of $10000 too
+        new = views.low_view(canon(to_off(addr)) + d)
     if f.kind == "packed24":
         v = packed.value(new, *f.part)
         return "its target moved to %s, which a pointer with %s cannot name" % (fa(new), packed.describe(f.part[0])) if v is None else v
@@ -490,7 +494,7 @@ def expected(f, lay, res=None):
         if res is not None and f.off in res.paired:
             res.far_pairs += 1
             return (new + bias) & mask
-        if lay.delta(f.off) == d and canon(f.off) >> 16 == canon(target) >> 16:
+        if not views.is_low(addr) and lay.delta(f.off) == d and canon(f.off) >> 16 == canon(target) >> 16:
             if res is not None:
                 res.far_own += 1
             return (new + bias) & mask                  # the pointer moved to that bank too
@@ -747,7 +751,7 @@ def verify(prog, g, built, overlays=(), labels=None):
         if len(linked) != length:
             res.bad("compressed program", bs, "the linked image has %d bytes, not %d" % (len(linked), length))
     if M.size + sum(x[3] - x[2] for x in overlays) != prog.n:
-        res.bad("compressed program", None, "the image of a packed program was not checked")
+        res.bad("compressed program", None, "the image of a program that runs from RAM was not checked: the lines `packed program` below say what is missing")
     if labels is not None:
         for name, lab in prog.label_by_name.items():
             if name in labels:

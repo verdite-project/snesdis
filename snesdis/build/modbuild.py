@@ -34,7 +34,7 @@ from snesdis import profile as gameprofile
 from snesdis.c816 import fa, canon, to_off
 from snesdis.build import overlays
 from snesdis.mapping import M
-from snesdis.model import packed
+from snesdis.model import packed, views
 from snesdis.source.gen import FREE, far_statement
 
 COMPLEMENT = 0x1C           # checksum complement and checksum in the header ($00:FFDC, $00:FFDE)
@@ -760,8 +760,8 @@ class ModPlan:
                 rt = p.ref_text(tn, x)
                 if rt is not None:
                     E, V = rt
-                    if size == 2 and (V & 0xFFFF) == (a24n & 0xFFFF):
-                        text = "    .addr .loword(%s)" % E
+                    if size == 2 and views.word(E, V, a24n & 0xFFFF) is not None:
+                        text = "    .addr " + views.word(E, V, a24n & 0xFFFF)
                     elif size == 3:
                         text = far_statement(p.packed.get(x), E, V, a24n, int.from_bytes(a.new[pos:pos + size], "little"))
             if text is None:

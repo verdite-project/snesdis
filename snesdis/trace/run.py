@@ -37,7 +37,7 @@ from snesdis import c816
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, oplen, to_off, canon, fa
 from snesdis.mapping import M
-from snesdis.trace.tracer import Tracer
+from snesdis.trace.tracer import BANK_JUMPS, Tracer, other_view
 from snesdis.build import overlays
 from snesdis import db as dbmod
 
@@ -262,16 +262,16 @@ def immarg_scan(t, img, database):
     return out
 
 
-def hook_scan(t, img, database):
+def hook_scan(t, img, hooks):
     """24-bit code addresses that are stored to a declared cell (`hook` lines): the low word and the bank
     byte come from immediates in one stretch of straight-line code. A low word that is stored alone
     keeps the bank of the code that stores it.
     -> [(site offset of the low word, target address, m, x, None)]"""
     out = []
-    if not database.hooks:
+    if not hooks:
         return out
     want, minus1 = {}, {}
-    for (cell, m, x, less, far) in database.hooks:
+    for (cell, m, x, less, far) in hooks:
         c = cell & 0xFFFF if (cell >> 16) & 0x7F < 0x40 or cell < 0x7E2000 else cell
         minus1[cell] = less
         want[c] = (cell, 0, m, x)
@@ -327,13 +327,58 @@ def hook_scan(t, img, database):
     return out
 
 
+VECTOR_REGS = {0x2203: "reset", 0x2205: "nmi", 0x2207: "irq", 0x220C: "nmi", 0x220E: "irq"}
+
+
+def vector_scan(t, img):
+    """SA-1 cartridges: constants that are stored to a register which holds a start address, $2203-$2208 of the SA-1, $220C-$220F of the
+    main processor. They are addresses in bank $00. A handler gets 16-bit registers, as those of the vectors in the ROM do (kit/new.py).
+    In RAM such a handler is a JML that the program builds: its address is a cell like that of a `hook` line; what the SA-1 calls
+    $0000-$07FF is $3000-$37FF of the main processor, which writes it.
+    -> [(site offset, target address, m, x, None)], [hooks]"""
+    out, hooks = [], []
+    if M.mode != "sa1":
+        return out, hooks
+    regs, nxt = {}, None                    # register -> (immediate, bytes, site)
+    for o in sorted(k for k in t.iflags if k < M.size):
+        op = img[o]
+        ln = oplen(op, *min(t.iflags[o]))
+        if o != nxt:
+            regs = {}
+        nxt = o + ln if op not in c816.TERMINATORS else None
+        operand = int.from_bytes(img[o + 1:o + ln], "little")
+        mn, mode = OPS[op]
+        if op in LOAD_IMM:
+            regs[mn[2]] = (operand, ln - 1, o)
+        elif mn in ("STA", "STX", "STY"):
+            v, index = regs.get(mn[2]), {"dx": "X", "ax": "X", "dy": "Y", "ay": "Y"}.get(mode)
+            at = operand if mode in ("a", "al") else operand + regs[index][0] if index in regs and regs[index][1] == 2 else None
+            what = VECTOR_REGS.get(at & 0xFFFF) if at is not None and not at & 0x400000 else None
+            if what is None or v is None or v[1] != 2:
+                continue
+            w = 1 if what == "reset" else 0
+            if v[0] >= 0x8000:
+                out.append((v[2], v[0], w, w, None))
+            elif v[0] < 0x2000:
+                hooks.append((v[0] + 1 + (0x3000 if at & 0xFFFF < 0x2209 and v[0] < 0x800 else 0), w, w, 0, True))
+        else:
+            for r, names in REG_WRITERS.items():
+                if mn in names:
+                    regs.pop(r, None)
+            if mn in ("JSR", "JSL", "MVN", "MVP"):
+                regs = {}
+    return out, hooks
+
+
 def apply_immslots(t, img, database, log=None):
     """Seed the code addresses found by immslot_scan (tier of the storing instruction) until
     nothing new turns up. Returns the final list for the code map. `log` collects the seeds
     that were applied, as (address, m, x, tier, 0)."""
     while True:
+        started, cells = vector_scan(t, img)
+        cells = [h for h in dict.fromkeys(cells) if h[0] not in [c[0] for c in database.hooks]]
         found = [f + (None,) for f in immslot_scan(t, img, database)] + immarg_scan(t, img, database) + \
-            hook_scan(t, img, database)
+            hook_scan(t, img, database.hooks + cells) + started
         new = False
         for (site, target, m, x, _slot) in found:
             to = to_off(target)
@@ -420,6 +465,7 @@ def render(t, img, database):
         head += "# copargs <COP or BRK> +<n> ...  n bytes of parameters behind it; addresses among them at these offsets\n"
     lines = {}
     other = {}                  # (file, its run bank, the banks its code runs in) -> [range]
+    wrong = []                  # jumps in code that runs at another place of its bank (other_view)
     for (s, e, m, x, tier, _st, reg) in code_ranges(t, img, database):
         cs = canon(s)
         if reg is None:
@@ -430,12 +476,17 @@ def render(t, img, database):
             warns.append("code range %s-%s crosses the end of %s" % (fa(cs), fa(ce), reg.path))
         lines.setdefault(reg.module, []).append((cs, "code %s-%s m%d x%d t%d" % (
             fa(cs), fa(ce), 8 if m else 16, 8 if x else 16, tier)))
-        banks = set(t.ibank.get(o) for o in range(s, e) if t.kind[o] == 1)
-        if s < M.size and banks != {reg.run} and s not in t.anybank:
+        starts = [o for o in range(s, e) if t.kind[o] == 1]
+        wrong += [o for o in starts if img[o] in BANK_JUMPS and other_view(o, t.ibank[o]) and o not in t.anybank]
+        banks = set(t.ibank.get(o) for o in starts if not other_view(o, t.ibank[o]))
+        if s < M.size and banks and banks != {reg.run} and s not in t.anybank:
             other.setdefault((reg.path, reg.run, ",".join("%02X" % b for b in sorted(banks))), []).append((cs, ce))
     for (path, run, banks), rs in sorted(other.items()):
         warns.append("%s has run=%02X, but %d code range(s) of it run in bank(s) %s: %s%s; cut the file there, and give each part its bank" % (
             path, run, len(rs), banks, " ".join("%s-%s" % (fa(a), fa(b)) for a, b in rs[:4]), " ..." if len(rs) > 4 else ""))
+    for o in wrong:
+        warns.append("the code at %s runs in bank %02X, at another address, and jumps there with 16 bits: the source has the target in bank %02X. "
+                     "`anybank` says that this is right" % (fa(canon(o)), t.ibank[o], canon(o) >> 16))
     for site, (tab, ents, is_call) in sorted(t.tables.items()):
         if not ents:
             continue
@@ -495,7 +546,7 @@ def set_run_banks(t, database):
     for o in range(M.size):
         if t.kind[o] == 1:
             reg = database.region_at(canon(o))
-            if reg is not None and reg.image == "rom":
+            if reg is not None and reg.image == "rom" and not other_view(o, t.ibank.get(o)):
                 banks.setdefault(reg, set()).add(t.ibank.get(o))
     want = {reg: next(iter(b)) for reg, b in banks.items() if len(b) == 1 and b != {reg.run} and None not in b}
     if not want:
@@ -507,8 +558,8 @@ def set_run_banks(t, database):
         entry, hash_, note = lines[reg.line - 1].partition("#")
         words = [w for w in entry.split() if not w.startswith("run=")]
         first = []
-        if reg.start & 0xFFFF < 0x8000 and not M.whole_bank(bank):      # that bank shows the upper half only
-            cut = reg.start & 0xFF0000 | 0x8000
+        cut = reg.start & 0xFF0000 | 0x8000
+        if reg.start & 0xFFFF < 0x8000 and cut < reg.end and not M.whole_bank(bank):      # that bank shows the upper half only
             stem, ext = os.path.splitext(words[2])
             first = ["%s-%s  %s  %s_lo%s" % (fa(reg.start), fa(cut), words[1], stem, ext)]
             words[0], words[2] = "%s-%s" % (fa(cut), words[0].split("-")[1]), "%s_hi%s" % (stem, ext)
