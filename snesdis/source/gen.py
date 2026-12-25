@@ -1433,12 +1433,15 @@ class Generator:
 
     def _struct_expr(self, ins, mode):
         """What the X= / Y= / D= context says about an operand (docs/database.md, "Register context"):
-        None, ("field", text), ("ptr", context) or ("offset", context). The views of the register are
+        None, ("field", text), ("ptr", context), ("offset", context) or ("no field", context) for a place
+        in the record that has no name. The views of the register are
         tried left to right; a struct applies when the operand is smaller than the struct and a field
         covers it. A direct-page indexed operand (`$95,x`) is a field of the record X/Y points at only
         where D = 0: with another direct page the record offset would be D + operand."""
         p = self.p
-        P = ins.val
+        P, front = ins.val, ""
+        if mode == "alx" and P >> 16 == 0x7E:                   # lda f:$7E0045,x: the bank, and the field at $45
+            P, front = P & 0xFFFF, "$7E0000+"                   # (in $7F it is a table from the start of the bank on)
         key = None
         if mode in DP_MODES:
             d = p.ctx["D"].get(ins.off)
@@ -1457,6 +1460,7 @@ class Generator:
             dp0 = d is not None and d == ("const", 0)
         else:
             dp0 = True
+        inside = False
         for it in p.reg_views(key, ins.off):
             if it[0] == "struct":
                 if not dp0:
@@ -1464,14 +1468,15 @@ class Generator:
                 st = self.db.structs[it[1]]
                 if P >= st.size:
                     continue
+                inside = True
                 f = self._field_expr(st, P, it[2])
                 if f is not None:
                     if ctxline is not None:
                         self.ctx_used.add(id(ctxline))
-                    return ("field", f)
+                    return ("field", front + f)
             else:
                 return (it[0], ctxline)
-        return None
+        return ("no field", ctxline) if inside and key != "D" else None
 
     @staticmethod
     def _field_expr(st, P, views=()):
@@ -1575,6 +1580,9 @@ class Generator:
                     return _hex(P, digits), False
             if e is not None and e[0] == "offset":
                 no_of = e[1]
+            if ins.tgt is None and (e is not None and e[0] == "no field" or no_of is False and mode in ("ax", "ay", "alx")
+                                    and P >> 16 != 0x7F and p.is_displacement(ins)):
+                return _hex(P, digits), False       # a place in a record: the RAM name of the number would say something else
         if ins.tgt is not None:
             rt = p.ref_text(ins.tgt, ins.off)
             if rt is not None:

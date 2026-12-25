@@ -254,7 +254,7 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 |---|---|---|
 | `DB=` | `$7E` | absolute operands are in this bank |
 | `D=` | `$0200`, or a struct | direct-page operand is RAM at `D+n`, or a field |
-| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record |
+| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record, `$7E0045,x` too (`$7E0000+Struct::field`); a place in it without a field stays a number |
 | | `ptr` | the register is an address: the operand stays a number |
 | | `offset` | the register is an offset: the operand names the table |
 | `scope=` | `a,b` or `+a` | which scoped RAM names are visible; `+` in front of the outer ones |
