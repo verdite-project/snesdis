@@ -219,9 +219,10 @@ class FirstDifference(unittest.TestCase):
 
     def group(self, a, b, frame=1):
         def popen(argv, **kw):
-            _job, rom, _state, _start, _frames, out = argv[-6:]
-            with open(out, "w", encoding="utf-8") as f:
-                f.write(self.text(a if rom == "a" else b))
+            _job, rom, _state, start, _frames, out = argv[-6:]
+            log = a if rom == "a" else b
+            with open(out, "w", encoding="utf-8") as f:             # one for all, or {frame: the log that begins there or before the next}
+                f.write(self.text(log if isinstance(log, list) else log[min(log, key=lambda n: abs(n - int(start)))]))
             with open(out + ".wram", "wb") as f:
                 f.write(bytes(0x20000))
             return mock.Mock(wait=lambda: 0)
@@ -255,6 +256,11 @@ class FirstDifference(unittest.TestCase):
         a, b = (self.HEAD + [(0x809004, "STA $10", v, 0x10), (0x809006, "STA $2118", v, 0x802118)] + self.TAIL for v in (7, 9))
         self.assertEqual(self.group(a, b), "the same instructions, other bytes to $2118 by 809006, stored by 809006 STA $2118")
         self.assertEqual(self.group(a, a), "the same instructions, other data")
+
+    def test_another_picture_from_before(self):
+        """The bytes were sent long before the frame that shows them: the log begins earlier until they are in it."""
+        a, b = ({0: self.HEAD + self.TAIL, 86: self.HEAD + [(0x809004, "STA $10", v, 0x10), (0x809006, "STA $2118", v, 0x802118)] + self.TAIL} for v in (7, 9))
+        self.assertEqual(self.group(a, b, 100), "the same instructions, other bytes to $2118 by 809006, stored by 809006 STA $2118")
 
     def test_which_jobs(self):
         c = {"video": [0, 0], "apu": [0, 0], "spc": [0, 0], "map": [0, 0], "ppu": [0, 0], "spcio": [0, 3], "frames": 9, "len_a": 9, "len_b": 9}

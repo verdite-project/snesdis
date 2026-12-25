@@ -125,12 +125,12 @@ def one(job, a, b, states, frame, work):
             la, lb = D.Lines(logs[0]), D.Lines(logs[1])
             pa, pb = D.places(logs[0]), D.places(logs[1], back)
             r, detours = search(pa, pb, la, lb, D.handlers(a))
-            if not r or r[0] >= 2 or start == 1:
+            w = D.picture((a, b), logs, la, lb, pa, pb) if r is None and not detours else None
+            if start == 1 or (r[0] >= 2 if r else w or detours):        # else the cause lies before the log
                 break
         if r is None:
             if detours:
                 return "short detours only"
-            w = D.picture((a, b), logs, la, lb, pa, pb)
             if w is None:
                 return "the same instructions, other data"
             (i, reg, got), _other, k = w
