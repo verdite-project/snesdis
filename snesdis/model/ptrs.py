@@ -380,8 +380,8 @@ class Finder:
                         src = pi
                     elif src is None and reg in ("X", "Y") and mn == "TA" + reg:
                         ldop = 0x69                        # `adc #base / tay`: the immediate is the base
-                    elif src is None and reg in ("X", "Y", "A") and mn in CHANGES[reg]:
-                        break                              # the register comes from somewhere else
+                    elif src is None and (mn in CHANGES["A"] if ldop == 0x69 else reg in ("X", "Y", "A") and mn in CHANGES[reg]):
+                        break                              # the register (or the A it is a copy of) comes from somewhere else
                     elif aimm is None and pi.op in (0xA9, 0x09) and bank.startswith("A."):
                         aimm = pi
                     elif aimm is None and mn in CHANGES["A"] and mn != "XBA" and bank.startswith("A."):

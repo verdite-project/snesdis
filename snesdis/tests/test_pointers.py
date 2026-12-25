@@ -273,6 +273,32 @@ shows:  lda [$66]
             self.assertRegex(ops[at(self.n[high])], r"^\^")
         self.moved()
 
+    def test_ptrarg_with_a_copy_of_a(self):
+        """`adc #base / tay` names an address; an `adc` whose sum went elsewhere before `lda table,x / tay` does not."""
+        ops = self.game("""
+extra:  txa
+        clc
+base:   adc #.loword(blob+4)
+        tay
+        lda #^blob
+        jsr shows
+        lda z:$20
+        clc
+number: adc #.loword(blob+4)                        ; by chance
+        sta z:$22
+        lda f:wordsA,x
+        tay
+bank:   lda #^blob
+        jsr shows
+        rts
+shows:  sta z:$68
+        sty z:$66
+        rts
+""", seeds=["ptrarg {shows} Y bank=A.lo"])
+        self.assertRegex(ops[at(self.n["base"])], r"^\.loword\(data_82\w+(\+4)?\)$")
+        self.assertNotIn(at(self.n["number"]), ops)
+        self.assertNotIn(at(self.n["bank"]), ops)
+
     def test_ptrarg_with_two_ways_to_one_call(self):
         """Each way has the address and the bank of its own block."""
         ops = self.game("""
