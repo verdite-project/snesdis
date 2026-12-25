@@ -3,7 +3,8 @@
 
     python tools/show.py <address|name> [-n LINES]
         A code address or routine name: the whole routine around it, with callers and callees.
-        A data label / ROM data address: the data from there, with who references it.
+        A data label / ROM data address: the data from there up to the next code, with who references it.
+        A range (C0:1234-C0:1300, or C0:1234 +$CC): all that is in it, code and data.
         A RAM or hardware address or name ($1D01, 7E:A170, textPtr, INIDISP): who reads/writes it.
         A service of the game or its number (COP_WAIT, cop:C1, brk:03): its parameters and every call.
         A constant, or a number of a constant group (FLAG_X, StoryFlag=$1A2): the calls and operands that use it.
@@ -327,8 +328,58 @@ def show_routine(prog, g, off, maxlines, exact):
                 ext = [r for r in xrefs_rom(prog, o) if not (start <= r[0] < end)]
                 if ext:
                     print("; %s is entered from outside: %s" % (l2.name, ", ".join(fa(canon(r[0])) for r in ext[:6])))
-    for line in listing(prog, g, start, end, maxlines):
+    lines = listing(prog, g, start, end, maxlines)
+    for line in lines:
         print(line)
+    if end < reg.offend and not (lines and lines[-1].startswith("... (")):
+        kind = "code" if prog.kind[end] == 1 else "data"
+        if kind == "data" or prog.kind[start] != 1:
+            print("; ends here: %s at %s (a range shows both: python tools/show.py %s-%s)" % (kind, fa(canon(end)), fa(canon(start)), fa(canon(reg.offend - 1) + 1)))
+
+
+def show_range(prog, g, start, end, maxlines):
+    """Everything in [start, end), one file after the other."""
+    while start < end:
+        reg = prog.region_of(start)
+        if reg is None:
+            print("; %s is in no file of db/modules.txt" % fa(canon(start)))
+            return
+        stop = min(end, reg.offend)
+        print("; %s-%s   module %s   file %s" % (fa(canon(start)), fa(canon(stop - 1) + 1), reg.module, reg.path))
+        lines = listing(prog, g, start, stop, maxlines)
+        for line in lines:
+            print(line)
+        maxlines -= len(lines)
+        if maxlines <= 0:
+            if stop < end and not lines[-1].startswith("... ("):
+                print("... (-n to see more)")
+            return
+        start = stop
+
+
+def resolve_range(prog, text, size=None):
+    """`A-B`, or A with the size `+N`: -> (start, end) as image offsets, or None. A and B: addresses or labels."""
+    first, dash, last = text.partition("-")
+    if size is None and not dash or size is not None and (dash or not size.startswith("+")):
+        return None
+    a = resolve(prog, first, False)
+    b = resolve(prog, last, False) if dash else None
+    try:
+        n = c816.parse_num(size[1:]) if size is not None else None
+    except ValueError:
+        return None
+    if a is None or a[0] != "rom":
+        return None
+    if dash and b is None:                      # the end of the last bank is the address of no byte
+        try:
+            o = to_off(parse_addr(last) - 1)
+        except ValueError:
+            return None
+        b = None if o is None else ("rom", o + 1)
+    if n is None and (b is None or b[0] != "rom"):
+        return None
+    end = a[1] + n if n is not None else b[1]
+    return (a[1], end) if a[1] < end <= prog.n else None
 
 
 def resolve(prog, text, ram_first=None):
@@ -444,6 +495,7 @@ def list_modules(prog):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="?")
+    ap.add_argument("size", nargs="?", help="+N: the range of N bytes from the target on")
     ap.add_argument("-n", type=int, default=400, help="maximum lines of listing (default 400)")
     ap.add_argument("--at", action="store_true")
     ap.add_argument("--refs", action="store_true")
@@ -485,6 +537,13 @@ def main(argv=None):
         return 0
     if not args.target:
         ap.print_help()
+        return 1
+    span = resolve_range(prog, args.target, args.size)
+    if span is not None:
+        show_range(prog, g, *span, args.n)
+        return 0
+    if args.size is not None:
+        print("no range of the ROM: %s %s (want C0:1234 +$CC, or C0:1234-C0:1300)" % (args.target, args.size))
         return 1
     r = resolve(prog, args.target, True if args.ram else (False if args.program else None))
     s = resolve_service(prog, args.target) if r is None or ":" in args.target else None

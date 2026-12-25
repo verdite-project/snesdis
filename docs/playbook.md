@@ -281,6 +281,7 @@ everything that is built on the same tools fails the same way later, a hundred t
 python tools/show.py --modules               # how much is named
 python tools/show.py --unnamed <module>      # most-called first
 python tools/show.py C0:1234                 # a routine, its callers and callees
+python tools/show.py C0:1234-C0:1400         # all that is there, code and data (or: C0:1234 +$1CC)
 python tools/show.py 7E:0123                 # everything that reads or writes this address
 python tools/show.py SRV_WAIT                # calls of a service (COP, BRK); FLAG_X: who tests or sets it
 python tools/dis/relayout.py                 # cut the source into files by subsystem
