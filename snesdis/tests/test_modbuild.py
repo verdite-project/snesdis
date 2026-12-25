@@ -592,5 +592,28 @@ class Outputs(Mod):
         self.assertFalse({"toy.unchecked.sfc", "shift-map.unchecked.tsv"} & self.files())
 
 
+class Columns(unittest.TestCase):
+    """`Label+2` follows its byte, and `2+Label` is always two bytes behind the label."""
+
+    def plan(self, new):
+        lab = SimpleNamespace(name="Records", off=0x100)
+        prog = mock.Mock(labels={0x100: lab}, label_by_name={"Records": lab}, ptr_field_offs=[], ptr_fields={})
+        prog.anchor = lambda o: (0x100, o - 0x100)
+        a = modbuild.ModAsset(prog, 0x100, 0x108, SimpleNamespace(codec="bytes", file=os.path.join(modbuild.ROOT, "x"), line=1), "x.bin", bytes(range(8)), new)
+        a.align()
+        plan = modbuild.ModPlan(prog)
+        plan.changed[a.o, a.e] = a
+        return plan
+
+    def test_the_first_record_got_longer(self):
+        plan = self.plan(bytes([0, 9, 9, 9]) + bytes(range(2, 8)))
+        with mock.patch.object(modbuild, "snes", lambda o: "%06X" % o):
+            self.assertEqual(plan.remap_expr("Records+5", 0), "Records+7")
+            self.assertEqual(plan.remap_expr(".loword(5+Records)", 0), ".loword(5+Records)")
+            self.assertEqual(plan.errors, [])
+            plan.remap_expr("Records+1", 0)
+        self.assertRegex(plan.errors[0], r"Records\+1 points into the edited part; .* write 1\+Records in operands.txt")
+
+
 if __name__ == "__main__":
     unittest.main()

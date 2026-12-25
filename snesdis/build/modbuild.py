@@ -589,8 +589,9 @@ class ModPlan:
     def remap(self, a, o_lab, d, what):
         n0, n1 = self.place(a, o_lab, d)
         if n0 is None or n1 is None:
-            self.errors.append("%s: %s to %s+%d points into the edited part; its new position is unknown" % (
-                a.where(), what, self.p.labels[o_lab].name, d))
+            name = self.p.labels[o_lab].name
+            self.errors.append("%s: %s to %s+%d points into the edited part; its new position is unknown%s" % (
+                a.where(), what, name, d, " (for a column of records write %d+%s in operands.txt: always %d behind the label)" % (d, name, d) if d else ""))
             return None
         return n1 - n0
 

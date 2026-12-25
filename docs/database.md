@@ -272,6 +272,9 @@ the line, or an `entry` line names the place, a register it does not give is unk
 otherwise lint and the build report it. The same holds for the lines of `operands.auto.txt`: one that does not fit, or a `ptrimm` line without effect, is an error when the address stays a
 number, because such a ROM is right in its place and wrong when it moves. A code label of kind `local` that a line in another routine names becomes a global one (`loc_C12345`), with a warning: give it kind `entry` and a name. A plain number pins the operand: `C1:8000 $FF8000` for a store into the ROM that has no effect, `C1:8010 $E080` for a constant that looks like an address.
 
+`Label+2` is the byte two behind the label in the original: in a `--mod` build it follows that byte, and the build refuses it when the byte lies in the edited part. A column of
+records is another thing, `2+Label`: always two bytes behind the label, whatever became of the range.
+
 For a call of a service see [above](#service-calls).
 
 `frames.txt`: `<routine or range>[,...] <offset> <size> <name>` names locals of code with `D=frame`. `show.py --frame <routine>` prints the frame.
