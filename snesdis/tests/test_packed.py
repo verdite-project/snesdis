@@ -5,7 +5,8 @@ import re
 import unittest
 from unittest import mock
 
-from snesdis.model import packed
+from snesdis.mapping import Mapping
+from snesdis.model import packed, views
 from snesdis.tests import toyrom
 from snesdis.tests.toyrom import at
 
@@ -212,6 +213,8 @@ class Fields(Case):
         """The static check computes the value itself, and has its own words for a place without one."""
         from types import SimpleNamespace
         from snesdis.build import shiftcheck
+        for module in (packed, shiftcheck, views):          # not the map of the game the test runs in
+            self.enterContext(mock.patch.object(module, "M", Mapping("hirom", 0x200000)))
         lay = SimpleNamespace(delta=lambda o, _site=None: self.delta)
         f = shiftcheck.Field(0, 0, 3, "packed24", 0x18040, 0x818040, (packed.Form(0x80), 0x8040))
         self.delta = 0x10

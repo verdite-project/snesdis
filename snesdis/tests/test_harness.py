@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate
+from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate, ram
 from snesdis.mapping import Mapping
 from snesdis.tests import toyrom
 
@@ -196,6 +196,7 @@ class WorkRam(unittest.TestCase):
 
     def test_ranges(self):
         from snesdis.emu import run
+        self.enterContext(mock.patch.object(ram, "M", HIROM))                              # not the map of the game the test runs in
         with mock.patch.object(run, "DEFAULT_WRAM_EXCLUDE", "0100-01FF,1FF00-1FFFF"):
             self.assertEqual(jobcmp.safe_ranges(), [(0, 0x100), (0x200, 0x1FF00)])
         with mock.patch.object(run, "DEFAULT_WRAM_EXCLUDE", None):
