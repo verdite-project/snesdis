@@ -436,7 +436,7 @@ class Picture(unittest.TestCase):
         rom = bytearray(HIROM.size)
         rom[0x8000:0x8000 + len(self.ROM)] = self.ROM
         m = diverge.Memory(rom, wram.ljust(0x20000, b"\0"))
-        m.io[:7] = bytes((0, 0x18, 0x10, 0, 0x7E, 2, 0))
+        m.io[:7], m.known[:7] = bytes((0, 0x18, 0x10, 0, 0x7E, 2, 0)), b"\1" * 7
         return m
 
     def play(self, lines, **kw):
@@ -458,6 +458,17 @@ class Picture(unittest.TestCase):
         self.assertIsNone(diverge.other_picture(a.sent, a.sent, places, places))
         self.assertIsNone(diverge.other_picture(a.sent, b.sent, places, places[::-1]))       # not the same instruction
 
+    def test_registers_set_before_the_log(self):
+        """A transfer whose bank was set before the log began is left out, not read from bank 0; once it is set the transfer counts."""
+        with mock.patch.object(diverge, "M", HIROM):
+            m = self.memory()
+            m.known[4] = 0
+            m.dma(0, 1, False)
+            self.assertEqual(m.sent, [])
+            m.put(1, 0x4304, 0x7E)
+            m.dma(2, 1, False)
+            self.assertEqual([t[:2] for t in m.sent], [(2, 0x2118)])
+
     def test_what_was_there_before(self):
         m = self.play(self.frames(0)[2:], wram=b"\0" * 16 + b"\x55\x66")
         self.assertEqual(m.sent, [(2, 0x2118, [(0x55, 0x7E0010, None), (0x66, 0x7E0011, None)])])
@@ -472,7 +483,7 @@ class Picture(unittest.TestCase):
     def test_hdma_table(self):
         """Two lines on their own, then one byte for five lines."""
         m = self.memory(bytes((0x82, 1, 2, 5, 3, 0)))
-        m.io[0x10:0x18] = bytes((0, 0x0D, 0, 0, 0x7E, 0, 0, 0))
+        m.io[0x10:0x18], m.known[0x10:0x18] = bytes((0, 0x0D, 0, 0, 0x7E, 0, 0, 0)), b"\1" * 8
         with mock.patch.object(diverge, "M", HIROM):
             m.store(7, 0x80420C, 2, 1)
         self.assertEqual([[t[0] for t in s[2]] for s in m.sent], [[1, 2, 3]])

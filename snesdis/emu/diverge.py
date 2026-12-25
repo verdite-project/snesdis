@@ -241,12 +241,14 @@ def behind(s, i, back_at, lines):
 
 class Memory:
     """Work RAM and the DMA registers beside a log: what was sent to the PPU, and which line of the log stored it.
-    sent: [(index of the line, register $21xx, [(byte, address it was read from, line that stored it there or None)])]"""
+    sent: [(index of the line, register $21xx, [(byte, address it was read from, line that stored it there or None)])]
+    A transfer that uses a DMA register nobody wrote since the log began is left out: what is in it is not known."""
     UNIT = (1, 2, 2, 4, 4, 4, 2, 4)                     # bytes of a line of HDMA
 
     def __init__(self, rom, wram):
         self.rom, self.wram = rom, bytearray(wram)
         self.by, self.io, self.port, self.sent = {}, bytearray(0x80), 0, []
+        self.known = bytearray(0x80)                    # which of the DMA registers the log has set
 
     def ram(self, a):
         if a >> 17 == 0x3F:
@@ -271,7 +273,7 @@ class Memory:
         elif not a & 0x400000:
             r = a & 0xFFFF
             if r & 0xFF80 == 0x4300:
-                self.io[r & 0x7F] = v
+                self.io[r & 0x7F], self.known[r & 0x7F] = v, 1
             elif r == 0x2180:
                 self.put(i, 0x7E0000 | self.port, v)
                 self.port = self.port + 1 & 0x1FFFF
@@ -295,6 +297,8 @@ class Memory:
             if not mask >> (r >> 4) & 1:
                 continue
             c, to, lo, hi, bank, n0, n1, ind = self.io[r:r + 8]
+            if not all(self.known[r:r + (7 if not hdma else 8 if c & 0x40 else 5)]):
+                continue
             src, bank, n = lo | hi << 8, bank << 16, n0 | n1 << 8 or 0x10000
             if hdma:
                 if to < 0x40 and not c & 0x80:
