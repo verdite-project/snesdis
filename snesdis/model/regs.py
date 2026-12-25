@@ -280,9 +280,11 @@ class RegContexts:
         self.ijump_sites = {}
         for (a, slot, tg, _f, _l) in getattr(p.db, "ijumps", ()):
             s = to_off(a)
-            if s is None or s not in p.insn or p.insn[s].op not in (0x6C, 0x7C, 0xDC, 0xFC, 0x60, 0x6B):
+            if s is None or s not in p.insn or p.insn[s].op not in (0x6C, 0x7C, 0xDC, 0xFC, 0x60, 0x6B) and not self._into_ram(s):
                 continue
             ents = set(slot_targets.get(slot, ())) if slot is not None else set()
+            if p.insn[s].op != 0xDC and s < p.n:        # a jump of 16 bits stays in its bank, though routines of others use the same cell
+                ents = {t for t in ents if t >= p.n or canon(t) >> 16 == canon(s) >> 16}
             for t in tg:
                 o = to_off(t)
                 if o is not None and o in p.insn:
@@ -296,7 +298,7 @@ class RegContexts:
             if ins.op in (0x20, 0x22) and ins.tgt is not None and p.kind[ins.tgt] == 1:
                 entries.add(ins.tgt)
         # `per next-1 : jmp (cell)`: a call through a pointer, of the entries of a table or of an `ijump` line
-        self.pointer_calls = {s for s in self.site_table if s in p.insn and p.insn[s].op in (0x6C, 0xDC) and p.is_call(p.insn[s])}
+        self.pointer_calls = {s for s in self.site_table if s in p.insn and (p.insn[s].op in (0x6C, 0xDC) or self._into_ram(s)) and p.is_call(p.insn[s])}
         jt = set()
         for s, (ents, call) in self.site_table.items():
             (entries if call or s in self.pointer_calls else jt).update(ents)
@@ -320,6 +322,10 @@ class RegContexts:
             self.owners = cpu.Owners(p, self)
             self.sets_window = {o for o, ins in p.insn.items() if OPS[ins.op][0] in ("STA", "STX", "STY", "STZ") and (
                 ins.val & 0xFFFF in cpu.BWMAP and OPS[ins.op][1] in ("a", "al") or ins.val < 0x100 and ins.val | 0x2200 in cpu.BWMAP and OPS[ins.op][1] in ("d", "dx"))}
+
+    def _into_ram(self, off):
+        """A `jmp` or `jml` to a place in RAM, where the program has built the jump that goes on."""
+        return self.p.insn[off].op in (0x4C, 0x5C) and self.p.insn[off].tgt is None
 
     @staticmethod
     def _apply(summ, cur, a=U):
@@ -399,11 +405,11 @@ class RegContexts:
             # the callee takes the address off the stack, and with an RTL the bank below it
             st = st.copy()
             pop(st, 2)
-            if op == 0xDC and st.stk and st.stk[-1] == (1, p.run_bank(off)):
+            if op in (0xDC, 0x5C) and st.stk and st.stk[-1] == (1, p.run_bank(off)):
                 pop(st, 1)
             succ.append((nxt, self._call_state(st, self.site_table[off][0], off, calls)))
             return
-        if op in (0x6C, 0xDC) and off in self.ijump_sites:
+        if off in self.ijump_sites and (op in (0x6C, 0xDC) or self._into_ram(off)):
             for t in self.ijump_sites[off]:
                 succ.append((t, st))
             return

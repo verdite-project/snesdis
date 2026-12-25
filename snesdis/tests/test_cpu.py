@@ -123,6 +123,26 @@ class Processors(unittest.TestCase):
         self.assertIn("sta a:$6000 | saveFirst &", text)
         self.assertIn("lda a:$6000 | saveSecond &", text)
 
+    def test_jump_of_iram(self):
+        """A program called through a `jml` that stands in RAM has D and the window of the place that calls it."""
+        g = self.game(SOURCE.replace("        bra @loop\nboth:", """        phk
+        pea .loword(back2-1)
+place:  jml $000004
+back2:  bra back2
+prog:   lda $10
+        lda a:$6004
+        rtl
+both:"""))
+        n = g.names
+        lines = SEEDS + ["seed %s m8 x16 t1 cpu=sa1" % at(n["prog"]), "seed %s m8 x16 t1 entry cpu=sa1" % at(n["back2"])]
+        for more, want in (([], 1), (["ijump %s %s" % (at(n["place"]), at(n["prog"]))], 2)):
+            g.write("db/seeds.txt", "\n".join(lines + more + [""]))
+            self.ok(g, "code map", "trace")
+            self.ok(g, "", "reloc")
+            text = self.source(g)
+            self.assertEqual(text.count("lda z:<sharedFlag"), want)
+        self.assertEqual(text.count("saveSecond & $1FFF"), 2)
+
     def test_seed(self):
         """`cpu=` on the lines that say where code begins."""
         g = self.game()
