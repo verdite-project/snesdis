@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -12,6 +14,7 @@ from snesdis.emu import diverge, firstdiff, jobcmp, mesen, mkstate
 from snesdis.mapping import Mapping
 from snesdis.tests import toyrom
 
+ENV = dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))] + os.environ.get("PYTHONPATH", "").split(os.pathsep)))
 HIROM = Mapping("hirom", 0x100000, mirrors=(0x80, 0x00))
 
 
@@ -29,6 +32,50 @@ class Core:
 
     def SaveStateFile(self, path):
         pass                                                # a full disk
+
+
+class Batch(unittest.TestCase):
+    def test_a_worker_tells_the_plug_in_its_rom(self):
+        """Before the first job: a plug-in that looks up its addresses there has none otherwise."""
+        import queue
+        from snesdis.emu import batch, jobs, tracer
+        said, tasks, results = [], queue.Queue(), queue.Queue()
+        tasks.put(("run", {"id": "a"}, 1.0))
+        tasks.put(("stop",))
+        with mock.patch.object(jobs, "use_rom", lambda rom, *_: said.append(rom)), \
+                mock.patch.object(jobs, "run_job", lambda *_a, **_k: said.append("job") or {"ok": True}), \
+                mock.patch.object(tracer, "Tracer", mock.MagicMock()), mock.patch.object(mesen, "Mesen", mock.MagicMock()) as m, \
+                mock.patch.object(batch.os, "_exit", lambda *_: None, create=True):
+            m.return_value.dll.GetMemorySize.return_value = 16
+            with contextlib.suppress(Exception):            # what it writes after the job is not asked here
+                batch.worker_main(1, 0, "moved.sfc", "x", 1, tasks, results, None)
+        self.assertEqual(said[:2], ["moved.sfc", "job"], list(results.queue))
+
+
+class Probe(unittest.TestCase):
+    def test_it_tells_the_plug_in_its_rom(self):
+        from snesdis.emu import jobs, probe
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def machine(*_a, **_k):
+            seen.append("machine")
+            raise Stop
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(jobs, "use_rom", seen.append), \
+                mock.patch.object(mesen, "Mesen", machine), self.assertRaises(Stop):
+            probe.main(['{"id": "x"}', "--rom", "moved.sfc", "--out", folder])
+        self.assertEqual(seen, ["moved.sfc", "machine"])
+
+
+class OneMachine(unittest.TestCase):
+    def test_a_second_one_is_refused(self):
+        """In the DLL it would end the process without a word."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(mesen.Mesen, "made", "first"), \
+                self.assertRaisesRegex(RuntimeError, "one emulator per process.*first"):
+            mesen.Mesen(folder)
 
 
 class SaveStates(unittest.TestCase):
@@ -106,6 +153,35 @@ class StartStates(unittest.TestCase):
         self.assertEqual(n, 0)                              # not up to date: the next run tries again
 
 
+class Orphans(unittest.TestCase):
+    """The workers of `jobcmp.py run` learn from a pipe that it has ended."""
+    def test_killed_driver(self):
+        """A process that waits as a worker does ends when the one that started it is killed."""
+        worker = "import sys; from snesdis.emu import jobcmp; g = jobcmp.end_of(sys.stdin.fileno()); print('up', flush=True); print(g.wait(60), flush=True)"
+        driver = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', %r], stdin=subprocess.PIPE); time.sleep(60)" % worker)
+        p = subprocess.Popen([sys.executable, "-c", driver], env=ENV, stdout=subprocess.PIPE, text=True)
+        with p.stdout:
+            self.assertEqual(p.stdout.readline().strip(), "up")
+            p.kill()
+            p.wait()
+            self.assertEqual(p.stdout.readline().strip(), "True")
+
+    def test_worker_that_is_done(self):
+        """It ends as any program does while the run still holds the pipe; an exit status other than 0 is a crash to `run`."""
+        worker = "import sys; from snesdis.emu import jobcmp; jobcmp.end_of(sys.stdin.fileno()); print('done')"
+        p = subprocess.Popen([sys.executable, "-c", worker], env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with p.stdin, p.stdout, p.stderr:
+            self.assertEqual((p.wait(60), p.stdout.read().strip(), p.stderr.read()), (0, "done", ""))
+
+    def test_open_pipe(self):
+        r, w = os.pipe()
+        with os.fdopen(r, "rb") as f:
+            gone = jobcmp.end_of(f.fileno())
+            self.assertFalse(gone.wait(0.1))
+            os.close(w)
+            self.assertTrue(gone.wait(10))
+
+
 class WorkRam(unittest.TestCase):
     """The channel wram_safe of jobcmp."""
     ROWS = "# rom 12\n# id\tframes\tvideo\tapu\tspc\tmap\tppu\tspcio%s\nj\t20\t=\t=\t=\t=\t=\t=%s\n"
@@ -170,9 +246,10 @@ class FirstDifference(unittest.TestCase):
 
     def group(self, a, b, frame=1):
         def popen(argv, **kw):
-            _job, rom, _state, _start, _frames, out = argv[-6:]
-            with open(out, "w", encoding="utf-8") as f:
-                f.write(self.text(a if rom == "a" else b))
+            _job, rom, _state, start, _frames, out = argv[-6:]
+            log = a if rom == "a" else b
+            with open(out, "w", encoding="utf-8") as f:             # one for all, or {frame: the log that begins there or before the next}
+                f.write(self.text(log if isinstance(log, list) else log[min(log, key=lambda n: abs(n - int(start)))]))
             with open(out + ".wram", "wb") as f:
                 f.write(bytes(0x20000))
             return mock.Mock(wait=lambda: 0)
@@ -207,6 +284,11 @@ class FirstDifference(unittest.TestCase):
         self.assertEqual(self.group(a, b), "the same instructions, other bytes to $2118 by 809006, stored by 809006 STA $2118")
         self.assertEqual(self.group(a, a), "the same instructions, other data")
 
+    def test_another_picture_from_before(self):
+        """The bytes were sent long before the frame that shows them: the log begins earlier until they are in it."""
+        a, b = ({0: self.HEAD + self.TAIL, 86: self.HEAD + [(0x809004, "STA $10", v, 0x10), (0x809006, "STA $2118", v, 0x802118)] + self.TAIL} for v in (7, 9))
+        self.assertEqual(self.group(a, b, 100), "the same instructions, other bytes to $2118 by 809006, stored by 809006 STA $2118")
+
     def test_which_jobs(self):
         c = {"video": [0, 0], "apu": [0, 0], "spc": [0, 0], "map": [0, 0], "ppu": [0, 0], "spcio": [0, 3], "frames": 9, "len_a": 9, "len_b": 9}
         recs = {i: ([{"rot": dict(c, **kw)}], []) for i, kw in {
@@ -214,6 +296,8 @@ class FirstDifference(unittest.TestCase):
         self.assertEqual(firstdiff.differing(recs, "rot"), {"late": 5, "short": 8, "sound": 4})
         self.assertEqual(firstdiff.differing(recs, "rot", {"late"}), {"late": 5})
         self.assertEqual(firstdiff.differing(recs, "pad"), {})
+        self.assertEqual(firstdiff.differing(recs, "rot", channels=("video",)), {"late": 7, "short": 8})
+        self.assertEqual(firstdiff.differing(recs, "rot", channels=("spcio",)), {"short": 8, "sound": 4})
 
 
 @unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")

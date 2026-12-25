@@ -175,6 +175,12 @@ class Builds(unittest.TestCase):
         self.assertNotEqual(moved[0x8000:0xF000], rom[0x8000:0xF000])
         code, out, same, _f = self.build()                              # where nothing needs the room the bytes stay
         self.assertEqual((code, same), (0, bytes(rom)), out)
+        for spec in ("rotate,areas=BANK_80", "rotate,without=BANK_81"):     # nor in a bank that is left out
+            with self.subTest(spec):
+                code, out, moved, _f = self.build("--shift", spec)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(moved[0xF000:0x10000], rom[0xF000:0x10000])
+                self.assertNotEqual(moved[:0x8000], rom[:0x8000])
 
     def other(self, rom):
         """Work on another ROM with the same code for the length of a test."""

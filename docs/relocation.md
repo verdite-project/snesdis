@@ -71,6 +71,9 @@ where they are, whichever moves more.
 | `shuffle=1,keep=16` | every byte moves by a multiple of 16 (or another number). Fewer places to cut are left, about one in 16 |
 | `shuffle=1,labels` | cuts also at every name in untyped data. Strict: a table whose second column has a name of its own (`lda Table+2,x`) is parted too, and wants a `unit` line. Use it when the other builds are clean, for banks of data that `data.txt` does not describe yet |
 | `shuffle=1,areas=BANK_C1` | one bank |
+| `shuffle=1,without=BANK_E1+BANK_E2` | all banks but these |
+
+`areas=` and `without=` go with every layout. A bank that is left out keeps all its bytes but the pointers in it, also those that a `filler` line gives up as room.
 
 `shift-report.txt` says for each bank how many bytes moved, how many blocks there are, and which is the largest. A bank that is one block did not move: name and type what is in it.
 
@@ -106,6 +109,7 @@ python tools/emu/audit.py --inputs inputs/first.inp --moved build/rot --moved bu
 |---|---|---|
 | code that ran and is not in the code map | the trace stopped before it | `tablelen`, `hook`, `immslot`, `seed`: look at the instruction it came from |
 | words in data used as addresses | a table or record field nobody typed | the printed `ptrfield` lines, extended to the whole table by its shape |
+| words in packed programs used as addresses | the packed bytes of an `overlay` hold a word that its source has as a number | a type in `data.txt` or a `ptrfield` line for the *unpacked* address. A word that the source has as an address is not listed: it follows |
 | the same, "equal to an address in a comparison" | the word was only compared with a known address, never followed | the same |
 | constants and operands used as addresses | | the printed `ptrimm` line |
 | addresses the database has in another bank | a pointer table that runs on into something else, or a wrong `bank=`, `DB=` | correct that line; a `ptrfield` line of your own wins |
@@ -153,7 +157,8 @@ Then look for the same kind of thing everywhere else. After each fix: trace, rel
 
 - *Work RAM* holds return addresses and pointers. `compare.py` leaves out what `[emulator] wram_exclude` lists (channel `wram_safe`); `wram` compares all.
 - *Timing.* Moved code takes some cycles more or less (page crossings; reads that run over the end of a bank). Single frames of `spc` differ while `spcio`, the sequence of values the sound CPU read, is equal;
-  or `video` differs in a frame and `ppu` does not.
+  or `video` differs in a frame and `ppu` does not. When a load takes a frame more, all later frames differ; `compare.py` then says that the pictures and the writes to the sound ports are
+  the same ones in the same order, only later.
 - *Stray reads of the original.* Code that reads past its table gets other bytes when the neighbour moved. Show it by the read
   address; the code stays as it is.
 

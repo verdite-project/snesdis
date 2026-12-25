@@ -27,6 +27,7 @@ The tools need Python 3.11 or newer (`tomllib`).
 | | `number_cells` | cells of work RAM (`[0x00, 0x20]`) in which some routines take an address and others two numbers, such as a place on the screen: `lda #$0080 : sta $00 : lda #$0040 : sta $02`. A constant stored there counts as an address only in a routine that itself uses the cell as `[$00]`; for a routine that hands an address on write `ptrarg` or `ptrimm`. Look at the constants `reloc.py` finds: many of them just behind the start of a bank are a sign |
 | `[output]` | `expand` | size of a larger output ROM for `build.py --move` when `--expand` is not given |
 | | `numbers` | data that no codec describes is written as numbers when a piece of it (up to the next label or pointer) has at most so many bytes, in every file (default 0: only tables beside code, up to 16 bytes untyped and 256 typed; the rest is an `.incbin` of the ROM). Leave it out when the generated source is kept in git |
+| | `codec_steps` | how many `!build` steps of the manifests run at the same time (default 1: one after the other, in the order of the manifests). More only when no step reads what another one writes into the build directory |
 | `[plugins]` | `codecs`, `overlays`, `emulator` | Python files of the game, relative to the game root (see below) |
 | `[emulator]` | `boot` | steps of `mkstate.py` that lead from power-on to a playable state; `mkstate.py --states` saves it as `boot.mss` (a game with an `emulator` plug-in names its states there instead) |
 | | `wram_exclude` | file of RAM ranges that hold addresses of the code and so differ between two layouts; `run.py` leaves them out of the RAM hash |
@@ -87,7 +88,12 @@ line. A packing has `unpack(data, offset) -> (bytes, packed length)`, `pack(byte
 the byte after a packed program shorter than its slot. The program is linked at its RAM address, packed
 and put into its slot, and the link is repeated until it is stable. The slot is a line of a manifest in
 `db/assets/` (its `!build` line may be missing) and the program has its own files in `db/modules.txt`
-with `image=NAME`.
+with `image=NAME`. With `--mod` the slot is as long as the file the codec made for it, or as the packed program when that is longer.
+
+A packing whose blocks an asset tree can change also has `contents(bytes) -> bytes`: `pack()` is given the linked program, and this says what
+it packs in its place, the block of the tree with the addresses of this link, which the linked one tells. Without a change it returns
+the same bytes. The check of a build that moves compares the packed bytes with it and names the program: the addresses in
+bytes of its own are the packing's word.
 
 **`emulator`**: a module with `GAME`, an instance of a subclass of `snesdis.emu.game.EmuGame`
 (`snesdis/emu/game.py`, which describes every member): how to reach a playable state, the named start

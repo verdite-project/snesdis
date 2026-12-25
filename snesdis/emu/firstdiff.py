@@ -1,12 +1,14 @@
 """firstdiff.py -- the first instruction at which each differing job leaves the original's path, in groups.
 
     python tools/emu/firstdiff.py OUT --states DIR --b NAME=ROM [--list LIST ...] [--ids ID,ID...|@FILE] [--workers N]
+                                  [--channels video,...]
 
 diverge.py for the jobs of a list. OUT is a folder of `jobcmp.py run`, DIR the same --states, NAME=ROM one of its
 moved ROMs (its shift map beside it). For every job of OUT that differs on NAME, both ROMs play it again from its start
 state and log the instructions around the first differing frame; the logs are matched as diverge.py does it (moved
 interrupts, wait loops, pointer carries). A detour of at most 40 instructions after which both do the same again is
-passed over and counted.
+passed over and counted. A job whose sound commands come a few clocks apart from its first frame on differs there, too;
+--channels video looks at the first frame with another picture instead.
 
 One line per group, the largest first: number of jobs, the last common instruction, the instruction behind it in
 the original, and the nearest load before it whose value differs and is not the same address moved. When the path is
@@ -123,12 +125,12 @@ def one(job, a, b, states, frame, work):
             la, lb = D.Lines(logs[0]), D.Lines(logs[1])
             pa, pb = D.places(logs[0]), D.places(logs[1], back)
             r, detours = search(pa, pb, la, lb, D.handlers(a))
-            if not r or r[0] >= 2 or start == 1:
+            w = D.picture((a, b), logs, la, lb, pa, pb) if r is None and not detours else None
+            if start == 1 or (r[0] >= 2 if r else w or detours):        # else the cause lies before the log
                 break
         if r is None:
             if detours:
                 return "short detours only"
-            w = D.picture((a, b), logs, la, lb, pa, pb)
             if w is None:
                 return "the same instructions, other data"
             (i, reg, got), _other, k = w
@@ -152,12 +154,12 @@ def job_lists(given):
     return sorted(glob.glob(os.path.join(d, "*.jsonl")))
 
 
-def differing(recs, name, ids=None):
-    """{job id: first differing frame on the moved ROM `name`} of the records of jobcmp.results"""
+def differing(recs, name, ids=None, channels=CHANNELS + ("spcio",)):
+    """{job id: first differing frame on the moved ROM `name`, in one of `channels`} of the records of jobcmp.results"""
     out = {}
     for i, (good, _errors) in recs.items():
         for c in (x[name] for x in good if name in x):
-            at = [c[k][1] for k in CHANNELS if c[k][0]] + ([c["spcio"][1]] if c["spcio"][0] else [])
+            at = [c[k][1] for k in CHANNELS + ("spcio",) if k in channels and c[k][0]]
             if (at or c["len_a"] != c["len_b"]) and (ids is None or i in ids):
                 out[i] = max(1, min(at or [c["frames"]]))
     return out
@@ -177,11 +179,16 @@ def main(argv=None):
     ap.add_argument("--a", default=ROM, help="the original")
     ap.add_argument("--list", action="append", default=[], help="job list with the jobs of OUT; repeatable")
     ap.add_argument("--ids", help="only these jobs (comma-separated, or @FILE)")
+    ap.add_argument("--channels", default=",".join(CHANNELS + ("spcio",)), help="only what differs in these, from its first frame there")
     ap.add_argument("--workers", type=int, default=2, help="jobs at once, two emulators each (default 2)")
     a = ap.parse_args(argv)
+    channels = a.channels.split(",")
+    unknown = sorted(set(channels) - set(CHANNELS) - {"spcio"})
+    if unknown:
+        raise SystemExit("--channels: %s is none of %s" % (", ".join(unknown), ", ".join(CHANNELS + ("spcio",))))
     (name, rom), = jobcmp.parse_b([a.b]).items()
     jobs = {j["id"]: j for f in job_lists(a.list) for j in jobcmp.load_list(f)}
-    todo = differing(jobcmp.results(a.out), name, jobcmp.want_ids(a.ids) if a.ids else None)
+    todo = differing(jobcmp.results(a.out), name, jobcmp.want_ids(a.ids) if a.ids else None, channels)
     lost = sorted(set(todo) - set(jobs))
     if lost:
         raise SystemExit("in no list (--list): %s" % ", ".join(lost))

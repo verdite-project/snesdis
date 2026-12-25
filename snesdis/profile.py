@@ -33,7 +33,7 @@ KEYS = {
     "sram": {"size": (int, 0), "bank": (int, None)},
     "trace": {"trap": (list, []), "max_drop": (float, 1.0)},
     "pointers": {"ffff_is_end": (bool, False), "bank_without_base": (bool, False), "number_cells": (list, [])},
-    "output": {"expand": (int, 0), "numbers": (int, 0)},
+    "output": {"expand": (int, 0), "numbers": (int, 0), "codec_steps": (int, 1)},
     "plugins": {"codecs": (str, None), "overlays": (str, None), "emulator": (str, None)},
     "emulator": {"boot": (list, []), "wram_exclude": (str, None), "sample": (str, None)},
 }
@@ -102,6 +102,9 @@ class Profile:
             raise ProfileError("%s: [pointers] number_cells: want addresses of work RAM, 0 to 0xFFFF" % where)
         self.expand = val["output", "expand"]
         self.numbers = val["output", "numbers"]
+        self.codec_steps = val["output", "codec_steps"]
+        if self.codec_steps < 1:
+            raise ProfileError("%s: [output] codec_steps must be 1 or more" % where)
         self.plugin_files = {k: val["plugins", k] for k in KEYS["plugins"]}
         self.boot, self.wram_exclude, self.sample = (val["emulator", k] for k in ("boot", "wram_exclude", "sample"))
         self._plugins = {}

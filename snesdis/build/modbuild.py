@@ -27,7 +27,7 @@ import re
 import subprocess
 import shlex
 import sys
-
+from concurrent.futures import ThreadPoolExecutor
 
 from snesdis.codec import registry as codecreg
 from snesdis import profile as gameprofile
@@ -72,6 +72,23 @@ def default_env(assets_dir=None):
     return env
 
 
+def run_steps(database, build_dir, env, timeout):
+    """Run the `!build` steps of the codecs, as many at a time as [output] codec_steps says. -> [(codec, exit code, its lines) or
+    (codec, None, why it could not run)] in the order of the manifests"""
+    rel_build = os.path.relpath(build_dir, ROOT).replace("\\", "/")
+
+    def run(step):
+        codec, cmd = step[:2]
+        cmdline = cmd.replace("{build}", rel_build).replace("{python}", sys.executable.replace("\\", "/"))
+        try:
+            r = subprocess.run(shlex.split(cmdline), cwd=ROOT, capture_output=True, text=True, timeout=timeout, env=env)
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+            return codec, None, str(e)
+        return codec, r.returncode, (r.stderr or r.stdout).strip().splitlines()
+    with ThreadPoolExecutor(P.codec_steps) as pool:
+        return list(pool.map(run, database.asset_cmds))
+
+
 def select_tree(build_dir, assets_dir, mod):
     """The codec outputs in <build>/assets are cached by some codecs (by modification time):
     when the asset tree or the kind of build changes, start from an empty output directory."""
@@ -92,22 +109,13 @@ def select_tree(build_dir, assets_dir, mod):
 def resolve(prog, build_dir, assets_dir, quiet, packed=None):
     """Run the codec build steps on `assets_dir` and take every built file as it is.
     -> (asset_files {(off, end): include path}, ModPlan)."""
-    database = prog.db
-    rel_build = os.path.relpath(build_dir, ROOT).replace("\\", "/")
-    env = codec_env(assets_dir)
     select_tree(build_dir, assets_dir, True)
     errors = []
-    for (codec, cmd, path, line) in database.asset_cmds:
-        cmdline = cmd.replace("{build}", rel_build).replace("{python}", sys.executable.replace("\\", "/"))
-        try:
-            r = subprocess.run(shlex.split(cmdline), cwd=ROOT, capture_output=True, text=True, timeout=900, env=env)
-        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
-            errors.append("codec %s: build step could not run: %s" % (codec, e))
-            continue
-        if r.returncode != 0:
-            msg = (r.stderr or r.stdout).strip().splitlines()
-            errors.append("codec %s: build step failed (exit %d):\n        %s" % (
-                codec, r.returncode, "\n        ".join(msg[-8:])))
+    for codec, code, said in run_steps(prog.db, build_dir, codec_env(assets_dir), 900):
+        if code is None:
+            errors.append("codec %s: build step could not run: %s" % (codec, said))
+        elif code != 0:
+            errors.append("codec %s: build step failed (exit %d):\n        %s" % (codec, code, "\n        ".join(said[-8:])))
     if errors:
         raise ModError("\n".join(errors))
     img = prog.img
@@ -130,14 +138,16 @@ def resolve(prog, build_dir, assets_dir, quiet, packed=None):
                 os.path.relpath(a.file, ROOT), a.line, a.path, snes(o), snes(e)))
         old = bytes(img[o:e])
         if o in slots:
-            # the slot of a program that runs from RAM is filled by build.py from the assembled program;
-            # after a first pass in which it did not fit, the slot is grown to the packed size
+            # the slot of a program that runs from RAM is filled by build.py from the assembled program. It is as long as the
+            # file the codec made; after a first pass in which the program did not fit, as long as the packed program
             out[(o, e)] = inc
             blob = (packed or {}).get(o)
-            if blob is not None and len(blob) > e - o:
+            if blob is not None and len(blob) != len(data):
+                data = bytes(blob)
                 with open(full, "wb") as f:
-                    f.write(blob)
-                plan.add(ModAsset(prog, o, e, a, inc, old, bytes(blob)))
+                    f.write(data)
+            if len(data) != e - o:
+                plan.add(ModAsset(prog, o, e, a, inc, old, data))
             continue
         fill = reg.padding(a.codec)
         pad = max(0, e - o - len(data)) if fill is not None else 0
@@ -579,8 +589,9 @@ class ModPlan:
     def remap(self, a, o_lab, d, what):
         n0, n1 = self.place(a, o_lab, d)
         if n0 is None or n1 is None:
-            self.errors.append("%s: %s to %s+%d points into the edited part; its new position is unknown" % (
-                a.where(), what, self.p.labels[o_lab].name, d))
+            name = self.p.labels[o_lab].name
+            self.errors.append("%s: %s to %s+%d points into the edited part; its new position is unknown%s" % (
+                a.where(), what, name, d, " (for a column of records write %d+%s in operands.txt: always %d behind the label)" % (d, name, d) if d else ""))
             return None
         return n1 - n0
 

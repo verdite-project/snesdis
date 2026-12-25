@@ -427,7 +427,8 @@ class Generator:
             growth = 0
             if self.mod is not None:            # what got longer needs the room first
                 growth = sum(a.delta for a in self.mod.changed.values() if any(r.off <= a.o < r.offend for r in regs))
-            named = self._named_free(last) if area[3] == "rom" and (shift or growth > free) else last.offend
+            stays = bool(shift.get("areas") and area[0] not in shift["areas"]) or area[0] in shift.get("without", ())
+            named = self._named_free(last) if area[3] == "rom" and (shift and not stays or growth > free) else last.offend
             if named < fs:                      # not one run of one byte: the bytes are gone when the space is used
                 self.stop[last.off] = fs = named
                 self.end_runs[(fs, last.offend)] = "filler"
@@ -437,7 +438,7 @@ class Generator:
             crowded, free = growth > free, max(0, free - max(0, growth))
             if area[3] != "rom":
                 continue
-            if shift.get("areas") and area[0] not in shift["areas"]:
+            if stays:
                 continue
             if shift.get("shuffle") is not None:
                 parts = self.shuffled[area[0]] = shuffle.plan(self, area, shift)
@@ -712,8 +713,21 @@ class Generator:
                 i += 1
         return out
 
+    def _mixed_fillers(self, reg):
+        """`filler` ranges inside a region whose bytes are not all the same: [(start, end)]. Each is one run from which a
+        layout may leave out bytes, the last ones first (_emit_raw)."""
+        p, stop, out = self.p, self.stop.get(reg.off, reg.offend), []
+        for (a, z) in self._filler_ranges():
+            a, z = max(a, reg.off), min(z, stop)
+            if z - a < 32 or p.img[a:z].count(p.img[a]) == z - a or any(p.kind[a:z]) or self._in_unit(a, z):
+                continue
+            i, j = bisect.bisect_right(self.lab_offs, a), bisect.bisect_right(self._special_offs, z - 1) - 1
+            if (i == len(self.lab_offs) or self.lab_offs[i] >= z) and (j < 0 or self._special[self._special_offs[j]][1] <= a):
+                out.append((a, z))
+        return out
+
     def _fill_runs(self, reg):
-        """Fill runs _emit_raw writes as .res inside a region (start, end), excluding free space."""
+        """Fill runs _emit_raw writes as .res inside a region (start, end), and the filler of mixed bytes, excluding free space."""
         p = self.p
         out = []
         o = reg.off
@@ -735,6 +749,9 @@ class Generator:
                 o = j
             else:
                 o += 1
+        mixed = self._mixed_fillers(reg)
+        if mixed:
+            out = sorted([(o, j) for (o, j) in out if not any(o < z and j > a for (a, z) in mixed)] + mixed)
         return out
 
     def _boundaries(self, reg):
@@ -1416,12 +1433,15 @@ class Generator:
 
     def _struct_expr(self, ins, mode):
         """What the X= / Y= / D= context says about an operand (docs/database.md, "Register context"):
-        None, ("field", text), ("ptr", context) or ("offset", context). The views of the register are
+        None, ("field", text), ("ptr", context), ("offset", context) or ("no field", context) for a place
+        in the record that has no name. The views of the register are
         tried left to right; a struct applies when the operand is smaller than the struct and a field
         covers it. A direct-page indexed operand (`$95,x`) is a field of the record X/Y points at only
         where D = 0: with another direct page the record offset would be D + operand."""
         p = self.p
-        P = ins.val
+        P, front = ins.val, ""
+        if mode == "alx" and P >> 16 == 0x7E:                   # lda f:$7E0045,x: the bank, and the field at $45
+            P, front = P & 0xFFFF, "$7E0000+"                   # (in $7F it is a table from the start of the bank on)
         key = None
         if mode in DP_MODES:
             d = p.ctx["D"].get(ins.off)
@@ -1440,6 +1460,7 @@ class Generator:
             dp0 = d is not None and d == ("const", 0)
         else:
             dp0 = True
+        inside = False
         for it in p.reg_views(key, ins.off):
             if it[0] == "struct":
                 if not dp0:
@@ -1447,14 +1468,15 @@ class Generator:
                 st = self.db.structs[it[1]]
                 if P >= st.size:
                     continue
+                inside = True
                 f = self._field_expr(st, P, it[2])
                 if f is not None:
                     if ctxline is not None:
                         self.ctx_used.add(id(ctxline))
-                    return ("field", f)
+                    return ("field", front + f)
             else:
                 return (it[0], ctxline)
-        return None
+        return ("no field", ctxline) if inside and key != "D" else None
 
     @staticmethod
     def _field_expr(st, P, views=()):
@@ -1558,6 +1580,9 @@ class Generator:
                     return _hex(P, digits), False
             if e is not None and e[0] == "offset":
                 no_of = e[1]
+            if ins.tgt is None and (e is not None and e[0] == "no field" or no_of is False and mode in ("ax", "ay", "alx")
+                                    and P >> 16 != 0x7F and p.is_displacement(ins)):
+                return _hex(P, digits), False       # a place in a record: the RAM name of the number would say something else
         if ins.tgt is not None:
             rt = p.ref_text(ins.tgt, ins.off)
             if rt is not None:
@@ -2024,6 +2049,17 @@ class Generator:
             if stop == e:
                 return
             s = stop
+        for (a, z) in self._mixed_fillers(reg) if self.shrink else ():
+            if a in self.shrink and s <= a and z <= e:          # the layout needs its room: only its first bytes stay
+                cut = self.shrink[a]
+                if a > s:
+                    self._emit_raw(reg, s, a, out, state)
+                self._item_start(a, out, state)
+                out.append((None, "    ; %d byte(s) of this unused space left out" % cut))
+                self._emit_slice(a, z - cut, a, z - cut, out, state)
+                if z < e:
+                    self._emit_raw(reg, z, e, out, state)
+                return
         # split off long runs of one repeated $00/$FF byte (padding)
         segs = []                              # (start, end, is_fill)
         o = nf = s

@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -354,6 +355,54 @@ class FullBank(Mod):
         self.assertEqual(self.rom[o:o + 5], self.old["three"][:1] + b"\xEE" * 3 + b"\x77")
 
 
+class MixedFiller(Mod):
+    """A full bank with 64 unused bytes of many values in the middle, which a `filler` line names."""
+    source = SOURCE.replace("        .res $8000, $FF", "        .res $10000 - (* - one), $88").replace(
+        "        .res $100, $77\n", "        .res $80, $77\nold:    .repeat 64, i\n        .byte (i * 37 + 1) & $FF\n        .endrepeat\nused:   .res $40, $77\n")
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        n = cls.game.names
+        cls.game.write("db/seeds.txt", cls.game.read("db/seeds.txt") + "filler %s-%s\n" % (toyrom.at(n["old"]), toyrom.at(n["used"])))
+
+    def grown(self, n, *shift):
+        two, old = self.old["two"] + bytes((0x55,)) * n, self.game.names["old"] & 0x3FFFFF
+        self.mod(two=two)
+        self.assertEqual(self.rom[old + n:old + 64], self.game.rom[old:old + 64 - n])     # the last ones are left out
+        self.assertEqual(self.rom[old + 64:0x40000], self.game.rom[old + 64:0x40000])
+        self.assertTrue(self.word("one", 1).startswith(b"GOAL"))
+
+    def test_room_in_the_middle_of_a_bank(self):
+        for n in (1, 40, 63):
+            with self.subTest(n):
+                self.grown(n)
+        self.mod(code=1, want=r"has no room: .* need 64 more byte\(s\); free: 0 at the end of the area \+ 63 in padding runs", two=self.old["two"] + b"\x55" * 64)
+
+    def test_moved_too(self):
+        self.mod(two=self.old["two"] + b"\x55" * 40)
+        for spec in ("rotate", "shuffle=1"):
+            with self.subTest(spec):
+                got, out = self.game.run("build", "--build-dir", "build/mod", "--mod", "--assets", "edited", "--shift", spec)
+                self.assertEqual(got, 0, out)
+                self.assertIn("SHIFTED BUILD OK", out)
+
+
+class Steps(unittest.TestCase):
+    def test_at_the_same_time(self):
+        """Two steps that wait for each other end only when both run; the answers come in the order of the manifests."""
+        wait = "import os,sys,time; a,b=sys.argv[1:]; open(a,'w').close(); t=time.time()\nwhile not os.path.exists(b) and time.time()-t<float(os.environ['LIMIT']): time.sleep(.01)\nsys.exit(0 if os.path.exists(b) else 'alone')"
+        for steps, limit, want in ((2, "60", [("one", 0, []), ("two", 0, []), ("bad", 3, [])]), (1, "0.3", [("one", 1, ["alone"]), ("two", 0, []), ("bad", 3, [])])):
+            with self.subTest(steps), tempfile.TemporaryDirectory() as d, mock.patch.object(modbuild.P, "codec_steps", steps):
+                script = os.path.join(d, "wait.py").replace("\\", "/")
+                with open(script, "w") as f:
+                    f.write(wait)
+                a, b = (os.path.join(d, n).replace("\\", "/") for n in "ab")
+                cmds = [("one", "{python} %s %s %s" % (script, a, b), "", 1), ("two", "{python} %s %s %s" % (script, b, a), "", 2), ("bad", "{python} -c 'raise SystemExit(3)'", "", 3)]
+                got = modbuild.run_steps(SimpleNamespace(asset_cmds=cmds), os.path.join(modbuild.ROOT, "build", "x"), dict(os.environ, LIMIT=limit), 100)
+                self.assertEqual(got, want)
+
+
 class Unit(Mod):
     @classmethod
     def setUpClass(cls):
@@ -541,6 +590,29 @@ class Outputs(Mod):
         self.assertFalse({"toy.sfc", "shift-map.tsv"} & self.files())
         self.build(0, "SHIFTED BUILD OK", "--shift", "rotate")
         self.assertFalse({"toy.unchecked.sfc", "shift-map.unchecked.tsv"} & self.files())
+
+
+class Columns(unittest.TestCase):
+    """`Label+2` follows its byte, and `2+Label` is always two bytes behind the label."""
+
+    def plan(self, new):
+        lab = SimpleNamespace(name="Records", off=0x100)
+        prog = mock.Mock(labels={0x100: lab}, label_by_name={"Records": lab}, ptr_field_offs=[], ptr_fields={})
+        prog.anchor = lambda o: (0x100, o - 0x100)
+        a = modbuild.ModAsset(prog, 0x100, 0x108, SimpleNamespace(codec="bytes", file=os.path.join(modbuild.ROOT, "x"), line=1), "x.bin", bytes(range(8)), new)
+        a.align()
+        plan = modbuild.ModPlan(prog)
+        plan.changed[a.o, a.e] = a
+        return plan
+
+    def test_the_first_record_got_longer(self):
+        plan = self.plan(bytes([0, 9, 9, 9]) + bytes(range(2, 8)))
+        with mock.patch.object(modbuild, "snes", lambda o: "%06X" % o):
+            self.assertEqual(plan.remap_expr("Records+5", 0), "Records+7")
+            self.assertEqual(plan.remap_expr(".loword(5+Records)", 0), ".loword(5+Records)")
+            self.assertEqual(plan.errors, [])
+            plan.remap_expr("Records+1", 0)
+        self.assertRegex(plan.errors[0], r"Records\+1 points into the edited part; .* write 1\+Records in operands.txt")
 
 
 if __name__ == "__main__":

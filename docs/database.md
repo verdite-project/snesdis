@@ -104,7 +104,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it; also when the trace tries whether an address leads to code |
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
-| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM |
+| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM, or a packed block of data that holds addresses (then `<ram>` may be any address that is no ROM). Types in `data.txt`, `ptrfield` lines and the pointer fields of a codec take its unpacked addresses. A range of `db/assets/` cannot lie in it: an edit comes in through `pack` of the packing |
 
 **`COP` as a service call.** Some games call their system with `COP #n` and put the parameters behind it. Without a `cop` line for the
 number the trace ends there. The lists say at which offsets behind the two bytes of the `COP` an address is: `code16`, `code24` are
@@ -254,7 +254,7 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 |---|---|---|
 | `DB=` | `$7E` | absolute operands are in this bank |
 | `D=` | `$0200`, or a struct | direct-page operand is RAM at `D+n`, or a field |
-| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record |
+| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record, `$7E0045,x` too (`$7E0000+Struct::field`); a place in it without a field stays a number |
 | | `ptr` | the register is an address: the operand stays a number |
 | | `offset` | the register is an offset: the operand names the table |
 | `scope=` | `a,b` or `+a` | which scoped RAM names are visible; `+` in front of the outer ones |
@@ -271,6 +271,9 @@ the line, or an `entry` line names the place, a register it does not give is unk
 `Actor::hp`, `sub_C25775-1`, `JOY_START | JOY_SELECT`. No `#`, `a:` or `,x`. It is used only if it gives exactly the bytes in the ROM;
 otherwise lint and the build report it. The same holds for the lines of `operands.auto.txt`: one that does not fit, or a `ptrimm` line without effect, is an error when the address stays a
 number, because such a ROM is right in its place and wrong when it moves. A code label of kind `local` that a line in another routine names becomes a global one (`loc_C12345`), with a warning: give it kind `entry` and a name. A plain number pins the operand: `C1:8000 $FF8000` for a store into the ROM that has no effect, `C1:8010 $E080` for a constant that looks like an address.
+
+`Label+2` is the byte two behind the label in the original: in a `--mod` build it follows that byte, and the build refuses it when the byte lies in the edited part. A column of
+records is another thing, `2+Label`: always two bytes behind the label, whatever became of the range.
 
 For a call of a service see [above](#service-calls).
 
@@ -306,10 +309,10 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 
 | Line | Use |
 |---|---|
-| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller. A cell of the direct page can be written `$66`; the constant may also be the base in `adc #base / sta $66`. Of two ways that branch to one call each gets its own bank |
+| `ptrarg <routine> X\|Y\|A\|$cell bank=A.lo\|A.hi\|BB\|DB\|$addr` | the routine takes a ROM address there; `DB`: in the data bank of the caller. A cell of the direct page can be written `$66`; the constant may also be the base in `adc #base / sta $66`. In X or Y it may come through A: `adc #base / tay`, with nothing between that sets A. Of two ways that branch to one call each gets its own bank |
 | `ptrimm <address> bank=BB\|@<address> [minus1]` | this 16-bit constant or operand is an address in that bank (`minus1`: a return address, one less). `bank=@C2:8010`: the bank is the constant of the instruction at C2:8010 (`adc #low / sta $66 ... lda #bank / sta $68`), and both halves become expressions of the same label |
-| `filler <range>` | unused space, also when it is not one run of one byte: stripes of `$00` and `$FF`, memory that was never written, what is left of another version of the code. Moved builds and longer edits take their room from it, so be sure that nothing reads it. When it ends its file and is not one run, all of its bytes are left out once the room is needed; the plain build keeps them |
-| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer |
+| `filler <range>` | unused space, also when it is not one run of one byte: stripes of `$00` and `$FF`, memory that was never written, what is left of another version of the code. Moved builds and longer edits take their room from it, so be sure that nothing reads it. When it ends its file and is not one run, all of its bytes are left out once the room is needed; in the middle of a file as many of the last ones as are needed, but one stays. The plain build keeps them |
+| `ptrfield <address> ptr16\|ptr24 [bank=BB\|bankat=+N] [stride=N count=K]` | pointers in data. `bankat`: the bank is the byte `N` behind the address in the same entry; where that is no ROM address the entry stays a number, and `reloc.py` counts those. On bytes that `data.txt` types as numbers or text it would have no effect, and `lint` and the build report an error: split that range around the pointer. In a `codetable`, where `$0000` is an empty entry, such a line makes it the address of the start of the bank: for a game that jumps there and has a routine there |
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
 | `ptrfield <address> ptr24 [base=BB [org=$8000]\|lin=BB] [flags=$800000] [stride=N count=K]` | `base`: the third byte is the bank minus `BB`; with `org`, the low word counts from there too. `flags`: these bits of the value are no part of the address (below) |
 | `notptr <range>` | `reloc.py` finds tables by the code that reads them, and takes as many words as look like addresses. Nothing in this range is one: for numbers behind a table, also inside a range that a codec rebuilds. A `ptrfield` line or a codec that reports a pointer there is an error |

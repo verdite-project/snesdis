@@ -125,6 +125,28 @@ class Faults(unittest.TestCase):
         self.assertEqual(compare.compare_sram(b"abcd", b"abcd"), [])
         self.assertEqual(compare.compare_sram(b"abcd", b"aXc"), [1, 3])
 
+    def test_only_later(self):
+        """The same pictures and writes, a frame later: compare.py says so, and names the first that is another."""
+        from snesdis.emu import compare
+
+        def rows(pictures, writes):
+            return [[str(i + 1), "", p, "h" + w, str(len(w)), "", "", ""] for i, (p, w) in enumerate(zip(pictures, writes))]
+        a = rows("AABBCDD", ["", "x", "x", "xy", "xyz", "xyz", "xyz"])
+        b = rows("AAABBBC", ["", "", "x", "x", "xyz", "xyz", "xyz"])
+        self.assertEqual(compare.same_pictures(a, b), (3, 3, 0, 2, None))
+        self.assertEqual(compare.same_writes(a, b), (3, 6, None))
+        self.assertEqual(compare.same_pictures(a, rows("AAXBCDD", [""] * 7)), (1, 4, 0, 0, 3))
+        self.assertEqual(compare.same_writes(a, rows("A" * 4, ["", "x", "xq", "xqz"])), (1, 3, 2))
+        with tempfile.TemporaryDirectory() as d:
+            files = []
+            for name, r in (("a", a), ("b", b)):
+                files.append(os.path.join(d, name))
+                with open(files[-1], "w", encoding="utf-8") as f:
+                    f.write("#frame\n" + "".join("\t".join(x) + "\n" for x in r))
+            self.assertEqual(compare.only_later(*files, {"video": 3}), ["  video     the same 3 pictures in the same order, 0 to 2 frame(s) later in B"])
+            self.assertEqual(compare.only_later(*files, {"apu": 2}), ["  apu       the same 3 writes in the same order (compared at 6 frame ends)"])
+            self.assertEqual(compare.only_later(*files, {"spc": 2}), [])
+
     def test_passed_before(self):
         """A run is not repeated only when everything it depends on is the same."""
         from snesdis.emu import movedcheck

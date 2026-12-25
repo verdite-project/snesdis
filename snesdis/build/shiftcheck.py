@@ -51,6 +51,7 @@ import os
 from snesdis import cli
 from snesdis import expr as exprmod
 from snesdis import profile as gameprofile
+from snesdis.build.overlays import contents
 from snesdis.c816 import OPS, canon, fa, to_off
 from snesdis.mapping import M
 from snesdis.model import packed
@@ -729,10 +730,10 @@ def verify(prog, g, built, overlays=(), labels=None):
         if len(slot) != (be - bs if grown is None else len(grown.new)):
             res.bad("unmapped", bs, "the compressed program is not whole in the new ROM")
             continue
-        res.count["blob bytes changed"] += sum(1 for i in range(be - bs) if slot[i] != img[bs + i])
+        res.count["blob bytes changed"] += sum(a != b for a, b in zip(slot, img[bs:be])) + abs(len(slot) - (be - bs))
         if grown is None:
             masked[bs:be] = slot
-        check_stream(slot, linked, res, bs, packing)
+        check_stream(slot, contents(packing, linked), res, bs, packing)
     check_image(bytes(masked), lay, fields, rom, 0, M.size, res)
     check_changed(prog, lay, fields, rom, 0, M.size, res, {o[0] for o in overlays})
     for (bs, be, vo, ve, linked, packing) in overlays:

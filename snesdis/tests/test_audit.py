@@ -3,8 +3,10 @@ are written by hand, so neither an emulator nor a ROM is needed, only a C compil
 import array
 import json
 import os
+import sys
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -23,6 +25,12 @@ def row(pc, code, a=0, x=0, y=0, ea=None, s=0x1FF0, db=0x80, p=0x00, d=0):
 
 
 class Batteries(unittest.TestCase):
+    def test_runs_that_fail_are_named(self):
+        todo = [[sys.executable, "-c", "raise SystemExit(%d)" % c] for c in (0, 2, 0, 1)]
+        audit.record_all(["a", "c"], todo[::2], 2)
+        with self.assertRaisesRegex(SystemExit, r"2 of 4 run\(s\) failed: b d$"):
+            audit.record_all(["a", "b", "c", "d"], todo, 3)
+
     def test_which_input_gets_which(self):
         with tempfile.TemporaryDirectory() as d:
             one, two = (os.path.join(d, n) for n in ("one.srm", "two.srm"))
@@ -54,6 +62,15 @@ class JobFiles(unittest.TestCase):
             got = self.files(d)
             self.assertEqual([j["id"] for j in got], ["one", "two", "three"])
             self.assertEqual(got[0]["state"], "made/base/party.mss")
+
+    def test_folder_above_the_states(self):
+        """The folder that jobcmp.py takes has the states of the original in `base`."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "states", "base"))
+            made = os.path.join(d, "states", "base", "party.mss")
+            open(made, "wb").close()
+            got = self.files(d, "one,three", os.path.join(d, "states"))
+            self.assertEqual([j["state"] for j in got], [os.path.abspath(made), os.path.abspath(os.path.join(d, "states", "other.mss"))])
 
     def test_wanted_ones_from_a_folder_of_states(self):
         with tempfile.TemporaryDirectory() as d:
@@ -289,6 +306,25 @@ class Origins(unittest.TestCase):
         self.assertEqual((f.org, f.tmin), (CONST, 0xCD0010))
         self.assertTrue(audit.base_of(f, self.rom))
 
+    def test_word_of_a_packed_program(self):
+        """The word was read from the bytes of an `overlay`: no `ptrfield` line for them; it counts when the source of the program lacks it."""
+        head = {"rows": 0, "mismatch": 0, "loads": 0}
+        f, = self.finds(*self.through_ram())
+        place = "packed program ram (C4:1FF0)"
+
+        def report(packed):
+            known = types.SimpleNamespace(code=bytearray(HIROM.size), start={}, place=lambda o: "", packed=packed, prog=types.SimpleNamespace(insn={}))
+            with mock.patch.object(audit, "M", HIROM):
+                lines, n = audit.report(head, {}, [f], known, self.rom)
+            return "\n".join(lines), n
+        text, n = report([])
+        self.assertEqual((n, "ptrfield C4:2000" in text), (1, True))
+        text, n = report([(TABLE - 16, TABLE + 16, {0x1111}, place)])
+        self.assertEqual((n, "ptrfield" in text), (1, False))
+        self.assertIn(place + ": $9234 at C4:2000 is used as 8D:92", text)
+        text, n = report([(TABLE - 16, TABLE + 16, {0x9234}, place)])
+        self.assertEqual((n, place in text), (0, False))
+
     def test_one_less(self):
         """The word an RTS takes is proposed with minus1; the code itself with a codetable."""
         rows = (row(0x808000, (0xAF, 0x02, 0x20, 0xC4)), row(0x808004, (0x48,), a=0xA000), row(0x808005, (0x60,), a=0xA000, s=0x1FEE), row(0x80A001, (0xEA,)))
@@ -416,7 +452,7 @@ class Picture(unittest.TestCase):
         rom = bytearray(HIROM.size)
         rom[0x8000:0x8000 + len(self.ROM)] = self.ROM
         m = diverge.Memory(rom, wram.ljust(0x20000, b"\0"))
-        m.io[:7] = bytes((0, 0x18, 0x10, 0, 0x7E, 2, 0))
+        m.io[:7], m.known[:7] = bytes((0, 0x18, 0x10, 0, 0x7E, 2, 0)), b"\1" * 7
         return m
 
     def play(self, lines, **kw):
@@ -438,6 +474,17 @@ class Picture(unittest.TestCase):
         self.assertIsNone(diverge.other_picture(a.sent, a.sent, places, places))
         self.assertIsNone(diverge.other_picture(a.sent, b.sent, places, places[::-1]))       # not the same instruction
 
+    def test_registers_set_before_the_log(self):
+        """A transfer whose bank was set before the log began is left out, not read from bank 0; once it is set the transfer counts."""
+        with mock.patch.object(diverge, "M", HIROM):
+            m = self.memory()
+            m.known[4] = 0
+            m.dma(0, 1, False)
+            self.assertEqual(m.sent, [])
+            m.put(1, 0x4304, 0x7E)
+            m.dma(2, 1, False)
+            self.assertEqual([t[:2] for t in m.sent], [(2, 0x2118)])
+
     def test_what_was_there_before(self):
         m = self.play(self.frames(0)[2:], wram=b"\0" * 16 + b"\x55\x66")
         self.assertEqual(m.sent, [(2, 0x2118, [(0x55, 0x7E0010, None), (0x66, 0x7E0011, None)])])
@@ -452,7 +499,7 @@ class Picture(unittest.TestCase):
     def test_hdma_table(self):
         """Two lines on their own, then one byte for five lines."""
         m = self.memory(bytes((0x82, 1, 2, 5, 3, 0)))
-        m.io[0x10:0x18] = bytes((0, 0x0D, 0, 0, 0x7E, 0, 0, 0))
+        m.io[0x10:0x18], m.known[0x10:0x18] = bytes((0, 0x0D, 0, 0, 0x7E, 0, 0, 0)), b"\1" * 8
         with mock.patch.object(diverge, "M", HIROM):
             m.store(7, 0x80420C, 2, 1)
         self.assertEqual([[t[0] for t in s[2]] for s in m.sent], [[1, 2, 3]])

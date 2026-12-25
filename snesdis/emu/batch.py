@@ -45,6 +45,7 @@ def worker_main(gen, wid, rom, name, flush_every, task_q, res_q, port2):
     from snesdis.emu import tracer as tracer_mod
     tr = None
     try:
+        jobs.use_rom(rom)
         tr = tracer_mod.Tracer(rom)
         res_q.put(("tracer_pid", wid, tr.proc.pid))
         m = mesen.Mesen(os.path.join(BATCH_DIR, name, "home_k%03d" % gen), port2=port2)

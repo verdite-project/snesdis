@@ -168,10 +168,11 @@ def codec_pointer_fields(prog):
         if size == 2:
             form = "ptr16 bank=%02X" % (t >> 16)
         else:
-            v = int.from_bytes(rom[o:o + 3], "little")
+            v = int.from_bytes(prog.img[o:o + 3], "little")       # the image: a field of a packed program is not in the ROM
             is_ = packed.address(v, own) if own else M.with_base(v) if to_off(v) is None and gameprofile.current().bank_without_base else v
             if is_ is None or to_off(is_) != to_off(t):
-                raise SystemExit("codec pointer field %s (%s): the ROM holds $%06X there, which as %s is not %s" % (fa(a), why, v, form, fa(t)))
+                raise SystemExit("codec pointer field %s (%s): the %s holds $%06X there, which as %s is not %s" % (
+                    fa(a), why, "ROM" if o < M.size else "unpacked program", v, form, fa(t)))
         if runs and runs[-1][0] + size * runs[-1][1] == o and runs[-1][2:] == [size, form, why]:
             runs[-1][1] += 1
         else:
@@ -250,16 +251,13 @@ def render_tables(database, prog, tables, tables24, extra=()):
     rows = [r for r in rows[:len(tables)] if not any(
         a <= r[0] and r[0] + 2 * tables[r[0]][0] <= e and tables[r[0]][1] == b for (a, e, b) in feed)] + rows[len(tables):]
     runs = []                    # consecutive fields of one seed line become one row
-    rom = None
     left = {}
     for (a, size, bank, file, line, lin) in database.ptrfield_seeds:
         to = to_off(a)
         if isinstance(bank, tuple):                 # bankat=+N: the entry's own bank byte
-            if rom is None:
-                rom = gameprofile.current().read_rom()
             bo = to_off(a + bank[1])
-            bank = rom[bo] if bo is not None else None
-            t = None if bank is None or to is None else to_off(bank << 16 | rom[to] | rom[to + 1] << 8)
+            bank = prog.img[bo] if bo is not None else None
+            t = None if bank is None or to is None else to_off(bank << 16 | prog.img[to] | prog.img[to + 1] << 8)
             if t is None or t >= M.size or prog.region_of(t) is None:
                 left.setdefault((file, line), []).append(a)     # an entry without an address
                 continue

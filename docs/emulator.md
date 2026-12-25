@@ -147,12 +147,14 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
 - **`--workers`** defaults to the number of processors less two. Each takes about 200 MB. One job on one ROM is handed out at a time, the longest first, so
   a long job is played on all moved ROMs at once.
 - **A worker that dies** (the emulator's core can crash) is started again, up to `--respawns` times, and its job goes back to the others. A job without a result makes
-  `run` and `summary` fail; the same command runs the rest.
+  `run` and `summary` fail; the same command runs the rest. When `run` itself is killed, its workers finish the job they are on and end.
 - **Work RAM** is the channel `wram_safe`: everything but the ranges of `[emulator] wram_exclude`. Without that list it is not recorded. A difference is shown ("not judged") and
   does not fail a job unless `--wram` is given to `run`, `summary` or `movedcheck.py`: jobs reach pointer cells that no script reached before, and those belong in the list first.
   `summary --wram --write-expect FILE` writes the column too, and a file that has it is compared with it every time.
 - **Many jobs differ?** `python tools/emu/firstdiff.py OUT --states DIR --b rot=ROM` plays each of them again on both ROMs around the first differing frame and groups them by
   the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
+  With `--channels video` it looks at the first other picture; commands to the sound CPU a few clocks apart often come long before it. Where the path is the same, it names the register that got
+  another byte and the instruction that stored it, and begins the log earlier until that is in it.
 - `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
 
 ## Start states

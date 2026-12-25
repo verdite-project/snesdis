@@ -575,13 +575,16 @@ class Program:
                 continue
             merged.append([o, e, tb, tb.call])
             self.table_starts.add(o)
+        named = {o for (s0, e0, size, *_more) in self.db.ptrfields if size == 2 and to_off(s0) is not None
+                 for o in range(to_off(s0), to_off(s0) + e0 - s0, size)} if merged else ()
         for (o, e, tb, call) in merged:
             ents = []
             for i in range(o, e, tb.size):
                 w = img[i] | (img[i + 1] << 8)
                 bank = tb.bank if tb.size == 2 else img[i + 2]
-                # a zero word is an empty entry, not a pointer to the routine at bank offset 0; so is $FFFF
-                t = to_off((bank << 16) | (w + tb.minus1) & 0xFFFF) if w not in (0, 0xFFFF) else None
+                # a zero word is an empty entry, not a pointer to the routine at bank offset 0, unless a `ptrfield` line says so; so is $FFFF
+                empty = w == 0xFFFF or w == 0 and i not in named
+                t = to_off((bank << 16) | (w + tb.minus1) & 0xFFFF) if not empty else None
                 if t is not None and (t >= n or self.region_of(t) is None):
                     t = None
                 ents.append(t)
@@ -690,7 +693,8 @@ class Program:
         for a in self.db.assets:
             o = to_off(a.start)
             if o is None or o >= M.size:
-                self.problem("error", "asset %s: not a ROM address" % fa(a.start), a.file, a.line)
+                self.problem("error", "asset %s: %s" % (fa(a.start), "not a ROM address" if o is None else
+                             "lies in a packed program (`overlay`); its packing plug-in brings edits in"), a.file, a.line)
                 continue
             e = o + (a.end - a.start)
             reg = self.region_of(o)
@@ -717,7 +721,7 @@ class Program:
         typed_at = [o for o, _e in typed]
         for (s0, e0, size, bank, file, line, lin) in self.db.ptrfields + services.other_banks(self):
             o0 = to_off(s0)
-            if o0 is None or o0 >= M.size or (e0 - s0) % size:
+            if o0 is None or o0 >= self.n or (e0 - s0) % size:
                 self.problem("error", "pointer field %s: bad range" % fa(s0), file, line)
                 continue
             reg = self.region_of(o0)

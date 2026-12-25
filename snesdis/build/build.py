@@ -37,7 +37,8 @@
                       order, given by the number SEED. It adds no byte, so it needs no free space, and it parts
                       neighbours as padding does (snesdis/build/shuffle.py). With it: keep=N, every byte moves by a
                       multiple of N; labels, also cut at each name in untyped data.
-                      areas=A+B limits the changes to the named memory areas (BANK_C1+BANK_C6);
+                      areas=A+B limits the changes to the named memory areas (BANK_C1+BANK_C6), without=A+B
+                      to all others; an area left out keeps every byte that is no pointer, its filler too;
                       at=DF:6000+DF:67A0 limits padding to items starting at those addresses.
                       A fill run that ends an object is taken only when db/unread_fill.txt marks
                       it unread (tools/dis/unreadfill.py); cdl=FILE decides from that Mesen
@@ -78,7 +79,6 @@ import bisect
 import hashlib
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -221,21 +221,12 @@ def resolve_assets(prog, build_dir, args, quiet):
     step_errors = {}
     if args.no_assets:
         return {}, errors, edited_ranges
-    database = prog.db
-    rel_build = os.path.relpath(build_dir, ROOT).replace("\\", "/")
     failed = set()
-    for (codec, cmd, path, line) in database.asset_cmds:
-        cmdline = cmd.replace("{build}", rel_build).replace("{python}", sys.executable.replace("\\", "/"))
-        try:
-            r = subprocess.run(shlex.split(cmdline), cwd=ROOT, capture_output=True, text=True, timeout=600,
-                               env=modbuild.default_env(args.assets and os.path.abspath(args.assets)))
-            if r.returncode != 0:
-                failed.add(codec)
-                step_errors[codec] = "codec %s: build step failed (exit %d): %s" % (
-                    codec, r.returncode, " ".join((r.stderr or r.stdout).strip().splitlines()[-1:]))
-        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+    for codec, code, said in modbuild.run_steps(prog.db, build_dir, modbuild.default_env(args.assets and os.path.abspath(args.assets)), 600):
+        if code != 0:
             failed.add(codec)
-            step_errors[codec] = "codec %s: build step could not run: %s" % (codec, e)
+            step_errors[codec] = "codec %s: build step could not run: %s" % (codec, said) if code is None else (
+                "codec %s: build step failed (exit %d): %s" % (codec, code, " ".join(said[-1:])))
     out = {}
     img = prog.img
     tree = os.path.abspath(args.assets or os.path.join(ROOT, "assets"))
@@ -718,7 +709,7 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
         else:
             slots.append((v, slot))
     for _ in range(4 if slots else 0):
-        done, changed = [], False
+        done, changed, grew = [], False, []
         for v, (o, e, inc) in slots:
             path = os.path.join(build_dir, inc)
             with open(os.path.join(build_dir, v.image + ".bin"), "rb") as f:
@@ -727,7 +718,8 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
             size = os.path.getsize(path) if mod is not None else e - o
             if len(z) > size:
                 if mod is not None:
-                    raise OverlayGrew(v, z)          # --mod: a size change; build.py starts again
+                    grew.append((v, z, size))        # --mod: a size change; build.py starts again
+                    continue
                 print("BUILD FAILED: %s packs to %d bytes; its slot holds %d" % (v.what, len(z), size))
                 return notes, 2
             done.append("%s: %d bytes assembled, packed into %d bytes" % (v.what, len(data), len(z)))
@@ -738,6 +730,8 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
             with open(path, "wb") as f:
                 f.write(z)
             changed = True
+        if grew:
+            raise OverlayGrew(grew)
         if not changed:
             return notes + done, None
         rc = relink()
@@ -750,11 +744,11 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
 
 
 class OverlayGrew(Exception):
-    """--mod: a program that runs from RAM packs to more bytes than its slot holds."""
+    """--mod: programs that run from RAM pack to more bytes than their slots hold. grew: [(Overlay, packed bytes, bytes of the slot)]"""
 
-    def __init__(self, overlay, packed):
-        super().__init__(overlay.what)
-        self.overlay, self.packed = overlay, packed
+    def __init__(self, grew):
+        super().__init__(", ".join(v.what for v, _z, _n in grew))
+        self.grew = grew
 
 
 def mod_resolve(prog, build_dir, args, quiet):
@@ -879,16 +873,18 @@ def parse_shift(spec):
                 out["cdl_bytes"] = f.read()
         elif part.startswith("areas="):
             out["areas"] = set(part[6:].split("+"))
+        elif part.startswith("without="):
+            out["without"] = set(part[8:].split("+"))
         elif part.startswith(("pad=", "data=")):
             k, v = part.split("=", 1)
             out[k] = int(v, 0)
         elif part:
-            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, shuffle=SEED, keep=N, labels, areas=A+B, "
+            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, shuffle=SEED, keep=N, labels, areas=A+B, without=A+B, "
                              "at=ADDR+ADDR, cdl=FILE)" % part)
     if out.get("rotate", True) is not True and (out.get("pad") or out.get("data")):
         raise SystemExit("--shift: rotate=N does not go with pad or data, which move by other distances")
     if "shuffle" in out and any(k in out for k in ("rotate", "pad", "data", "at")):
-        raise SystemExit("--shift: shuffle is a layout of its own; it goes with keep=N, labels and areas=, not with rotate, pad, data or at")
+        raise SystemExit("--shift: shuffle is a layout of its own; it goes with keep=N, labels, areas= and without=, not with rotate, pad, data or at")
     if "shuffle" not in out and ("keep" in out or "labels" in out):
         raise SystemExit("--shift: keep=N and labels go with shuffle=SEED")
     if "cdl_bytes" not in out and not out.pop("cdl_none", False):
@@ -900,7 +896,7 @@ def parse_shift(spec):
 def shift_report(prog, g, built, build_dir, quiet):
     """Static check of a shifted build (tools/dis/shiftcheck.py): every byte and every symbolic field
     against the original through the layout map, and the scan for raw address-like values."""
-    packed = []
+    packed, given = [], []
     for v in overlays.of(prog):
         try:
             with open(os.path.join(build_dir, "%s.bin" % v.image), "rb") as f:
@@ -910,6 +906,8 @@ def shift_report(prog, g, built, build_dir, quiet):
         slot = next(((o, oe) for (o, oe, _a) in prog.assets if o == v.src), None)
         if slot:
             packed.append((slot[0], slot[1], v.vo, v.off_end, linked, v.packing))
+            n = overlays.differing(v.packing, linked)
+            given += ["  %s: %d byte(s) are not those of the link but the packing's own (contents()); no check of the addresses in them" % (v.what, n)] if n else []
     labels = modbuild.read_labels(os.path.join(build_dir, output("labels")))
     res = shiftcheck.verify(prog, g, built, packed, labels)
     shiftcheck.write_fields(os.path.join(build_dir, "shift-fields.tsv"), res)
@@ -917,6 +915,7 @@ def shift_report(prog, g, built, build_dir, quiet):
     align_bad = g.align_check(labels)
     lines = []
     lines.append("shifted build %s" % os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"))
+    lines += given
     for (area, what, n, need, room) in g.shift_report:
         if what in ("padded", "no room"):
             lines.append("  %-10s %-11s %d insertion(s), %d byte(s), room %d" % (area, what, n, need, room))
@@ -998,7 +997,7 @@ def shift_report(prog, g, built, build_dir, quiet):
         return 1
     if ok and not res.count["moved"]:
         print(NOTHING_MOVED)
-    elif ok and any((g.shift or {}).get(k) for k in ("pad", "data")) and "areas" not in g.shift and code_stays(prog, g):
+    elif ok and any((g.shift or {}).get(k) for k in ("pad", "data")) and not {"areas", "without"} & set(g.shift) and code_stays(prog, g):
         print(NO_CODE + "no bank with code has free space, so of the program this build tests nothing; --shift rotate and shuffle=1 need none")
     elif ok and not quiet:
         print("note: this checks the addresses the database knows. What the running game uses beside them: tools/emu/audit.py")
@@ -1127,9 +1126,9 @@ def main(argv=None):
             try:
                 return build(args)
             except OverlayGrew as e:
-                print("%s: packs to %d bytes, more than its slot; building again with "
-                      "the slot grown" % (e.overlay.what, len(e.packed)))
-                args.packed[e.overlay.src] = e.packed
+                for v, z, n in e.grew:
+                    print("%s: packs to %d bytes, more than its slot of %d; building again with the slot grown" % (v.what, len(z), n))
+                    args.packed[v.src] = z
         print("MOD BUILD FAILED: the packed programs did not settle")
         return 1
     return build(args)

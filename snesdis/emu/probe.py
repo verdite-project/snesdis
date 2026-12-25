@@ -54,6 +54,7 @@ def main(argv=None):
     job = json.load(open(args.job)) if os.path.exists(args.job) else json.loads(args.job)
     out = args.out or os.path.join(ROOT, "build", "emu", "probe", job["id"])
     os.makedirs(out, exist_ok=True)
+    jobs.use_rom(args.rom)
     m = mesen.Mesen(os.path.join(out, "home"))
     m.load(os.path.abspath(args.rom))
     if args.shots:

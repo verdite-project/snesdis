@@ -36,6 +36,7 @@ built the assembler, into the ext/ folder.
 """
 import argparse
 import collections
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -44,6 +45,7 @@ import struct
 import subprocess
 import sys
 
+from snesdis import profile
 from snesdis.cli import command
 from snesdis.emu.env import M, P, ROM, ROOT
 
@@ -229,7 +231,8 @@ def record(rom, inputs, frames, config, out, sram=None):
 
 
 def job_files(lists, ids, states, out):
-    """One file for each wanted job, its start state taken from the folder `states` when there is one."""
+    """One file for each wanted job, its start state taken from the folder `states` when there is one: the folder with the files, or the one
+    above it that jobcmp.py takes, which has them in `base`."""
     from snesdis.emu import jobcmp
     todo = [j for f in lists for j in jobcmp.load_list(f)]
     if ids:
@@ -241,7 +244,11 @@ def job_files(lists, ids, states, out):
     files = []
     for n, j in enumerate(todo):
         if states and j.get("state") and not j.get("sram"):
-            j = dict(j, state=os.path.abspath(os.path.join(states, os.path.basename(j["state"]))))
+            name = os.path.basename(j["state"])
+            place = os.path.join(states, name)
+            if not os.path.exists(place) and os.path.exists(os.path.join(states, "base", name)):
+                place = os.path.join(states, "base", name)
+            j = dict(j, state=os.path.abspath(place))
         files.append(os.path.join(out, "job%d.json" % n))
         with open(files[-1], "w", encoding="utf-8", newline="\n") as f:
             json.dump(j, f)
@@ -254,7 +261,7 @@ class Known:
 
     def __init__(self):
         from snesdis import db as dbmod
-        from snesdis.build import shiftcheck
+        from snesdis.build import overlays, shiftcheck
         from snesdis.model import analysis
         from snesdis.source import gen
         from snesdis.trace import run as tracemod
@@ -263,8 +270,14 @@ class Known:
         g = gen.Generator(prog, None)
         g.generate()
         self.bytes = bytearray(M.size)
+        words = collections.defaultdict(set)        # overlay start -> the low words of the addresses its source holds
+        packed = overlays.of(prog) if database.overlays else []
         for f in shiftcheck.symbolic_fields(prog, g)[0]:
             if f.kind not in (shiftcheck.CONST, "number"):
+                if f.off >= M.size:
+                    if f.n >= 2 and f.part == "addr" and f.target is not None and f.target < M.size:
+                        words[next(v.vo for v in packed if v.vo <= f.off < v.off_end)].add(M.canon(f.target) & 0xFFFF)
+                    continue
                 known = 1
                 if f.n >= 2 and f.part == "addr" and f.target is not None and f.target < M.size:
                     known = 2 + (f.target >> bank_shift())
@@ -278,6 +291,8 @@ class Known:
                 for i in range(o, min(o + ins.ln, M.size)):
                     self.code[i] = 1
         self.fixed = [(r.off, r.offend) for r in prog.regions if getattr(r, "fixed", False)]
+        rom = profile.current().read_rom() if packed else b""
+        self.packed = [(v.src, v.src + v.packing.unpack(rom, v.src)[1], words[v.vo], v.what) for v in packed]
 
     def place(self, off):
         """'name+$n' of the routine or data an offset lies in."""
@@ -350,6 +365,12 @@ def base_of(f, rom):
 def on_rom(f):
     """A byte the CPU made (half of a return address) is no place in the ROM: the find without it."""
     return f._replace(**{k: NONE for k in ("org", "hi", "bank") if getattr(f, k) >= 0x80000000})
+
+
+def in_packed(f, packed):
+    """The packed program (Known.packed) whose bytes the word of a find is read from, or None. The build packs what the linker made of its source, so
+    a word that the source has as an address follows, and one it has not is missing there, not in a `ptrfield` line for the packed bytes."""
+    return next((v for v in packed if f.org != NONE and v[0] <= f.org < v[1]), None)
 
 
 def one_less(f, rom):
@@ -477,6 +498,17 @@ def report(head, ran, finds, known, rom, moved=(), banks=False, everything=False
     lost = [f for f in finds if f.use not in (BANK, COMPARE) and (f.org == NONE or not base_of(f, rom))]
     finds = [f for f in finds if f.use in (BANK, COMPARE) or f.org != NONE and base_of(f, rom)]
     data = [f for f in finds if f.org != NONE and f.use not in (BANK, COMPARE) and not is_operand(f)]
+    text, inside = [], collections.OrderedDict()
+    for f in data:
+        v = in_packed(f, known.packed)
+        word = rom[f.org] | rom[f.hi] << 8 if f.hi != NONE else None
+        if v is not None and word not in v[2]:
+            inside.setdefault((v[0], word), (v, []))[1].append(f)
+    for (_start, word), (v, fs) in inside.items():
+        text.append(["  %s: $%04X at %s is used as %s, first in frame ~%d, by %s" % (
+            v[3], word, at(fs[0].org), fa(fs[0].tmin), min(f.first for f in fs), ", ".join(sorted({at(f.pc) for f in fs})[:4]))])
+    section("words in packed programs used as addresses", text, "the source of the program (`overlay`) has them as numbers: a line for its unpacked address")
+    data = [f for f in data if in_packed(f, known.packed) is None]
     text = []
     for g in group(data, rom, moved):
         lo, hi, n = min(g["words"]), max(g["words"]), len(g["words"])
@@ -576,6 +608,14 @@ def batteries(inputs, srams):
     return [None if f == "-" else os.path.abspath(f) for f in each]
 
 
+def record_all(plays, todo, workers):
+    """Run the commands, `workers` at a time; the next one starts as soon as one ends. The scripts whose run failed are named."""
+    with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as pool:
+        codes = list(pool.map(subprocess.call, todo))
+    if any(codes):
+        raise SystemExit("error: %d of %d run(s) failed: %s" % (sum(map(bool, codes)), len(codes), " ".join(p for p, c in zip(plays, codes) if c)))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["record"]:
@@ -585,7 +625,7 @@ def main(argv=None):
     ap.add_argument("--inputs", action="append", default=[])
     ap.add_argument("--list", action="append", default=[], help="job list; repeatable")
     ap.add_argument("--ids", help="only these jobs of the lists (comma-separated, or @FILE)")
-    ap.add_argument("--states", metavar="DIR", help="folder with the start states of the original (default: as the jobs name them)")
+    ap.add_argument("--states", metavar="DIR", help="folder with the start states of the original, or the one jobcmp.py takes, with a folder `base` in it (default: as the jobs name them)")
     ap.add_argument("--sram", action="append", default=[], metavar="FILE.srm",
                     help="battery RAM to start with: once for all inputs, or once for each in their order (- for none)")
     ap.add_argument("--rom", default=ROM, help="the original (default: the profile's ROM)")
@@ -613,10 +653,7 @@ def main(argv=None):
     write_config(config, rom, known.bytes, [load_build(d) for d in a.moved])
     outs = [os.path.join(a.out, "%d.tsv" % i) for i in range(len(plays))]
     todo = [command("emu audit", "record", os.path.abspath(a.rom), os.path.abspath(s), str(a.frames), config, o, *([b] if b else [])) for s, o, b in zip(plays, outs, srams)]
-    for i in range(0, len(todo), max(1, a.workers)):
-        ps = [subprocess.Popen(c) for c in todo[i:i + max(1, a.workers)]]
-        if any([p.wait() for p in ps]):
-            raise SystemExit(2)
+    record_all(plays, todo, a.workers)
     head, ran, finds, held = merge([read_result(o) for o in outs])
     seeds = []
     lines, n = report(head, ran, finds, known, rom, [moved_by(d) for d in a.moved], a.banks, a.all, accepted(), seeds)
