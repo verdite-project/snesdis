@@ -205,10 +205,14 @@ class Mesen:
     the first pad behind it).
     """
 
+    made = None         # home of the one of this process: a second one would crash in the DLL, also after close()
+
     def __init__(self, home, ram_fill=RAM_ZEROS, allow_lua_io=True, quiet_native=True, port2=False):
+        if Mesen.made is not None:
+            raise RuntimeError("one emulator per process: this one has had one with the home %s; start another process" % Mesen.made)
         if not os.path.exists(DLL_PATH):
             raise RuntimeError("MesenCore.dll not found; run: python tools/emu/setup.py")
-        self.home = os.path.abspath(home)
+        self.home = Mesen.made = os.path.abspath(home)
         os.makedirs(self.home, exist_ok=True)
         _no_power_throttling()
         if quiet_native:

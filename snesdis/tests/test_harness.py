@@ -69,6 +69,14 @@ class Probe(unittest.TestCase):
         self.assertEqual(seen, ["moved.sfc", "machine"])
 
 
+class OneMachine(unittest.TestCase):
+    def test_a_second_one_is_refused(self):
+        """In the DLL it would end the process without a word."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(mesen.Mesen, "made", "first"), \
+                self.assertRaisesRegex(RuntimeError, "one emulator per process.*first"):
+            mesen.Mesen(folder)
+
+
 class SaveStates(unittest.TestCase):
     def setUp(self):
         self.m = object.__new__(mesen.Mesen)
