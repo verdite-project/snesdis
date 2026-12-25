@@ -45,6 +45,9 @@ The source register is followed backwards inside the basic block (no label, no b
 between) through TAX/TXA/TAY/TYA/TXY/TYX and PHA/PLA pairs are not followed. A store that is
 indexed and whose operand lies in a RAM array declared `of=Struct` declares that field in every
 record of the array; other indexed stores declare nothing (use a seed).
+
+On an SA-1 cartridge the I-RAM and the BW-RAM are recorded and classified like work RAM; the stack of the SA-1 is in the I-RAM
+(`wramstack 00:3700-37FF`). Places are written as in ram.py: work RAM by its offset, the rest by its address.
 """
 import argparse
 import bisect
@@ -56,9 +59,8 @@ import sys
 import zlib
 
 from snesdis.c816 import fa
+from snesdis.emu import ram
 from snesdis.emu.env import M, P, ROM, ROOT
-
-WRAM = 0x20000
 
 
 # ---- shift map --------------------------------------------------------------------------------
@@ -145,7 +147,7 @@ def record(args):
     comp = zlib.compressobj(6)
     f = open(out, "wb")
     f.write(MAGIC)
-    prev = np.zeros(WRAM, dtype=np.uint8)
+    prev = np.zeros(len(m.ram()), dtype=np.uint8)
     log = []
 
     def emit(b):
@@ -153,7 +155,7 @@ def record(args):
 
     def on_frame(mm, frame):
         ctx.frame = frame
-        cur = np.frombuffer(mm.wram(), dtype=np.uint8).copy()
+        cur = np.frombuffer(mm.ram(), dtype=np.uint8).copy()
         idx = np.flatnonzero(cur != prev)
         runs = []
         if len(idx):
@@ -241,7 +243,7 @@ def parse_ranges(path):
             if not part:
                 continue
             a, _, b = part.partition("-")
-            out.append((int(a, 16), int(b or a, 16)))
+            out.append((ram.parse(a), ram.parse(b or a)))
     return out
 
 
@@ -260,15 +262,15 @@ def load_decl(path):
         k = len(lines) - 1
         if c[1] == "stack":
             sb = tuple(int(x, 16) for x in c[2].split(",") if x != "-")
-            stacks.append((int(c[0], 16), int(c[0], 16) + int(c[4]) - 1, k, sb))
+            stacks.append((ram.parse(c[0]), ram.parse(c[0]) + int(c[4]) - 1, k, sb))
             continue
         if c[1] == "copy":
-            copies.append((int(c[0], 16), int(c[4]), int(c[2], 16), k))
+            copies.append((ram.parse(c[0]), int(c[4]), int(c[2], 16), k))
             continue
         if c[1] == "ret":
             rets.update(int(x, 16) for x in c[5].split(": ", 1)[1].split(","))
             continue
-        cell, size, bank = int(c[0], 16), int(c[1]), tuple(int(x, 16) for x in c[2].split(","))
+        cell, size, bank = ram.parse(c[0]), int(c[1]), tuple(int(x, 16) for x in c[2].split(","))
         stride, count = int(c[3], 16), int(c[4])
         for i in range(count):
             o = cell + i * stride
@@ -294,6 +296,7 @@ def classify(args):
     cover, dlines, stacks, rets, copies = load_decl(args.decl)
     rom_a = open(args.rom_a, "rb").read()
     rom_b = open(args.rom_b or os.path.join(os.path.dirname(os.path.abspath(args.map)), P.output("sfc")), "rb").read()
+    WRAM = ram.size()
     in_stack = np.zeros(WRAM, dtype=np.int32) - 1
     copy_src = {}                                # WRAM byte -> (ROM offset in A, in B, decl index)
     for dst, ln, src, k in copies:
@@ -447,7 +450,7 @@ def classify(args):
                         used[k] += 1
                 if seen[key]:
                     ok = True
-                    explained[o] = "cell %05X" % cell
+                    explained[o] = "cell %s" % ram.show(cell)
                     break
             if not ok and o in copy_src:
                 oa, ob, k = copy_src[o]
@@ -481,7 +484,7 @@ def classify(args):
         # exclusion list of compare.py (tools/emu/wram_exclude.txt)
         with open(args.explained_out, "w", encoding="utf-8", newline="\n") as g:
             for o in sorted(explained):
-                g.write("%05X\t%s\n" % (o, explained[o]))
+                g.write("%s\t%s\n" % (ram.show(o), explained[o]))
 
     print("frames %d; most differing bytes in one frame %d; declarations %d (%d used)" % (
         frames, max_diff, len(dlines), len(used)))
@@ -499,7 +502,7 @@ def classify(args):
         for o, n in sorted(bad_cells.items(), key=lambda t: (first[t[0]][0], t[0]))[:args.list]:
             f, w0, w1 = first[o]
             banks = [b for b in M.canon_banks if in_bank(sm.image((b << 16) | w0), b) == w1]
-            print("  %05X  %6d  run %-5d first %d  %04X -> %04X  %s" % (o, n, longest[o], f, w0, w1,
+            print("  %s  %6d  run %-5d first %d  %04X -> %04X  %s" % (ram.show(o), n, longest[o], f, w0, w1,
                                                           " ".join("%02X" % b for b in banks) or "-"))
     if args.used:
         print("declarations that explained a difference (cell-frames):")
@@ -515,6 +518,7 @@ def derive(args):
     from snesdis import db as dbmod
     from snesdis.trace import run as tracemod
     from snesdis.model import analysis
+    from snesdis.model.ptrs import romread_lines
     from snesdis.c816 import OPS
     database = dbmod.DB()
     img = tracemod.load_image(database)
@@ -575,7 +579,7 @@ def derive(args):
     # pointer fields of one bank loads a pointer of that bank, whatever its addressing mode
     romread = {}
     if args.romread and os.path.exists(args.romread):
-        for line in open(args.romread, encoding="utf-8"):
+        for line in romread_lines(args.romread):
             if line.startswith("#"):
                 continue
             c = line.rstrip("\n").split("\t")
@@ -588,7 +592,7 @@ def derive(args):
             for r in c[2].split(","):
                 lo, _, hi = r.partition("-")
                 rs.append((to_off(int(lo, 16)), to_off(int(hi or lo, 16))))
-            romread[o] = (int(c[1]), rs)
+            romread[o] = (int(c[1]), rs + (romread[o][1] if o in romread else []))
 
     def romread_bank(site):
         ent = romread.get(site)
@@ -615,23 +619,16 @@ def derive(args):
             STORE_REG[op] = mn[2]
     breaks = set(prog.labels) | set(prog.routines)
 
-    def wram_key(a):
-        k = analysis.Program.ram_key(a)
-        return k if k is not None and analysis.Program.is_work_ram(k) else None
-
     def wram_of(ins):
         a, assumed = prog.mem_address(ins)
-        if a is None:
-            return None
-        k = wram_key(a)
-        return None if k is None else k - 0x7E0000
+        return None if a is None else ram.index(a)
 
     def record_base(ins, w):
         """For an indexed store into an of=Struct array: (array start, struct size, count, field offset)."""
         mode = OPS[ins.op][1]
         if mode not in ("ax", "ay", "alx", "dx", "dy"):
             return None
-        hit = prog.ram_lookup(0x7E0000 + w, None)
+        hit = prog.ram_lookup(ram.address(w), None)
         if hit is None:
             return None
         sym, d = hit
@@ -639,7 +636,7 @@ def derive(args):
         st = database.structs.get(of) if of else None
         if st is None or not st.size:
             return None
-        start = analysis.Program.ram_key(sym.addr) - 0x7E0000
+        start = ram.index(sym.addr)
         count = max(1, sym.size // st.size) if getattr(sym, "size", None) else 1
         return start, st.size, count, d % st.size
 
@@ -706,11 +703,11 @@ def derive(args):
                         return ("field", frozenset(banks) if len(banks) > 1 else f[2], p)
                     f = field_at.get(ro)
                     return ("field", f[2], p) if f is not None and f[0] == ro else None
-                k = wram_key(a)
+                k = ram.index(a)
                 if k is not None and mode in ("a", "d", "al"):
-                    return ("cell", (k - 0x7E0000, 2, 0, 1), p)
+                    return ("cell", (k, 2, 0, 1), p)
                 if k is not None:
-                    rb = record_base(ins, k - 0x7E0000)
+                    rb = record_base(ins, k)
                     if rb is not None:
                         return ("cell", (rb[0] + rb[3], 2, rb[1], rb[2]), p)
                 return None
@@ -823,7 +820,7 @@ def derive(args):
         if reg is None:
             continue
         w = wram_of(ins)
-        if w is None or w >= WRAM:
+        if w is None:
             continue
         rb = record_base(ins, w)
         if rb is not None:
@@ -919,8 +916,8 @@ def derive(args):
                 for bank in list(banks):
                     if bank in decls.get(key, {}):
                         continue
-                    decls.setdefault(key, {})[bank] = "copy store at %s of pointer cell %05X%s" % (
-                        here, src[0], " (field of a $%X-byte record array)" % src[2] if src[2] else "")
+                    decls.setdefault(key, {})[bank] = "copy store at %s of pointer cell %s%s" % (
+                        here, ram.show(src[0]), " (field of a $%X-byte record array)" % src[2] if src[2] else "")
                     changed = True
     # copies of the low word of a direct-page long pointer: the bank is what the same routine
     # stores into the pointer's bank byte (`lda #$BB / sta z:p+2`)
@@ -941,15 +938,21 @@ def derive(args):
         with open(args.seen, encoding="utf-8") as f:
             for line in f:
                 if not line.startswith("#"):
-                    cell, bank = (int(x, 16) for x in line.split())
+                    cell, bank = line.split()
+                    cell, bank = ram.parse(cell), int(bank, 16)
                     decls.setdefault((cell, 2, 0, 1), {}).setdefault(bank, "held an address of this bank in a run (%s)" % os.path.basename(args.seen))
     # seeds
+    def place(a, file, line):
+        i = ram.index(a)
+        if i is None:
+            raise SystemExit("%s:%d: %s is no RAM" % (os.path.basename(file), line, fa(a)))
+        return i
     for (a, size, bank, stride, count, file, line) in database.wramptr_seeds:
-        decls.setdefault((analysis.Program.ram_key(a) - 0x7E0000, size, stride or 0, count or 1), {})[bank] = \
+        decls.setdefault((place(a, file, line), size, stride or 0, count or 1), {})[bank] = \
             "seed %s:%d" % (os.path.basename(file), line)
     for (a, b, sbanks, file, line) in database.wramstack_seeds:
-        lo = analysis.Program.ram_key(a) - 0x7E0000
-        decls[(lo, "stack", 0, analysis.Program.ram_key(b) - 0x7E0000 - lo + 1)] = {
+        lo = place(a, file, line)
+        decls[(lo, "stack", 0, place(b, file, line) - lo + 1)] = {
             bk: "seed %s:%d" % (os.path.basename(file), line) for bk in (sbanks or (0,))}
     # return addresses: the word a JSR pushes (address of its last byte) and the long one of a JSL
     rets = []
@@ -965,7 +968,7 @@ def derive(args):
                 " plain number)\n")
         for key, banks in rows:
             cell, size, stride, count = key
-            f.write("%05X\t%s\t%s\t%X\t%d\t%s%s\n" % (cell, size, ("%06X" % next(iter(banks)) if size == "copy" else ",".join("%02X" % b for b in sorted(banks) if size != "stack" or b) or "-") if size != "ret" else "-",
+            f.write("%s\t%s\t%s\t%X\t%d\t%s%s\n" % (ram.show(cell), size, ("%06X" % next(iter(banks)) if size == "copy" else ",".join("%02X" % b for b in sorted(banks) if size != "stack" or b) or "-") if size != "ret" else "-",
                                                      stride, count, "* " if key in dirty else "",
                                                      "; ".join(("%02X: %s" if size != "copy" else "%06X: %s") % (b, e) for b, e in sorted(banks.items()))))
     print("%d pointer cells declared (%d also hold plain numbers) -> %s" % (

@@ -26,9 +26,13 @@ upper half, or nothing) and are taken as not ROM.
 Save RAM: HiROM and ExHiROM $20-$3F, $A0-$BF:6000-7FFF, 8 KB per bank; LoROM $70-$7D,
 $F0-$FF:0000-7FFF, 32 KB per bank; a smaller chip repeats. SA-1 (BW-RAM) $40-$4F whole banks; the window at
 $00-$3F, $80-$BF:6000-7FFF shows a block that the program chooses ($2224, $2225) and has no fixed place.
+
+I-RAM of the SA-1 (2 KB): $00-$3F, $80-$BF:3000-37FF for both processors, and :0000-07FF as well for the SA-1, which has no
+work RAM there. Its name is the address both see, $00:3000-37FF.
 """
 
 PAGE = 0x2000
+IRAM, IRAM_SIZE = 0x003000, 0x800
 MODES = ("hirom", "lorom", "exhirom", "sa1")
 DEFAULT_CANONICAL = {"hirom": 0xC0, "lorom": 0x80, "exhirom": 0xC0, "sa1": 0xC0}
 MAX_SIZE = {"hirom": 0x400000, "lorom": 0x400000, "exhirom": 0x7E0000, "sa1": 0x400000}
@@ -227,6 +231,15 @@ class Mapping:
         if self.mode == "sa1":
             return (self.sram_bank << 16) + off
         return (self.sram_bank << 16) + (off >> 13 << 16) + 0x6000 + (off & 0x1FFF)
+
+    def iram_off(self, a24, sa1=False):
+        """Offset in the I-RAM of the byte at a24, or None; sa1: as the SA-1 sees it, not the main processor."""
+        a = a24 & 0xFFFF
+        if self.mode != "sa1" or a24 & 0x400000:
+            return None
+        if sa1 and a < IRAM_SIZE:
+            return a
+        return a - 0x3000 if 0x3000 <= a < 0x3000 + IRAM_SIZE else None
 
     # ------------------------------------------------------------------ header
     @property

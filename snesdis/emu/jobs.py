@@ -44,11 +44,10 @@ import json
 import os
 import random
 
-from snesdis.emu import wramptr
+from snesdis.emu import ram, wramptr
 from snesdis.emu.game import GAME, Requirement
 from snesdis.emu.env import M, ROOT
 
-W = 0x7E0000
 CDL_CODE = 1
 
 
@@ -90,14 +89,14 @@ class Action:
         if "write" in action or "when" in action:
             if set(action) - {"write", "when"} or not action.get("write"):
                 raise ValueError("unknown action %r" % (action,))
-            self.when = _hex_tests(action.get("when", ()))
+            self.when = _ram_tests(action.get("when", ()))
             self.write = [(int(a, 16), bytes.fromhex(h)) for a, h in action["write"]]
         else:
             self.game = GAME.compile_action(action)
 
     def ready(self, w):
         if self.when:
-            return all(w[a - W] & mk == v for a, mk, v in self.when)
+            return all(w[i] & mk == v for i, mk, v in self.when)
         return GAME.ready(w)
 
     def start(self, m):
@@ -115,6 +114,14 @@ def poke(m, addr, data):
 
 def _hex_tests(conds):
     return [(int(a, 16), int(mk, 16), int(v, 16)) for a, mk, v in conds]
+
+
+def _ram_tests(conds):
+    """The same with offsets in the RAM image (ram.py) in place of the addresses."""
+    out = [(ram.index(a), mk, v) for a, mk, v in _hex_tests(conds)]
+    if any(i is None for i, _, _ in out):
+        raise ValueError("a test of RAM names addresses 7E0000-7FFFFF%s: %r" % (", 003000-0037FF, 400000-..." if ram.size() > ram.WRAM else "", conds))
+    return out
 
 
 def parse_hooks(job):
@@ -197,8 +204,8 @@ class Executed(Requirement):
 
 class RamHolds(Requirement):
     def prepare(self, v, rom, image):
-        tests = [(a - W, mk, x) for a, mk, x in _hex_tests(v)]
-        if not tests or any(not 0 <= a < 0x20000 for a, _, _ in tests):
+        tests = _ram_tests(v)
+        if not tests:
             raise ValueError("a ram requirement names addresses 7E0000-7FFFFF: %r" % (v,))
         return {"tests": tests}
 
@@ -317,7 +324,7 @@ def run_job(m, job, tracer=None, timeout=600, on_frame_extra=None, require=None)
             if c.K == 0 and c.PC >= GAME.wild_from:
                 st["crash"] = "%d:%02X%04X" % (f, c.K, c.PC)
                 return True
-        w = m.wram()
+        w = m.ram()
         GAME.watch(own, w, f)
         if require is not None and st["fired"] is not None:
             require.frame(w, f - st["fired"])
@@ -352,7 +359,7 @@ def run_job(m, job, tracer=None, timeout=600, on_frame_extra=None, require=None)
     finally:
         if tracer:
             tracer.end(m)
-    return {"id": job["id"], "fired": st["fired"], "wall": round(getattr(m, "wall", 0), 2), **GAME.result(own, m.wram()),
+    return {"id": job["id"], "fired": st["fired"], "wall": round(getattr(m, "wall", 0), 2), **GAME.result(own, m.ram()),
             **({"crash": st["crash"]} if st.get("crash") else {}), **({"casts": ctx.castlog} if ctx.castlog else {})}
 
 

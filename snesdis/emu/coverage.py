@@ -18,6 +18,9 @@ Importable:
     s.ijmp                                   # observed targets of JMP (a) / JMP (a,X) / JSR (a,X) / JML [a]
     s.rjmp                                   # RTS/RTL successors that are not the address after a call
     s.ret                                    # all distinct RTS/RTL successors
+    s.sa1                                    # True: the SA-1 executed it, not the main processor
+    cov.sa1                                  # what the SA-1 did, a Coverage of its own; None for a game without one
+    cov.both()                               # the Seen of every address, of both processors
     cov.at_rom(0x01E8D3)                     # every Seen whose address maps to that ROM offset
     cov.addresses()                          # sorted executed addresses
     cov.rom_readers(off)                     # instruction addresses seen reading that ROM offset as data
@@ -36,6 +39,7 @@ Command line:
     python tools/emu/coverage.py sync                       add per-run files that the merged sets
                                                             do not list yet (after a crash)
     python tools/emu/coverage.py show ADDR [FILE]           print what was seen at one address
+    python tools/emu/coverage.py cpu [ADDR-ADDR] [FILE]     which processor ran what (SA-1 cartridges)
 
 File format (`*.cov.tsv`, tab separated, one line per executed address, `-` = empty):
 
@@ -59,6 +63,10 @@ File format (`*.cov.tsv`, tab separated, one line per executed address, `-` = em
 
     pc   width   ranges        ranges = `C0xxxx-C0yyyy,...` canonical addresses, inclusive;
                                width 1 or 2 = bytes per access (each access starts inside a range)
+
+With an SA-1, what that processor did is in `*.sa1.tsv` and `*.sa1.romread.tsv` beside these, in the same form: one address
+can be run by both. Its effective addresses in the I-RAM are written as 00:3000-37FF, also where the program used
+00:0000-07FF; the addresses it executed are as its program counter had them.
 
 `*.cdl` is the emulator's own code/data log, one flag byte per ROM byte (1 code, 2 data,
 4 jump target, 8 subroutine entry, $10 X 8-bit, $20 M 8-bit). It also sees DMA and
@@ -148,11 +156,19 @@ class Acc:
         self.romread = z()
         self.sp_pages = np.zeros(0, dtype=np.uint32)
         self.rows = 0
+        self.sa1 = None                         # the same for the second processor, when there is one
+
+    def of_sa1(self):
+        if self.sa1 is None:
+            self.sa1 = Acc()
+        return self.sa1
 
     def add(self, r):
         """Merge one parse_chunk() result or another Acc."""
         get = (lambda k, d=None: r.get(k, d)) if isinstance(r, dict) else (lambda k, d=None: getattr(r, k, d))
         rows = get("rows", 0)
+        if isinstance(r, Acc) and r.sa1 is not None:
+            self.of_sa1().add(r.sa1)
         if not rows and not isinstance(r, Acc):
             return
         self.rows += rows
@@ -230,6 +246,9 @@ class Acc:
         return recs
 
     def write_tsv(self, path, header=()):
+        """The records, and those of the SA-1 beside them."""
+        if self.sa1 is not None:
+            self.sa1.write_tsv(_stem(path) + ".sa1.tsv", ["processor SA-1", *header])
         recs = self.records()
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -245,6 +264,8 @@ class Acc:
 
     def write_romread(self, path):
         """pc, width, ranges of ROM addresses read through a memory operand."""
+        if self.sa1 is not None:
+            self.sa1.write_romread(_stem(path) + ".sa1.romread.tsv")
         arr = self.romread
         by = {}
         if arr.size:
@@ -323,9 +344,12 @@ class Acc:
             setattr(a, name + "_ovf", oo)
         a.sp = np.unique(np.array(sp, dtype=U))
         a.sp_pages = np.unique(np.array(pages, dtype=np.uint32))
-        rr = os.path.splitext(os.path.splitext(path)[0])[0] + ".romread.tsv"
+        second = path.endswith(".sa1.tsv")
+        rr = path[:-4] + ".romread.tsv" if second else _stem(path) + ".romread.tsv"
         if os.path.exists(rr):
             a.romread = _load_romread(rr)
+        if not second and os.path.exists(_stem(path) + ".sa1.tsv"):
+            a.sa1 = cls.from_tsv(_stem(path) + ".sa1.tsv")
         return a
 
 
@@ -372,7 +396,7 @@ def _list_text(vals, more, width):
 class Seen:
     """Everything observed at one executed address."""
     __slots__ = ("addr", "count", "bytes", "flags", "d", "d_more", "db", "db_more", "sp",
-                 "ea", "ea_more", "ijmp", "rjmp", "ret")
+                 "ea", "ea_more", "ijmp", "rjmp", "ret", "sa1")
 
     def __init__(self, addr):
         self.addr = addr
@@ -384,6 +408,7 @@ class Seen:
         self.sp = None
         self.ea, self.ea_more = [], None
         self.ijmp, self.rjmp, self.ret = [], [], []
+        self.sa1 = False
 
     @property
     def m(self):
@@ -423,6 +448,12 @@ class Coverage:
         self.recs = acc.records()
         self._by_off = None
         self._readers = None
+        self.sa1 = Coverage(acc.sa1) if acc.sa1 is not None else None
+        for r in self.sa1.recs.values() if self.sa1 else ():
+            r.sa1 = True
+
+    def both(self):
+        return list(self.recs.values()) + (list(self.sa1.recs.values()) if self.sa1 else [])
 
     def get(self, addr):
         return self.recs.get(addr)
@@ -434,10 +465,10 @@ class Coverage:
         off = addr_or_off if addr_or_off < M.size else rom_offset(addr_or_off)
         if self._by_off is None:
             self._by_off = {}
-            for a in self.recs:
-                o = rom_offset(a)
+            for r in self.both():
+                o = rom_offset(r.addr)
                 if o is not None:
-                    self._by_off.setdefault(o, []).append(self.recs[a])
+                    self._by_off.setdefault(o, []).append(r)
         return self._by_off.get(off, [])
 
     def rom_readers(self, addr_or_off):
@@ -446,13 +477,13 @@ class Coverage:
         arr = self.acc.romread
         lo = np.searchsorted(arr, U(off) << U(26))
         hi = np.searchsorted(arr, U(off + 1) << U(26))
-        return sorted({int(v) & 0xFFFFFF for v in arr[lo:hi].tolist()})
+        return sorted({int(v) & 0xFFFFFF for v in arr[lo:hi].tolist()} | set(self.sa1.rom_readers(off) if self.sa1 else ()))
 
     def executed_rom_bytes(self):
         """bytearray(ROM size): 1 = first byte of an executed instruction, 2 = operand byte."""
         k = bytearray(M.size)
-        for a, r in self.recs.items():
-            o = rom_offset(a)
+        for r in self.both():
+            o = rom_offset(r.addr)
             if o is None or not r.bytes:
                 continue
             n = max(len(b) for b in r.bytes)
@@ -461,6 +492,26 @@ class Coverage:
                     k[o + i] = 2
             k[o] = 1
         return k
+
+
+def processors(cov):
+    """[(first address, last address, "main" / "SA-1" / "both", instructions)]: the ROM that ran, cut where the processor
+    changes. Instructions at most 4 bytes apart are one range."""
+    who = {}
+    for r in cov.both():
+        o = rom_offset(r.addr)
+        if o is not None and r.bytes:
+            w = who.setdefault(o, [0, 0])
+            w[0] |= 2 if r.sa1 else 1
+            w[1] = max(w[1], r.length)
+    out = []
+    for o in sorted(who):
+        bits, n = who[o]
+        if out and out[-1][2] == bits and o - out[-1][1] <= 4 and canon(o) >> 16 == canon(out[-1][0]) >> 16:
+            out[-1][1], out[-1][3] = o + n - 1, out[-1][3] + 1
+        else:
+            out.append([o, o + n - 1, bits, 1])
+    return [(canon(a), canon(b), ("main", "SA-1", "both")[bits - 1], n) for a, b, bits, n in out]
 
 
 def load(*paths):
@@ -545,6 +596,8 @@ def _write_set(acc, cdl, out, sources):
     if cdl is not None:
         cdl.tofile(tbase + ".cdl")
     ob = _stem(out)
+    for ext in (".sa1.romread.tsv", ".sa1.tsv") if acc.sa1 is not None else ():
+        _replace(tbase + ext, ob + ext)
     _replace(tbase + ".romread.tsv", ob + ".romread.tsv")
     if cdl is not None:
         _replace(tbase + ".cdl", ob + ".cdl")
@@ -605,6 +658,9 @@ def main(argv=None):
     p = sub.add_parser("show", help="what was seen at one address")
     p.add_argument("addr", metavar="ADDR")
     p.add_argument("files", nargs="*", metavar="FILE")
+    p = sub.add_parser("cpu", help="which processor ran what, on an SA-1 cartridge")
+    p.add_argument("range", nargs="?", metavar="ADDR-ADDR")
+    p.add_argument("files", nargs="*", metavar="FILE")
     sub.add_parser("report", help="compare with the code map: the same as dbreport.py", add_help=False)
     args = ap.parse_args(argv)
     cmd = args.command
@@ -641,14 +697,23 @@ def main(argv=None):
                 print("%s: added %d files -> %d addresses" % (os.path.basename(o), len(missing), n))
             else:
                 print("%s: up to date" % os.path.basename(o))
+    elif cmd == "cpu":
+        cov = load(*args.files)
+        if cov.sa1 is None:
+            print("these runs have one processor only")
+            return 1
+        lo, hi = (int(t.replace(":", ""), 16) for t in args.range.split("-")) if args.range else (0, 0xFFFFFF)
+        for a, b, who, n in processors(cov):
+            if lo <= b and a <= hi:
+                print("%02X:%04X-%02X:%04X  %-5s %5d instructions" % (a >> 16, a & 0xFFFF, b >> 16, b & 0xFFFF, who, n))
     elif cmd == "show":
         cov = load(*args.files)
         a = int(args.addr.replace(":", ""), 16)
-        hits = [cov.get(a)] if cov.get(a) else cov.at_rom(a)
+        hits = [r for r in cov.both() if r.addr == a] or cov.at_rom(a)
         if not hits:
             print("%06X: not executed" % a)
         for s in hits:
-            print(s.to_line())
+            print(s.to_line() + ("\tSA-1" if s.sa1 else ""))
             if s.rjmp:
                 print("  rjmp:", ",".join("%06X" % t for t in s.rjmp))
     return 0

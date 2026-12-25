@@ -10,7 +10,8 @@ Every member below has a default, so a game without such a module still has: run
 recorded or seeded input, comparisons on every channel, coverage, traces, and jobs made of RAM
 writes and input with the requirements `exec`, `not_exec` and `ram`.
 
-`w` is always the 128 KB of work RAM as bytes, at a frame end; `m` the emulator (mesen.Mesen).
+`w` is always the 128 KB of work RAM as bytes, at a frame end; `m` the emulator (mesen.Mesen). On an SA-1 cartridge the
+I-RAM and the BW-RAM follow in `w`: ram.index(address) is the place of an address there (snesdis/emu/ram.py).
 """
 from snesdis.emu.env import P
 

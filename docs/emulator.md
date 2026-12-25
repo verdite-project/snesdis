@@ -14,6 +14,7 @@ python tools/emu/selftest.py       # is the harness telling the truth here? (--q
 - [Work RAM of a moved ROM](#work-ram-of-a-moved-rom)
 - [Audit](#audit)
 - [Coverage](#coverage)
+- [A cartridge with an SA-1](#a-cartridge-with-an-sa-1)
 - [Jobs](#jobs)
 - [Start states](#start-states)
 - [The sample](#the-sample)
@@ -116,6 +117,25 @@ python tools/emu/unexec.py --top 40             # routines with most code not ru
 
 Runs are kept in two sets: *legit*, from controller input and the game's own mechanisms, and *forced*, with RAM set to values from
 outside (`merged_forced.cov.tsv`).
+
+## A cartridge with an SA-1
+
+Two processors run 65816 code there at the same time, the main one and the SA-1. Every tool above records both:
+
+- **Coverage** keeps them apart. `NAME.cov.tsv` is the main processor, `NAME.sa1.tsv` beside it the SA-1, each with its own widths, D, DB and jump targets; one address can be in
+  both. `coverage.py cpu [ADDR-ADDR]` lists which of the two ran what, `show` prints both records, and the report has a section and a file (`cpu.tsv`) with it.
+- **Addresses of the I-RAM.** The SA-1 has its 2 KB of I-RAM at `00:0000-07FF`, where the main processor has work RAM, and both have it at `00:3000-37FF`. A record gives the second
+  address, so that a cell has one name. An address in the window `00:6000-7FFF` stays as it was used: which part of BW-RAM it shows is set in `$2224` and `$2225`.
+- **RAM is compared whole:** `wram` and `wram_safe` are work RAM, I-RAM and BW-RAM. In lists of ranges, in `--watch`, in jobs and in the output of `wramptr.py`, work RAM is written as
+  ever (`00100`, `7E0100`), the rest by its address in six digits: `003000-0037FF`, `400000-...`.
+- **`diverge.py` and `firstdiff.py`** compare each processor with itself and name the one that leaves the path first. Waiting for the other is timing: a wait loop with
+  another number of rounds is passed over.
+- **`audit.py`** follows an address from one processor to the other through shared RAM, and through the DMA of the SA-1. An address of the ROM that is written to one of the vector registers
+  (`$2203-$2208`, `$220C-$220F`) counts as used.
+
+An interrupt of these processors begins at an address in a register. So it is recognised by the stack, four bytes lower than the instruction before it leaves it.
+Not followed: the bitmap view of BW-RAM (`60:0000-6F:FFFF`, and the window with bit 7 of `$2225`), tiles made by the DMA of the SA-1, and the results of its multiplier.
+A traced run holds the rows of both, and the SA-1 makes more of them: it is the faster one and seldom stops while it waits.
 
 ## Jobs
 

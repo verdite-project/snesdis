@@ -432,7 +432,8 @@ When a check outgrows its budget, make the list smaller, not the wait longer.
 - **Coprocessors**: SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
 - **SA-1 is new.** The memory map, the names of its registers and its save RAM are there, and a project builds. `new` cannot know where the second processor
   starts: the program writes that address to `$2203` (look for a second start-up routine beside the one of the reset vector) and it needs a line in `db/seeds.txt`.
-  The block registers `$2220-$2223` are taken as they are at power-on. The emulator tools record the main processor only.
+  The block registers `$2220-$2223` are taken as they are at power-on. The emulator tools record both processors
+  ([how](emulator.md#a-cartridge-with-an-sa-1)).
 - **ExHiROM is being tried on its first real game** (6 MB, FastROM): it builds, and is traced, audited and moved with the same tools. Expect faults, first in the rules that find pointers.
 - **`--move` is not a proof.** Moving a file into a new bank changes every address in it that the database knows. Bank numbers
   that are computed or stand in data are not found. The build says `NOT PROVED`; test it in the emulator.

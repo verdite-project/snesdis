@@ -26,6 +26,10 @@ A wrong value need not change the path: it can go to the screen. When both ROMs 
 N, the bytes they send to the PPU in the frames of the log are compared: by a store, by DMA and by HDMA. The first
 transfer that is not the same is printed with the instruction that put the byte into work RAM. A number that the
 database takes for an address looks like this (`audit.py` calls it "sent to the PPU").
+
+On an SA-1 cartridge the log holds the instructions of both processors in the order they ran, and each is compared with
+itself. The one that leaves the path of the original first (in the log of A) is printed; when both do, the other is named. How
+the two wait for each other is timing, so a wait loop of one often gets another number of rounds.
 """
 import argparse
 import bisect
@@ -36,9 +40,11 @@ import subprocess
 import sys
 
 from snesdis.cli import command
+from snesdis.emu import ram
 from snesdis.emu.env import M, ROOT, claim
 
 FORMAT = "[PC,6h] [ByteCode,11h] [Disassembly][Align,48] A:[A,4h] X:[X,4h] Y:[Y,4h] S:[SP,4h] D:[D,4h] DB:[DB,2h] P:[P,8] [P,2h] [EffectiveAddress]"
+MARK, MARK_COL = "[PC,6h] [ByteCode,11h]", 14         # where a line of the SA-1 has a `+` (Mesen.trace_both)
 
 
 def record(rom, inputs, start, frames, out, sram=None):
@@ -63,10 +69,10 @@ def record(rom, inputs, start, frames, out, sram=None):
 
 
 def log_from_here(m, out):
-    """Start the log of a stopped emulator (or at a frame end), with the work RAM beside it (Memory)."""
+    """Start the log of a stopped emulator (or at a frame end), with the RAM beside it (Memory)."""
     with open(out + ".wram", "wb") as f:
-        f.write(m.wram())
-    m.trace_options(FORMAT)
+        f.write(m.ram())
+    m.trace_both(FORMAT, MARK)
     m.trace_start(out)
 
 
@@ -88,11 +94,13 @@ class Back:
         return -1 - off
 
 
-def places(path, back=None):
-    """The program counter of every line: a file offset of the original, or the RAM address + 1<<24."""
+def places(path, back=None, sa1=False):
+    """The program counter of every line of one processor: a file offset of the original, or the RAM address + 1<<24."""
     out = []
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if (line[MARK_COL:MARK_COL + 1] == "+") != sa1:
+                continue
             a = int(line[:6], 16)
             o = M.rom_off(a)
             out.append(a | 1 << 24 if o is None else back(o) if back else o)
@@ -109,6 +117,25 @@ def handlers(rom):
         v = data[o] | data[o + 1] << 8
         t = M.rom_off(v)
         out.add(v | 1 << 24 if t is None else t)
+    return out
+
+
+PUSHES = re.compile(r"PH|PE|PL|JS|RT|TCS|TXS|BRK|COP")
+
+
+def entered(lines):
+    """The places (as places() gives them, of the original) where interrupts of the SA-1 begin: its vectors are in registers, so they are
+    known by the stack: 4 bytes lower behind an instruction that leaves it alone."""
+    out, last = set(), None
+    for i in range(len(lines)):
+        t = lines(i)
+        k = t.rfind(" S:")
+        s = int(t[k + 3:k + 7], 16)
+        if last is not None and s == last - 4 & 0xFFFF and t[:2] == "00" and not PUSHES.match(_op(lines(i - 1))):
+            a = int(t[:6], 16)
+            o = M.rom_off(a)
+            out.add(a | 1 << 24 if o is None else o)
+        last = s
     return out
 
 
@@ -240,7 +267,7 @@ def behind(s, i, back_at, lines):
 
 
 class Memory:
-    """Work RAM and the DMA registers beside a log: what was sent to the PPU, and which line of the log stored it.
+    """The RAM and the DMA registers beside a log: what was sent to the PPU, and which line of the log stored it.
     sent: [(index of the line, register $21xx, [(byte, address it was read from, line that stored it there or None)])]
     A transfer that uses a DMA register nobody wrote since the log began is left out: what is in it is not known."""
     UNIT = (1, 2, 2, 4, 4, 4, 2, 4)                     # bytes of a line of HDMA
@@ -249,11 +276,11 @@ class Memory:
         self.rom, self.wram = rom, bytearray(wram)
         self.by, self.io, self.port, self.sent = {}, bytearray(0x80), 0, []
         self.known = bytearray(0x80)                    # which of the DMA registers the log has set
+        self.sa1 = False                                # the processor of the line that is being followed
 
     def ram(self, a):
-        if a >> 17 == 0x3F:
-            return a & 0x1FFFF
-        return a & 0x1FFF if not a & 0x400000 and a & 0xFFFF < 0x2000 else None
+        o = ram.index(a, self.sa1)
+        return o if o is None or o < len(self.wram) else None
 
     def peek(self, a):
         o = self.ram(a)
@@ -270,7 +297,7 @@ class Memory:
         if o is not None:
             self.wram[o] = v
             self.by[o] = i
-        elif not a & 0x400000:
+        elif not a & 0x400000 and not self.sa1:
             r = a & 0xFFFF
             if r & 0xFF80 == 0x4300:
                 self.io[r & 0x7F], self.known[r & 0x7F] = v, 1
@@ -282,12 +309,12 @@ class Memory:
                 self.port = (self.port & ~(0xFF << k) | v << k) & 0x1FFFF
 
     def store(self, i, a, v, n):
-        ppu = not a & 0x400000 and a & 0xFFC0 == 0x2100
+        ppu = not self.sa1 and not a & 0x400000 and a & 0xFFC0 == 0x2100
         if ppu:
             self.sent.append((i, a & 0xFFFF, [(v >> 8 * k & 0xFF, None, i) for k in range(n)]))
         for k in range(n):
             self.put(i, a + k & 0xFFFFFF, v >> 8 * k & 0xFF)
-        if not a & 0x400000:
+        if not a & 0x400000 and not self.sa1:
             for k in range(n):
                 if (a + k) & 0xFFFF in (0x420B, 0x420C):
                     self.dma(i, v >> 8 * k & 0xFF, (a + k) & 1 == 0)
@@ -330,8 +357,9 @@ class Memory:
             q &= 0xFFFF
             line += k & 0x7F or 128
 
-    def step(self, i, line):
+    def step(self, i, line, sa1=False):
         from snesdis.c816 import OPS
+        self.sa1 = sa1
         pc = int(line[:6], 16)
         mn, mode = OPS[self.peek(pc)]
         if mn not in STORING:
@@ -387,14 +415,33 @@ def other_picture(sent_a, sent_b, pa, pb):
 
 
 class Lines:
-    """Random access to the lines of a log."""
+    """Random access to the lines that one processor has in a log. at: the place of each in the whole log, None when the log has one processor only;
+    second: the lines of the SA-1, or None."""
 
     def __init__(self, path):
         with open(path, encoding="utf-8", errors="replace") as f:
             self.t = f.read().split("\n")
+        self.at = self.second = None
+        if not any(t[MARK_COL:MARK_COL + 1] == "+" for t in self.t):
+            return
+        both = [(i, t) for i, t in enumerate(self.t) if t]
+        self.second = object.__new__(Lines)
+        for x, mark in ((self, " "), (self.second, "+")):
+            x.at = [i for i, t in both if t[MARK_COL] == mark]
+            x.t = [t[:MARK_COL] + " " + t[MARK_COL + 1:] for i, t in both if t[MARK_COL] == mark]
+        self.second.second = None
 
     def __call__(self, i):
         return self.t[i]
+
+    def __len__(self):
+        return len(self.at) if self.at is not None else len(self.t) - (self.t[-1] == "")
+
+    def in_order(self):
+        """(place in the log, place among the lines of its processor, is it the SA-1?)"""
+        if self.second is None:
+            return ((i, i, False) for i in range(len(self)))
+        return sorted([(p, i, False) for i, p in enumerate(self.at)] + [(p, i, True) for i, p in enumerate(self.second.at)])
 
 
 def say(passed):
@@ -412,10 +459,19 @@ def picture(roms, logs, la, lb, pa, pb):
     for rom, log, lines, p in zip(roms, logs, (la, lb), (pa, pb)):
         with open(rom, "rb") as f, open(log + ".wram", "rb") as g:
             mem = Memory(f.read(), g.read())
-        for i in range(len(p)):
-            mem.step(i, lines(i))
+        if lines.second is None:
+            for i in range(len(p)):
+                mem.step(i, lines(i))
+        else:                                       # lines of the SA-1 are named by negative numbers (line_of)
+            for _place, i, second in lines.in_order():
+                mem.step(-1 - i if second else i, lines.second(i) if second else lines(i), second)
         sent.append(mem.sent)
     return other_picture(sent[0], sent[1], pa, pb)
+
+
+def line_of(lines, i):
+    """The text of a line that picture() names."""
+    return "SA-1 " + lines.second(-1 - i) if i < 0 else lines(i)
 
 
 def say_picture(a, logs, la, lb, pa, pb):
@@ -435,7 +491,9 @@ def say_picture(a, logs, la, lb, pa, pb):
         if src is not None and by is None:
             print("it is there since before these frames, or in the ROM: more --frames show the store")
         elif by is not None and by != i:
-            print("stored there by")
+            print("stored there by%s" % (" the SA-1" if by < 0 else ""))
+            if by < 0:
+                by, lines, n = -1 - by, lines.second, len(lines.second)
             for q in range(max(0, by - a.context // 2), min(n, by + 2)):
                 print("%s %s" % (">" if q == by else " ", lines(q)))
     return True
@@ -454,6 +512,35 @@ def window(a, start, frames, d, entries):
     la, lb = Lines(logs[0]), Lines(logs[1])
     pa, pb = places(logs[0]), places(logs[1], Back(a.b))
     print("frames %d-%d: %d instructions in A, %d in B" % (start + 1, start + frames, len(pa), len(pb)), flush=True)
+    verdict, details = main_window(a, start, logs, la, lb, pa, pb, entries)
+    if la.second is None or lb.second is None:
+        return verdict, details
+    r = second_window(a, start, logs, la.second, lb.second)
+    if r is None or verdict == "out":
+        return verdict, details
+    if r == "out":
+        return r, None
+    (i, _j, _passed), sa = r[:2]
+    if verdict == "here" and la.at[details[0][0]] <= sa.at[i]:
+        print("  the SA-1 leaves the path as well, later: %s" % sa(i))
+        return verdict, details
+    print("  it is the SA-1 that leaves the path%s" % (" first; the main processor does at %s" % la(details[0][0]) if verdict == "here" else ""))
+    return "here", r
+
+
+def second_window(a, start, logs, la, lb):
+    """The same for the lines of the SA-1: None when nothing is left but timing, "out", or the details."""
+    pa, pb = places(logs[0], None, True), places(logs[1], Back(a.b), True)
+    print("  SA-1: %d instructions in A, %d in B" % (len(pa), len(pb)))
+    passed = [0, 0, collections.Counter()]
+    r = first(pa, pb, entered(la), la, lb, a.strict, passed) if pa and pb else None
+    say(passed)
+    if r is None:
+        return None
+    return "out" if r[0] < 2 and r[1] < 2 and start else (r, la, lb, len(pa), len(pb))
+
+
+def main_window(a, start, logs, la, lb, pa, pb, entries):
     if not pa:
         raise SystemExit("A executes nothing in these frames")
     if not pb:                                       # STP, before these frames

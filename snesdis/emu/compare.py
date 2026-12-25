@@ -23,7 +23,8 @@ Channels:
     apu        running hash of every CPU write to the APU ports $2140-$2143 (value and order)
                plus the write count
     spc        hash of the sound CPU's 64 KB RAM and the DSP registers at each frame end
-    wram       hash of all 128 KB of work RAM at each frame end
+    wram       hash of all 128 KB of work RAM at each frame end; on an SA-1 cartridge of its I-RAM and
+               BW-RAM as well (ram.py)
     wram_safe  the same without the excluded ranges (default list: [emulator] wram_exclude
                of the profile)
     ppu        (on request) hash of VRAM, CGRAM and OAM at each frame end: the data the picture
@@ -65,6 +66,7 @@ import subprocess
 import sys
 
 from snesdis.cli import command
+from snesdis.emu import ram
 from snesdis.emu.env import P, ROOT, claim
 
 COLS = {"video": (2,), "apu": (3, 4), "spc": (5,), "wram": (6,), "wram_safe": (7,), "ppu": (8,)}
@@ -247,8 +249,7 @@ def compare_sram(a, b):
 
 def learn_pages(dir_a, dir_b, out):
     import numpy as np
-    pa = np.fromfile(os.path.join(dir_a, "wram_pages.bin"), dtype=np.uint32).reshape(-1, 512)
-    pb = np.fromfile(os.path.join(dir_b, "wram_pages.bin"), dtype=np.uint32).reshape(-1, 512)
+    pa, pb = (np.fromfile(os.path.join(d, "wram_pages.bin"), dtype=np.uint32).reshape(-1, ram.size() >> 8) for d in (dir_a, dir_b))
     n = min(len(pa), len(pb))
     diff = pa[:n] != pb[:n]
     pages = np.flatnonzero(diff.any(axis=0)).tolist()
@@ -256,7 +257,7 @@ def learn_pages(dir_a, dir_b, out):
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("# WRAM pages that differed between the two runs (offset range, first frame)\n")
         for p in pages:
-            f.write("%05X-%05X   # first differs at frame %d\n" % (p << 8, (p << 8) | 0xFF, firsts[p]))
+            f.write("%s-%s   # first differs at frame %d\n" % (ram.show(p << 8), ram.show((p << 8) | 0xFF), firsts[p]))
     return pages, firsts
 
 

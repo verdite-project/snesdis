@@ -23,7 +23,8 @@ compares per frame:
     ppu     VRAM, CGRAM and OAM at the frame end
     wram_safe  work RAM without the ranges of [emulator] wram_exclude, at the frame end. Only when the profile has that
             list. It is recorded and shown, and judged only with --wram: a job can use cells for pointers that no
-            run before it used, and then a sound ROM differs there (add them to the list)
+            run before it used, and then a sound ROM differs there (add them to the list). On an SA-1 cartridge
+            its I-RAM and BW-RAM count as well (ram.py)
     spcio   every value the sound CPU reads from its ports, in blocks of 1,024 reads (lua/spcio.lua)
 
 A save state cannot be carried from one ROM to another (it holds return addresses and stored
@@ -137,7 +138,7 @@ WRAM = (("wram_safe", (11,)),)          # there only with [emulator] wram_exclud
 
 # Files that decide what a job does or what is recorded about it (manifest.json), with the plug-in and
 # its `sources`. This file is listed by the names of its own parts that make a result.
-HARNESS = ("mesen.py", "jobs.py", "game.py", "explore.py", "inputs.py", "wramptr.py", "lua/framehash.lua", "lua/spcio.lua")
+HARNESS = ("mesen.py", "jobs.py", "game.py", "explore.py", "inputs.py", "wramptr.py", "ram.py", "lua/framehash.lua", "lua/spcio.lua")
 STALE = 4                   # exit status of a worker that found other harness files than the manifest's
 OWN_PARTS = ("CHANNELS", "WRAM", "safe_ranges", "_SpcState", "_h", "Runner", "spcio_cmp", "compare")
 

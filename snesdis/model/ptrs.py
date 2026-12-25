@@ -1194,20 +1194,27 @@ class Finder:
         return found if found else (None, None, None)
 
 
+def romread_lines(path):
+    """The lines of a ROM read log of the emulator (NAME.romread.tsv), and of the one beside it for the SA-1 (NAME.sa1.romread.tsv)."""
+    second = path[:-len(".romread.tsv")] + ".sa1.romread.tsv" if path.endswith(".romread.tsv") else ""
+    for p in [path] + [second] * os.path.isfile(second):
+        with open(p, encoding="utf-8") as f:
+            yield from f
+
+
 def load_romread(path):
     """Emulator ROM read log (tools/emu, NAME.romread.tsv): canonical pc -> [(lo, hi)] of ROM addresses."""
     out = collections.defaultdict(list)
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("#"):
-                continue
-            pc, _w, rng = line.rstrip("\n").split("\t")
-            o = to_off(int(pc, 16))
-            if o is None:
-                continue
-            for r in rng.split(","):
-                lo, hi = (int(v, 16) for v in r.split("-"))
-                out[canon(o)].append((lo, hi))
+    for line in romread_lines(path):
+        if line.startswith("#"):
+            continue
+        pc, _w, rng = line.rstrip("\n").split("\t")
+        o = to_off(int(pc, 16))
+        if o is None:
+            continue
+        for r in rng.split(","):
+            lo, hi = (int(v, 16) for v in r.split("-"))
+            out[canon(o)].append((lo, hi))
     return out
 
 

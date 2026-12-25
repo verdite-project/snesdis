@@ -14,7 +14,8 @@ Outputs, in --out (default build/emu/runs/NAME, NAME defaults to the input scrip
 
     frames.tsv     one line per frame: frame, pad state, video hash, APU-write hash and count,
                    SPC hash, full WRAM hash, "safe" WRAM hash (see docs/emulator.md);
-                   with --ppu one more column, the hash of VRAM, CGRAM and OAM
+                   with --ppu one more column, the hash of VRAM, CGRAM and OAM. On an SA-1
+                   cartridge "WRAM" is the whole RAM image: I-RAM and BW-RAM too (ram.py)
     spcio.txt      with --spcio: checkpoints of a running hash over every value the sound CPU
                    reads from its ports (lua/spcio.lua)
     inputs.inlog   the pad state actually sent on every frame; feed it back with --inputs to
@@ -25,12 +26,13 @@ Outputs, in --out (default build/emu/runs/NAME, NAME defaults to the input scrip
                    a NAME.json sidecar (frame, ROM, script). Continue with --load-state.
     home/          the emulator's scratch folder for this run (native log, battery file)
     watch.tsv      with --watch 7EE002:2,7EE004:2 : those WRAM values (little-endian, hex) at
-                   the end of every frame
+                   the end of every frame (SA-1: also 003000-0037FF and 400000-...)
 
 With --trace, also (NAME as above):
 
     build/emu/coverage/NAME.cov.tsv       per-address observations (see coverage.py)
     build/emu/coverage/NAME.romread.tsv   ROM bytes read as data, by instruction
+    build/emu/coverage/NAME.sa1.*         the same two for the SA-1, on a cartridge that has one
     build/emu/coverage/NAME.cdl           the emulator's own code/data log for the ROM
 
 Frame numbering: frame N is the N-th video frame completed since power-on (or since the
@@ -49,6 +51,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from snesdis.emu.env import P, ROOT
 
 from snesdis.emu import inputs as inp
+from snesdis.emu import ram
 from snesdis.emu import traceagg
 
 DEFAULT_WRAM_EXCLUDE = P.at(*P.wram_exclude.split("/")) if P.wram_exclude else None     # [emulator] wram_exclude
@@ -56,7 +59,7 @@ DEFAULT_WRAM_EXCLUDE = P.at(*P.wram_exclude.split("/")) if P.wram_exclude else N
 
 def parse_ranges(spec):
     """'0100-01FF,1F00-1FFF' or a file of such lines (# comments) -> sorted [(lo, hi_excl)]
-    of WRAM offsets ($00000-$1FFFF; $7E0000 = 0, $7F0000 = $10000)."""
+    of WRAM offsets ($00000-$1FFFF; $7E0000 = 0, $7F0000 = $10000); with an SA-1, of the RAM image (ram.py)."""
     if spec is None:
         return []
     if os.path.exists(spec):
@@ -67,14 +70,15 @@ def parse_ranges(spec):
         if not part:
             continue
         lo, _, hi = part.partition("-")
-        lo = int(lo, 16) & 0x1FFFF
-        hi = (int(hi, 16) & 0x1FFFF) if hi else lo
+        lo = ram.parse(lo)
+        hi = ram.parse(hi) if hi else lo
         out.append((lo, hi + 1))
     out.sort()
     return out
 
 
-def include_ranges(exclude, size=0x20000):
+def include_ranges(exclude, size=None):
+    size = ram.size() if size is None else size
     out, pos = [], 0
     for lo, hi in exclude:
         if lo > pos:
@@ -131,7 +135,7 @@ def run(args):
 
     exclude = parse_ranges(args.wram_exclude if args.wram_exclude is not None else
                            DEFAULT_WRAM_EXCLUDE)
-    include = include_ranges(exclude)
+    include = include_ranges(exclude, len(m.ram()))
 
     pages_f = None
     if args.wram_pages:
@@ -144,10 +148,10 @@ def run(args):
     for part in (args.watch or "").replace(" ", "").split(","):
         if part:
             a, _, n = part.partition(":")
-            v = int(a, 16)
-            if not (v < 0x2000 or 0x7E0000 <= v <= 0x7FFFFF):
+            v = ram.index(int(a, 16))
+            if v is None:
                 raise SystemExit("--watch takes WRAM addresses ($0000-$1FFF or $7E0000-$7FFFFF): " + part)
-            watch.append((a.upper(), v & 0x1FFFF, int(n or 1)))
+            watch.append((a.upper(), v, int(n or 1)))
     watch_rows = []
 
     rec = []                 # per frame: (field, spc, wram, wsafe, ppu)
@@ -186,14 +190,14 @@ def run(args):
         # 1. state at the end of this frame
         spc = wram = wsafe = ppu = "-"
         if not args.no_wram or pages_f or watch or frame in dump_at:
-            w = m.wram()
+            w = m.ram()
             if watch:
                 watch_rows.append([int.from_bytes(w[o:o + n], "little") for _, o, n in watch])
             wram = _h(w)
             mv = memoryview(w)
             wsafe = _h(*[mv[a:b] for a, b in include]) if exclude else wram
             if pages_f:
-                pg = np.frombuffer(w, dtype=np.uint8).reshape(512, 256).astype(np.uint32)
+                pg = np.frombuffer(w, dtype=np.uint8).reshape(-1, 256).astype(np.uint32)
                 pages_f.write(((pg * w1).sum(axis=1, dtype=np.uint32) ^ ((pg * w2).sum(axis=1, dtype=np.uint32) << np.uint32(7))).tobytes())
             if frame in dump_at:
                 with open(os.path.join(out, "wram_f%06d.bin" % frame), "wb") as df:
@@ -324,6 +328,8 @@ def run(args):
             f.write(cdl)
         summary["trace_rows"] = acc.rows
         summary["addresses"] = len(recs)
+        if acc.sa1 is not None:
+            summary["sa1"] = {"trace_rows": acc.sa1.rows, "addresses": len(np.unique(acc.sa1.exec_k >> np.uint64(3)))}
         summary["coverage"] = base + ".cov.tsv"
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
@@ -333,6 +339,8 @@ def run(args):
         print("%s: %d frames in %.1f s (%.0f fps)%s" % (
             name, n, wall, n / wall,
             "; %d trace rows, %d addresses" % (summary["trace_rows"], summary["addresses"]) if tracer else ""))
+        if "sa1" in summary:
+            print("  SA-1: %(trace_rows)d trace rows, %(addresses)d addresses" % summary["sa1"])
     return summary
 
 

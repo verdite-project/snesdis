@@ -11,7 +11,8 @@ passed over and counted. A job whose sound commands come a few clocks apart from
 --channels video looks at the first frame with another picture instead.
 
 One line per group, the largest first: number of jobs, the last common instruction, the instruction behind it in
-the original, and the nearest load before it whose value differs and is not the same address moved. When the path is
+the original, and the nearest load before it whose value differs and is not the same address moved. On an SA-1 cartridge both
+processors are looked at, and the group begins with "SA-1" when that one leaves the path first. When the path is
 the same, the instruction that stored the first different byte sent to the PPU. Mostly a group is one fault. The jobs
 are looked up in --list (default: every list beside the profile's sample, else tools/emu/joblists/*.jsonl). Each worker
 runs two emulators.
@@ -34,6 +35,7 @@ from snesdis.emu.env import P, ROM, ROOT
 BEFORE = (4, 14, 45, 100)                 # frames logged before the differing one; more when they are apart at the start
 DETOUR = 40
 CHANNELS = ("video", "apu", "spc", "map", "ppu")
+ASKED = ("spcio", "wram_safe")          # further ones for --channels; the first is looked at by itself, the second only when it is named
 
 
 def record(job, rom, state, start, frames, out):
@@ -105,6 +107,12 @@ def wrong_value(pa, pb, x, y, la, lb, pieces):
     return ""
 
 
+def stored(lines, by):
+    """The instruction that stored a byte, as D.picture names it."""
+    second, t = by < 0, lines.second(-1 - by) if by < 0 else lines(by)
+    return "%s%s %s" % ("the SA-1 at " if second else "", t[:6], D._op(t).split(" A:")[0].strip()[:18].strip())
+
+
 def one(job, a, b, states, frame, work):
     """The group a job belongs to."""
     os.makedirs(work, exist_ok=True)
@@ -125,6 +133,14 @@ def one(job, a, b, states, frame, work):
             la, lb = D.Lines(logs[0]), D.Lines(logs[1])
             pa, pb = D.places(logs[0]), D.places(logs[1], back)
             r, detours = search(pa, pb, la, lb, D.handlers(a))
+            whole, who = la, ""
+            if la.second is not None and lb.second is not None:
+                sa, sb = la.second, lb.second
+                qa, qb = D.places(logs[0], None, True), D.places(logs[1], back, True)
+                q, more = search(qa, qb, sa, sb, D.entered(sa))
+                detours += more
+                if q is not None and (r is None or sa.at[q[0]] < la.at[r[0]]):
+                    r, la, lb, pa, pb, who = q, sa, sb, qa, qb, "SA-1 "
             w = D.picture((a, b), logs, la, lb, pa, pb) if r is None and not detours else None
             if start == 1 or (r[0] >= 2 if r else w or detours):        # else the cause lies before the log
                 break
@@ -136,13 +152,13 @@ def one(job, a, b, states, frame, work):
             (i, reg, got), _other, k = w
             by = got[k][2] if k < len(got) else i
             return "the same instructions, other bytes to $%04X by %s, stored by %s" % (
-                reg, la(i)[:6], "something before the log" if by is None else "%s %s" % (la(by)[:6], D._op(la(by)).split(" A:")[0].strip()[:18].strip()))
+                reg, la(i)[:6], "something before the log" if by is None else stored(whole, by))
         x, y = r
         if x < 2:
             return "apart before the log"
         last = D._op(la(x - 1)).split(" A:")[0].strip()
         v = wrong_value(pa, pb, x, y, la, lb, back.pieces) if last[0] == "B" or last[:5] == "JMP (" else ""
-        return "%s %-20s -> %s%s" % (la(x - 1)[:6], last[:20].strip(), la(x)[:6], "   value from " + v if v else "")
+        return who + "%s %-20s -> %s%s" % (la(x - 1)[:6], last[:20].strip(), la(x)[:6], "   value from " + v if v else "")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -159,7 +175,7 @@ def differing(recs, name, ids=None, channels=CHANNELS + ("spcio",)):
     out = {}
     for i, (good, _errors) in recs.items():
         for c in (x[name] for x in good if name in x):
-            at = [c[k][1] for k in CHANNELS + ("spcio",) if k in channels and c[k][0]]
+            at = [c[k][1] for k in CHANNELS + ASKED if k in channels and c.get(k, (0, 0))[0]]
             if (at or c["len_a"] != c["len_b"]) and (ids is None or i in ids):
                 out[i] = max(1, min(at or [c["frames"]]))
     return out
@@ -183,9 +199,9 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=2, help="jobs at once, two emulators each (default 2)")
     a = ap.parse_args(argv)
     channels = a.channels.split(",")
-    unknown = sorted(set(channels) - set(CHANNELS) - {"spcio"})
+    unknown = sorted(set(channels) - set(CHANNELS + ASKED))
     if unknown:
-        raise SystemExit("--channels: %s is none of %s" % (", ".join(unknown), ", ".join(CHANNELS + ("spcio",))))
+        raise SystemExit("--channels: %s is none of %s" % (", ".join(unknown), ", ".join(CHANNELS + ASKED)))
     (name, rom), = jobcmp.parse_b([a.b]).items()
     jobs = {j["id"]: j for f in job_lists(a.list) for j in jobcmp.load_list(f)}
     todo = differing(jobcmp.results(a.out), name, jobcmp.want_ids(a.ids) if a.ids else None, channels)

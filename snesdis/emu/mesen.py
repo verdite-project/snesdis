@@ -36,10 +36,11 @@ DLL_PATH = os.path.join(EXT_DIR, "MesenCore.dll")
 EXPECTED_VERSION = (2, 1, 1)
 
 # ---- enums (values from the 2.1.1 headers) -------------------------------------------
-CPU_SNES, CPU_SPC = 0, 1
+CPU_SNES, CPU_SPC, CPU_SA1 = 0, 1, 3
 MEM_SNES, MEM_SPC = 0, 1                       # CPU address spaces (24-bit / 16-bit)
 (MEM_PRGROM, MEM_WRAM, MEM_SRAM, MEM_VRAM, MEM_OAM, MEM_CGRAM, MEM_REG,
  MEM_SPCRAM, MEM_SPCROM, MEM_DSPREG) = range(14, 24)
+MEM_IRAM = 27                                  # the 2 KB inside an SA-1; no other cartridge has it
 FLAG_MAXSPEED, FLAG_CONSOLEMODE = 0x04, 0x10
 (N_GAME_LOADED, N_STATE_LOADED, N_GAME_RESET, N_GAME_PAUSED, N_GAME_RESUMED, N_CODE_BREAK,
  N_DEBUGGER_RESUMED, N_PPU_FRAME_DONE) = range(8)
@@ -295,6 +296,7 @@ class Mesen:
         self._bufs = {}
         self._scripts = []
         self._loaded = False
+        self.sa1 = False                             # the ROM that is loaded has a second processor (load)
         self._trace_on = False
         self._state_loaded = False                   # the core has said so (_notify)
         atexit.register(self._at_exit)
@@ -419,6 +421,7 @@ class Mesen:
             raise RuntimeError("LoadRom failed: " + rom_path)
         self._loaded = True
         self._bufs.clear()                 # sizes of the ROM before
+        self.sa1 = bool(d.GetMemorySize(MEM_IRAM))
         self.debugger = debugger
         if debugger:
             d.InitializeDebugger()
@@ -533,6 +536,12 @@ class Mesen:
         self.dll.GetMemoryState(MEM_WRAM, self._wram)
         return bytes(self._wram)
 
+    def ram(self):
+        """The RAM as one image (ram.py): the work RAM, and with an SA-1 its I-RAM and BW-RAM behind it."""
+        if not self.sa1:
+            return self.wram()
+        return self.wram() + bytes(self.view(MEM_IRAM)) + bytes(self.view(MEM_SRAM))
+
     def mem(self, memtype):
         n = self.dll.GetMemorySize(memtype)
         buf = (C.c_uint8 * n)()
@@ -558,9 +567,10 @@ class Mesen:
     def write(self, addr, value, memtype=MEM_SNES):
         self.dll.SetMemoryValue(memtype, addr, value)
 
-    def cpu(self):
+    def cpu(self, which=CPU_SNES):
+        """Registers of the main processor, or of the other one that runs 65816 code (CPU_SA1)."""
         st = SnesCpuState()
-        self.dll.GetCpuState(C.byref(st), CPU_SNES)
+        self.dll.GetCpuState(C.byref(st), which)
         return st
 
     def cdl(self):
@@ -580,6 +590,13 @@ class Mesen:
         o.Condition = b""
         o.Format = fmt.encode("ascii")
         self.dll.SetTraceOptions(cpu, o)
+
+    def trace_both(self, fmt, mark):
+        """Trace what runs 65816 code in rows of one format: the main processor, and the SA-1 when there is one. In the rows
+        of the SA-1 the blank between the first occurrence of `mark` (two fields of the format) is a `+`."""
+        self.trace_options(fmt)
+        if self.sa1:
+            self.trace_options(fmt.replace(mark, mark.replace("] [", "]+["), 1), cpu=CPU_SA1)
 
     def trace_start(self, path):
         if self._trace_on:
