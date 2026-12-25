@@ -298,7 +298,7 @@ class Known:
                     self.code[i] = 1
         self.fixed = [(r.off, r.offend) for r in prog.regions if getattr(r, "fixed", False)]
         rom = profile.current().read_rom() if packed else b""
-        self.packed = [(v.src, v.src + v.packing.unpack(rom, v.src)[1], words[v.vo], v.what) for v in packed]
+        self.packed = [(at, at + v.packing.unpack(rom, at)[1], words[v.vo], v.what) for v in packed for at in v.places]
 
     def place(self, off):
         """'name+$n' of the routine or data an offset lies in."""

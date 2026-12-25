@@ -32,6 +32,7 @@ COMMANDS = {
     "dispatch": ("trace.dispatch", "dis/dispatch.py", "jumps with unknown targets, lines for them, and how much code is not traced"),
     "discover": ("trace.discover", "dis/discover.py", "propose seeds for code that nothing known reaches"),
     "reloc": ("model.reloc", "dis/reloc.py", "direct page, data bank and pointer operands for a source that can move"),
+    "cpu": ("model.cpu", None, "SA-1 cartridges: which processor runs which code"),
     "build": ("build.build", "build.py", "generate the source, assemble, link, compare; --shift, --mod, --move"),
     "modbuild": ("build.modbuild", "modbuild.py", "room for growth of every memory area"),
     "assettree": ("build.assettree", "assettree.py", "edited assets against a new extraction"),

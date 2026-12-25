@@ -232,3 +232,7 @@ A plug-in, named in `game.toml` (`[plugins] emulator`), is an instance of a subc
 skeleton in `tools/game/emu.py`). It can tell the harness how to reach a playable state, when the game is ready, how to start an action in
 it, what "reached" means, and which byte is the map number. Without one everything on this page works, except such actions; the generic one is
 RAM writes at the moment RAM holds given values.
+
+Its members get the RAM at a frame end as `w`: `w[0x0100]` is a byte of work RAM. On an SA-1 cartridge the I-RAM and the BW-RAM stand behind the work RAM in the same
+bytes, and are `w.iram` and `w.bwram`. `ram.get(w, 0x003030, 2)` reads a number by its address, whatever RAM that is, and `ram.put(m, 0x402F58, data)` writes
+(`from snesdis.emu import ram`).

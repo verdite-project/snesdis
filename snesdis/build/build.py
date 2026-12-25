@@ -197,7 +197,7 @@ def seed_packed(prog, build_dir):
     """A packed program whose slot no codec builds (a manifest line without a `cmd`): the first link
     includes the bytes of the ROM, pack_overlays() replaces them."""
     built = set(c[0] for c in prog.db.asset_cmds)
-    slots = set(v.src for v in overlays.of(prog))
+    slots = set(o for v in overlays.of(prog) for o in v.places)
     for (o, e, a) in prog.assets:
         if o in slots and a.codec not in built and "{build}" in a.path:
             write_if_changed(os.path.join(build_dir, a.path.replace("{build}/", "")), prog.img[o:e])
@@ -703,10 +703,10 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
     form in the ROM must come from those assembled bytes. Pack <build>/<image>.bin, put the result
     where the ROM includes it, relink until it is stable. -> ([note], exit code or None)"""
     notes, slots = [], []
-    for v in overlays.of(prog):
-        slot = next(((o, e, inc) for (o, e), inc in asset_files.items() if o == v.src), None)
+    for v, at in [(v, at) for v in overlays.of(prog) for at in v.places]:
+        slot = next(((o, e, inc) for (o, e), inc in asset_files.items() if o == at), None)
         if slot is None:
-            notes.append("%s: not built (ROM slice used). %s" % (v.what, overlays.slot_line(prog, v)))
+            notes.append("%s%s: not built (ROM slice used). %s" % (v.what, "" if at == v.src else ", its copy", overlays.slot_line(prog, v, at)))
         elif not os.path.exists(os.path.join(build_dir, "%s.bin" % v.image)):
             notes.append("%s: no %s.bin from the link" % (v.what, v.image))
         else:
@@ -906,8 +906,8 @@ def shift_report(prog, g, built, build_dir, quiet):
                 linked = f.read()
         except OSError:
             linked = b""
-        slot = next(((o, oe) for (o, oe, _a) in prog.assets if o == v.src), None)
-        if slot:
+        slots = [(o, oe) for (o, oe, _a) in prog.assets if o in v.places]
+        for slot in slots if len(slots) == len(v.places) else ():
             packed.append((slot[0], slot[1], v.vo, v.off_end, linked, v.packing))
             n = overlays.differing(v.packing, linked)
             given += ["  %s: %d byte(s) are not those of the link but the packing's own (contents()); no check of the addresses in them" % (v.what, n)] if n else []
@@ -1131,7 +1131,7 @@ def main(argv=None):
             except OverlayGrew as e:
                 for v, z, n in e.grew:
                     print("%s: packs to %d bytes, more than its slot of %d; building again with the slot grown" % (v.what, len(z), n))
-                    args.packed[v.src] = z
+                    args.packed.update(dict.fromkeys(v.places, z))
         print("MOD BUILD FAILED: the packed programs did not settle")
         return 1
     return build(args)

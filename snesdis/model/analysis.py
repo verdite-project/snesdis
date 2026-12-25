@@ -18,10 +18,10 @@ WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 import re
 
 from snesdis import c816
-from snesdis.model import packed, services, views
+from snesdis.model import cpu, packed, services, views
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, OPLEN, TERMINATORS, COND_BRANCH, to_off, canon, fa
-from snesdis.mapping import M
+from snesdis.mapping import IRAM, IRAM_SIZE, M
 from snesdis.db import Problem, IDENT_RE
 from snesdis import expr as exprmod
 from snesdis import hardware
@@ -172,7 +172,7 @@ class Program:
 
     # ------------------------------------------------------------------ register context
     def _contexts(self):
-        self.ctx = {"D": {}, "DB": {}, "X": {}, "Y": {}, "scope": {}}
+        self.ctx = {"D": {}, "DB": {}, "WIN": {}, "cpu": {}, "X": {}, "Y": {}, "scope": {}}
         offs = self.insn_offs
         # generated contexts (context.auto.txt) first, then the hand-written ones widest first,
         # so a hand-written range always wins and a narrower range overrides the range around it
@@ -214,6 +214,8 @@ class Program:
     def _ctx_value(self, key, raw, c):
         if raw in ("?", "none", "unknown"):
             return ("unknown",)
+        if key == "cpu":
+            return cpu.WORDS.get(raw)
         if key in ("X", "Y", "D") and ("|" in raw or ":" in raw or raw in ("ptr", "offset")):
             return self._view_value(key, raw, c)
         if key == "D" and raw.startswith("frame"):
@@ -223,17 +225,17 @@ class Program:
                 return ("frame", -c816.parse_num(k[1:]) if k.startswith("-") else (c816.parse_num(k[1:]) if k else 0))
             except ValueError:
                 pass
-        if key in ("D", "DB"):
+        if key in ("D", "DB", "WIN"):
             try:
                 v = c816.parse_num(raw)
-                if key == "DB" and not 0 <= v <= 0xFF:
+                if key != "D" and not 0 <= v <= 0xFF:
                     raise ValueError
                 if key == "D" and not 0 <= v <= 0xFFFF:
                     raise ValueError
                 return ("const", v)
             except ValueError:
                 pass
-        if IDENT_RE.match(raw) and key != "DB":
+        if IDENT_RE.match(raw) and key not in ("DB", "WIN"):
             if raw not in self.db.structs:
                 self.problem("error", "context %s=%s: no such struct" % (key, raw), c.file, c.line)
                 return None
@@ -297,12 +299,16 @@ class Program:
             return addr24
         if (b & 0x7F) < 0x40 and a < 0x2000:
             return 0x7E0000 | a
+        o = M.iram_off(addr24)
+        if o is not None:
+            return IRAM + o
         o = M.sram_off(addr24)
         return None if o is None else M.sram_addr(o)
 
     @staticmethod
     def is_work_ram(key):
-        return key >> 16 in (0x7E, 0x7F)
+        """Work RAM, or the I-RAM of an SA-1: RAM in which every address has a name, an automatic one at least."""
+        return key >> 16 in (0x7E, 0x7F) or key >> 16 == 0
 
     @staticmethod
     def ram_value(key):
@@ -430,6 +436,28 @@ class Program:
         return (off + r.delta) >> 16
 
     def mem_address(self, ins):
+        """plain_address(), and on an SA-1 cartridge with the address that a cell has for both processors: I-RAM at $003000, BW-RAM
+        at $400000. None too where the code runs on both and means two cells."""
+        a, assumed = self.plain_address(ins)
+        if a is None or M.mode != "sa1" or a & 0x400000 or a & 0xFFFF >= 0x8000:
+            return a, assumed
+        low = a & 0xFFFF
+        if low < 0x2000:
+            who = self.ctx["cpu"].get(ins.off, cpu.MAIN)
+            if who == cpu.MAIN or who == cpu.BOTH and low >= IRAM_SIZE:
+                return a, assumed
+            return (IRAM + low if who == cpu.SA1 and low < IRAM_SIZE else None), assumed
+        if low >= 0x6000:
+            w = self.ctx["WIN"].get(ins.off)
+            return (cpu.window(w[1], low) if w is not None and w[0] == "const" else None), assumed
+        return a, assumed
+
+    def seen_address(self, ins):
+        """The address of an operand that means two cells, work RAM and I-RAM, in code that both processors run; else None."""
+        a, _assumed = self.plain_address(ins)
+        return a if a is not None and self.ctx["cpu"].get(ins.off) == cpu.BOTH and not a & 0x400000 and a & 0xFFFF < IRAM_SIZE else None
+
+    def plain_address(self, ins):
         """Full 24-bit address a memory operand refers to, or None when it cannot be told.
         Returns (address, assumed): `assumed` is True when no DB context was declared and the
         operand was taken to be bank-0 I/O or low RAM."""
@@ -620,7 +648,7 @@ class Program:
                 self.immptr_slot[s] = ip.slot
             self._add_ref(t, s, "ptr")
             if self.kind[t] == 1:
-                self.table_targets.add(t)
+                (self.table_targets if ip.func else self.table_places).add(t)
 
     # ------------------------------------------------------------------ typed data and assets
     ELEM = {"bytes": 1, "words": 2, "longs": 3, "ptr16": 2, "ptr24": 3, "text": 1, "asset": 1, "fill": 1}

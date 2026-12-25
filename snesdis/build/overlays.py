@@ -1,6 +1,6 @@
 """Programs that are stored packed in the ROM and run from RAM (`overlay` lines of db/seeds.txt).
 
-    overlay <RAM address> <packing> <ROM address of the packed bytes>
+    overlay <RAM address> <packing> <ROM address of the packed bytes> [<ROM address of another copy> ...]
 
 The tracer reads such a program unpacked, the generator writes it as source for its RAM address, the
 linker gives it an image of its own (`image=NAME` in db/modules.txt -> <build>/NAME.bin), and the
@@ -24,8 +24,8 @@ from snesdis.mapping import M
 
 
 class Overlay:
-    __slots__ = ("ram", "end", "vo", "src", "packing", "image")
-    # RAM start, RAM end, offset in the analysis image, file offset of the packed bytes, packing, image name
+    __slots__ = ("ram", "end", "vo", "src", "places", "packing", "image")
+    # RAM start, RAM end, offset in the analysis image, file offset of the packed bytes, those of all copies, packing, image name
 
     @property
     def off_end(self):
@@ -62,7 +62,10 @@ def load(rom, database):
     c816.OVERLAYS.clear()
     out = bytearray()
     for (ram, name, src) in database.overlays:
-        blob, _used = packing(name).unpack(rom, to_off(src))
+        blob, used = packing(name).unpack(rom, to_off(src))
+        for a in database.overlay_copies.get(src, ()):
+            if rom[to_off(a):to_off(a) + used] != rom[to_off(src):to_off(src) + used]:
+                raise SystemExit("db/seeds.txt: overlay %s: the %d bytes at %s are not those at %s" % (fa(ram), used, fa(a), fa(src)))
         c816.OVERLAYS.append((ram, ram + len(blob), M.size + len(out)))
         out += blob
     return bytes(out)
@@ -74,18 +77,28 @@ def of(prog):
     for (ram, end, vo), (_ram, name, src) in zip(c816.OVERLAYS, prog.db.overlays):
         v = Overlay()
         v.ram, v.end, v.vo, v.src, v.packing = ram, end, vo, to_off(src), packing(name)
+        v.places = [v.src] + [to_off(a) for a in prog.db.overlay_copies.get(src, ())]
         v.image = next((r.image for r in prog.regions if r.off == vo), None)
         out.append(v)
     return out
 
 
-def slot_line(prog, v):
+def slot_line(prog, v, at):
     """What to do for an overlay whose packed bytes no manifest names, as text."""
     used = v.packing.unpack(prog.img, v.src)[1]
     return "To have it assembled and packed, name its place in db/assets/programs.txt: `%s %s {build}/assets/programs/%s.bin`" % (
-        fa(canon(v.src)), fa(M.canon_end(v.src + used)), v.image or "%06X" % v.ram)
+        fa(canon(at)), fa(M.canon_end(at + used)), (v.image or "%06X" % v.ram) + ("_%d" % v.places.index(at) if at != v.src else ""))
+
+
+def packed_ranges(database, rom):
+    """[(start, end)]: the packed bytes of every program, all copies."""
+    out = []
+    for (_ram, name, src) in database.overlays:
+        used = packing(name).unpack(rom, to_off(src))[1]
+        out += [(to_off(a), to_off(a) + used) for a in [src] + database.overlay_copies.get(src, [])]
+    return out
 
 
 def at_slot(prog, off):
     """The overlay whose packed bytes start at file offset `off`, or None."""
-    return next((v for v in of(prog) if v.src == off), None) if prog.db.overlays else None
+    return next((v for v in of(prog) if off in v.places), None) if prog.db.overlays else None

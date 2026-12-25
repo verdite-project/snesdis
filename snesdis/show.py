@@ -37,7 +37,7 @@ from snesdis.c816 import OPS, fa, canon, to_off, parse_addr
 from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.trace import run as tracemod
-from snesdis.model import analysis, services
+from snesdis.model import analysis, cpu, services
 from snesdis.source import gen
 from snesdis.build import overlays
 from snesdis import hardware
@@ -292,6 +292,11 @@ def show_routine(prog, g, off, maxlines, exact):
         tiers = sorted(set(prog.insn[o].tier for o in ins_offs))
         print("; routine %s   %s-%s (%d bytes, %d instructions)   module %s   file %s" % (
             lab.name if lab else "?", fa(canon(start)), fa(canon(end - 1) + 1), end - start, len(ins_offs), reg.module, reg.path))
+        who = {prog.ctx["cpu"].get(o, cpu.MAIN) for o in ins_offs}
+        if who - {cpu.MAIN}:
+            print("; %s" % ("run by the SA-1" if who == {cpu.SA1} else "run by both processors" if who == {cpu.BOTH} else
+                            "run by %s: python tools/snesdis.py cpu --why ADDRESS tells the parts apart" % " and ".join(
+                                {cpu.MAIN: "the main processor", cpu.SA1: "the SA-1", cpu.BOTH: "both"}[w] for w in sorted(who))))
         if tiers and tiers != [1]:
             print("; trace tier %s: heuristic code (not reached from a vector by static tracing)" % "/".join(map(str, tiers)))
         callers = {}
@@ -350,11 +355,12 @@ def resolve(prog, text, ram_first=None):
     except ValueError:
         return None
     if a < 0x10000:
-        if a in hardware.REGS or 0x2100 <= a < 0x4400:
+        if M.iram_off(a) is None and (a in hardware.REGS or 0x2100 <= a < 0x4400):
             return ("hw", a, hardware.REGS.get(a))
         if a < 0x2000:
             return ("ram", 0x7E0000 | a, 1, None)
-        return None
+        if prog.ram_key(a) is None:
+            return None
     off = to_off(a)
     if off is not None and off < prog.n and prog.region_of(off) is not None and (a >> 16) not in (0x7E, 0x7F):
         return ("rom", off)

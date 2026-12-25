@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 
+from snesdis.emu.ram import Ram
 from snesdis.toolchain import EXT_ROOT
 
 EXT_DIR = os.path.join(EXT_ROOT, "mesen")
@@ -540,7 +541,7 @@ class Mesen:
         """The RAM as one image (ram.py): the work RAM, and with an SA-1 its I-RAM and BW-RAM behind it."""
         if not self.sa1:
             return self.wram()
-        return self.wram() + bytes(self.view(MEM_IRAM)) + bytes(self.view(MEM_SRAM))
+        return Ram(self.wram() + bytes(self.view(MEM_IRAM)) + bytes(self.view(MEM_SRAM)))
 
     def mem(self, memtype):
         n = self.dll.GetMemorySize(memtype)

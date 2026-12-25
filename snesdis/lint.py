@@ -28,7 +28,7 @@ from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.db import Problem, ROOT
 from snesdis.trace import run as tracemod
-from snesdis.model import analysis, services
+from snesdis.model import analysis, cpu, services
 from snesdis.source import gen
 
 ROUTINE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$")
@@ -153,6 +153,17 @@ def context_checks(database, prog, g, out):
                         raw, name)))
 
 
+def processor_checks(prog, out):
+    """Code that the SA-1 alone runs, with an operand for work RAM or registers that it does not see."""
+    per = {}
+    for o, a in cpu.strange(prog) if M.mode == "sa1" else ():
+        per.setdefault(prog.routine_of(o), []).append((o, a))
+    for lst in per.values():
+        o, a = lst[0]
+        out.append(Problem("warning", None, 0, "%s: only the SA-1 runs this code, and it has nothing at %s%s: cpu.txt or a seed is wrong, or D or DB (snesdis.py cpu --why)" % (
+            fa(canon(o)), fa(a), ", and %d more" % (len(lst) - 1) if len(lst) > 1 else "")))
+
+
 def codec_labels_fresh(database, out):
     """db/assets/labels/<codec>/labels.txt must be what the codecs' label writer writes now: a codec
     change (or a new module label at one of their addresses) must not leave them stale."""
@@ -243,6 +254,7 @@ def main(argv=None):
         context_checks(database, prog, g, style)
     code_overlaps(database, extra)
     align_checks(database, prog, g, extra)
+    processor_checks(prog, extra)
     half_banks(prog, g, extra)
     codec_labels_fresh(database, extra)
     extra += [Problem(*x) for x in services.lint(prog)]

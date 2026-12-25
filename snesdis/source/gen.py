@@ -15,7 +15,7 @@ from snesdis import c816
 from snesdis.model import packed, services, views
 from snesdis import profile as gameprofile
 from snesdis.c816 import OPS, to_off, canon, fa
-from snesdis.mapping import M
+from snesdis.mapping import IRAM, M
 from snesdis.model import analysis
 from snesdis.model.analysis import DP_MODES, ABS_MODES, LONG_MODES, AUTO_TOKEN_RE
 from snesdis.build import shuffle
@@ -1363,6 +1363,13 @@ class Generator:
                 sel.setdefault(it[1], it[2])
         return (sel, raw[2]) if sel else None
 
+    def _own_cell(self, ins):
+        """The address of an operand that is work RAM for one processor and I-RAM for the other, when a symbol with `in=` of this very
+        code names it: that is a cell of the code, whoever runs it."""
+        a = self.p.seen_address(ins)
+        hit = self.p.ram_lookup(self.p.ram_key(a), self.p.ctx["scope"].get(ins.off))
+        return a if hit is not None and hit[0].scope is not None else None
+
     def _ram_expr(self, ins, mode, addr, no_of=False, of_views=None):
         """Expression for a RAM / hardware operand, or None. `no_of`: the context line of an X=/Y=offset
         that applies here (False when none): the index is a plain offset, so a RAM symbol with of=Struct
@@ -1414,6 +1421,11 @@ class Generator:
                 if f is not None:
                     E = sym.name + ("+$%X" % (n * st.size) if n else "") + "+" + f
             V = p.ram_value(sym.addr) + k
+        if M.mode == "sa1" and mode not in DP_MODES and V & 0xFFFF != P & 0xFFFF and P & 0x40FFFF < 0x8000:
+            if key >> 16 == 0 and P == V - IRAM:            # the SA-1 has its I-RAM at $0000 too
+                return "%s-$%04X" % (E, IRAM)
+            if key >> 16 and P == 0x6000 | V & 0x1FFF:      # BW-RAM through the window
+                return "$6000 | %s & $1FFF" % (E if re.match(r"\w+$", E) else "(%s)" % E)
         if mode in ABS_MODES or mode in ("ai", "ail"):
             if V == P:
                 return E
@@ -1422,6 +1434,8 @@ class Generator:
         elif mode in LONG_MODES:
             if V == P:
                 return E
+            if key < 0x10000:
+                return long_form(E, V, P)                # I-RAM through another bank
             if V < 0x10000 and P == (0x7E0000 | V):
                 return "$7E0000+%s" % E
             if not p.is_work_ram(key):
@@ -1435,6 +1449,8 @@ class Generator:
                     return "<%s" % E if k == 0 else "<(%s)" % E
                 if V - d[1] == P:
                     return "%s-$%04X" % (E, d[1])
+                if key < 0x10000 and V - IRAM - d[1] == P:
+                    return "%s-$%04X" % (E, IRAM + d[1])
         return None
 
     def _struct_expr(self, ins, mode):
@@ -1605,6 +1621,8 @@ class Generator:
                         return f, True
         else:
             maddr, _assumed = p.mem_address(ins)
+            if maddr is None and p.seen_address(ins) is not None:
+                maddr = self._own_cell(ins)
             if maddr is not None:
                 e = self._ram_expr(ins, mode, maddr, no_of, self._of_views(ins, mode))
                 if e is not None:
@@ -2279,11 +2297,13 @@ class Generator:
         files["include/structs.inc"] = "\n".join(st) + "\n"
         rm = ["; RAM variables (db/**/ram.txt). Low RAM ($0000-$1FFF) symbols have 16-bit values,",
               "; the rest of work RAM has 24-bit values ($7E2000-$7FFFFF)."]
+        if M.mode == "sa1":
+            rm.append("; I-RAM symbols have the address that both processors use ($3000-$37FF). The SA-1 has the same bytes at $0000-$07FF: name-$3000.")
         for r in p.ram_syms:
             v = p.ram_value(r.addr)
             rm.append("%-28s = $%0*X%s" % (r.name, 4 if v < 0x10000 else 6, v, "" if r.size == 1 else "    ; %d bytes" % r.size))
         if any(not p.is_work_ram(r.addr) for r in p.ram_syms):
-            rm.insert(2, "; Save RAM symbols have the 24-bit address of the first bank that shows the byte.")
+            rm.append("; Save RAM symbols have the 24-bit address of the first bank that shows the byte.")
         if p.auto_ram:
             rm += ["", "; Addresses that have no name yet (automatic; the name follows the address)."]
             for key in sorted(p.auto_ram):

@@ -25,6 +25,7 @@ db/
   modules.txt                 which source file and module every byte of the ROM belongs to
   layout.txt                  the cut into files, when relayout.py makes modules.txt (optional)
   seeds.txt                   where the trace starts; hooks, table lengths, pointer rules
+  cpu.txt                     SA-1 cartridges: which processor runs a range, where the way there does not tell it (optional)
   services.txt                services called with COP or BRK: names and typed parameters (optional)
   global/ram.txt, structs.txt, consts.txt     what several modules share
   modules/<module>/
@@ -44,7 +45,7 @@ Never edit a generated file; a line written by hand wins over a generated one. A
 
 - ROM addresses are canonical ([profile.md](profile.md#addresses)): `C0:1234`, `C01234` or `$C01234`, even when the code runs in a
   mirror bank. Exception: seed files use the address at which the code **runs** (`00:8004`).
-- RAM is `7E:xxxx`, `7F:xxxx`; `00:1D01` is the same byte as `7E:1D01`.
+- RAM is `7E:xxxx`, `7F:xxxx`; `00:1D01` is the same byte as `7E:1D01`. The I-RAM of an SA-1 cartridge is `00:3000-37FF`, its BW-RAM `40:0000` and up.
 - Ranges are `start-end`, end **exclusive**, or `start +length`. With 32 KB banks the end of a bank is the start of the next.
 - Numbers: `$1F`, `0x1F`, `%00011111`, decimal.
 
@@ -89,24 +90,24 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 
 | Line | Use |
 |---|---|
-| `seed 00:8004 m8 x8 t1 [entry]` | start of code with these widths; `entry`: not a routine start |
+| `seed 00:8004 m8 x8 t1 [entry] [cpu=sa1]` | start of code with these widths; `entry`: not a routine start; `cpu=sa1`: the second processor of an SA-1 cartridge starts here ([more](#addresses-in-code-and-data)). `hook`, `immarg` and `immslot` take it too |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
 | `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
 | `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8[@N]=<value>] [end] [partial]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below; better: [services.txt](#service-calls), which names it too). `brk` for `BRK #n`; `any` for every number without a line of its own |
 | `anybank <range>` | this code runs in more than one bank that shows it; no warning about it. Code that bank `00` of an SA-1 cartridge shows at another address needs no such line |
 | `hook $0125 [ptr16] m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `ptr16`: the cell is only a word (`jmp ($0125)`), and what is stored behind it is something else. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
-| `immarg <routine> X m16 x16 [bank=A] [slot=$off]` | a code address is passed in this register |
-| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`, `sta $7F1000,x`) are code addresses; `minus1` as above |
+| `immarg <routine> X m16 x16 [bank=A] [slot=$off] [minus1] [entry] [D=<value>] [DB=<bank>]` | a constant in this register at a call of the routine, or at a jump to it, is a code address. `minus1`: the address minus 1. `entry`: a place inside a routine. `D`, `DB`: what the registers hold there, as with `entry` lines. With `slot`, the address is a target of every `ijump` line with that slot. So one line settles the calls that give up the processor, `ldx #next-1 : jmp yield`: `immarg <yield> X m16 x16 slot=$0408 minus1 entry D=$0400 DB=$7E` |
+| `immslot <range> <operand> m16 x16` | in the range, constants stored to this operand (`sta $008E,x`, `sta $7F1000,x`, or `sta $30` for `$0030`) are code addresses; `minus1` as above |
 | `codetable <range> m16 x16 [bank=BB\|ptr24] [stride=N] [minus1] [entry] [site=<jump>[,<jump>...]]` | every word of the range is the address of code (with `minus1`: the address minus 1, as `RTS` takes it), reached by the jump at `site`, or by each of several jumps that use the same table. It makes the seeds and the pointer fields at once. `ptr24`: entries of three bytes with the bank; `stride=N`: an entry every N bytes and other data between them (the range ends with an entry or with the bytes behind it); `entry`: the targets are places inside a routine and do not become routines |
 | `inlinetable <routine> m8 x16 [site=<jump>]` | every call of this routine is followed by a table of words, code addresses in the bank of the call. The routine takes its return address as the base of the table, jumps to one entry with these widths, and never comes back: the entry returns for the caller. Each table ends where the first code behind it begins; `tablelen <the call> <n>` gives another length. `site`: the jump inside that does it, which then counts as settled |
-| `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM. `dispatch.py` then counts the jump as settled |
+| `ijump <address> [slot=$off] <targets...>` | targets of a jump through RAM, or of a `jmp` or `jml` to a place in RAM where the program has built the jump that goes on; with `slot`, also what `immslot` and `immarg` lines find for that slot. `dispatch.py` then counts the jump as settled. When a routine that is called ends in the jump, its targets return for it, and the code behind the call is followed |
 | `preserve <routine>` | returns with the caller's widths |
-| `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say |
+| `returns <routine> m16 x16` | returns with these widths, whatever the paths inside seem to say, also when they show no return. `dispatch.py` lists the calls behind which the trace did not go on |
 | `skipcall <address>` | do not follow this call target |
 | `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it; also when the trace tries whether an address leads to code |
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
-| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM, or a packed block of data that holds addresses (then `<ram>` may be any address that is no ROM). Types in `data.txt`, `ptrfield` lines and the pointer fields of a codec take its unpacked addresses. A range of `db/assets/` cannot lie in it: an edit comes in through `pack` of the packing. The build assembles and packs it only when a line in `db/assets/` names the place of the packed bytes, `C7:7C00 C7:B464 {build}/assets/programs/boot.bin`, which needs no `cmd`; without it the source has the bytes of the ROM, and the check of a moved ROM fails |
+| `overlay <ram> <packing> <rom> [<rom>...]` | a packed program that runs from RAM, or a packed block of data that holds addresses (then `<ram>` may be any address that is no ROM). Types in `data.txt`, `ptrfield` lines and the pointer fields of a codec take its unpacked addresses. A range of `db/assets/` cannot lie in it: an edit comes in through `pack` of the packing. The build assembles and packs it only when a line in `db/assets/` names the place of the packed bytes, `C7:7C00 C7:B464 {build}/assets/programs/boot.bin`, which needs no `cmd`; without it the source has the bytes of the ROM, and the check of a moved ROM fails. More ROM addresses name further copies of the same packed bytes; each needs such a line of its own |
 
 **`COP` as a service call.** Some games call their system with `COP #n` and put the parameters behind it. Without a `cop` line for the
 number the trace ends there. The lists say at which offsets behind the two bytes of the `COP` an address is: `code16`, `code24` are
@@ -250,7 +251,7 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 
 ## Register context
 
-`context.txt`: `<range> [D=..] [DB=..] [X=..] [Y=..] [scope=..]`; the narrowest range wins.
+`context.txt`: `<range> [D=..] [DB=..] [WIN=..] [X=..] [Y=..] [scope=..]`; the narrowest range wins.
 
 | Field | Value | Effect |
 |---|---|---|
@@ -318,7 +319,7 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 | `ptrfield <address> ptr24 lin=BB [stride=N count=K]` | packed pointers: 24-bit values that count banks of 32 KB from bank `BB` (below) |
 | `ptrfield <address> ptr24 [base=BB [org=$8000]\|lin=BB] [flags=$800000] [stride=N count=K]` | `base`: the third byte is the bank minus `BB`; with `org`, the low word counts from there too. `flags`: these bits of the value are no part of the address (below) |
 | `notptr <range>` | `reloc.py` finds tables by the code that reads them, and takes as many words as look like addresses. Nothing in this range is one: for numbers behind a table, also inside a range that a codec rebuilds. A `ptrfield` line or a codec that reports a pointer there is an error |
-| `entry <address> [D=..] [DB=..]` | what an entry point may rely on |
+| `entry <address> [D=..] [DB=..] [WIN=..]` | what an entry point may rely on |
 | `unit <range>` (also `<start> +<length>`) | reached by computed offsets: moves only as one piece. In a `--mod` build only the last thing in it may change its size |
 | `align <range> <n>` | keeps its address modulo n: something reads the low bits |
 | `wramptr <ram> ptr16\|ptr24\|ptrlo bank=BB`, `wramstack <range> [banks=..]` | RAM that holds ROM addresses, for `wramptr.py`; the RAM address is written `7E:06A2`. A cell used for records of several banks may have one line for each |
@@ -328,6 +329,25 @@ With `--romread FILE` (from `coverage.py merge`) it also uses what the emulator 
 the label. Bank `00` shows the first 32 KB only: when a moved ROM has the target behind them, the check says so. The start address of the SA-1, a constant stored to `$2203`, and handlers
 stored to `$2205`, `$2207`, `$220C` or `$220E` are found by `trace.py` (`immptr` in `code.txt`); so is the handler when the vector is a cell in RAM or I-RAM where the program builds a `JML`.
 Only 16-bit stores of a constant are seen. For others write the `seed` and `ptrimm ... bank=00`, or `<` and `>` of the expression in `operands.txt` for two stores of 8 bits.
+
+**The two processors of an SA-1 cartridge.** They run code of the same ROM, and an address can mean two cells: `$0010` is work RAM for the main processor and I-RAM for the SA-1, which both have at `$3010` too.
+So the analysis follows which processor runs which code. It starts where the SA-1 comes in: the constant stored to `$2203`, the handlers for `$2205` and `$2207`, and every `seed`, `hook`, `immarg` and
+`immslot` line with `cpu=sa1`. From there it goes along branches, jumps, calls, jump tables, `ijump` and `codetable` lines. All other code is the main processor's; code of the SA-1 that the main processor's code leads into is `both`.
+`reloc.py` writes the result into `context.auto.txt` (`cpu=`). `python tools/snesdis.py cpu` lists it as ranges, `--why ADDRESS...` shows the way to an instruction, `--against FILE` compares it with a list of the same form, `--unclear` counts the operands that no name fits.
+
+A test in the program that asks which processor runs it is not understood: both ways are followed. When a range got the wrong owner, look at the way (`--why`), and either add the missing `cpu=sa1` or say it in `db/cpu.txt`:
+
+```
+C1:2400-C1:2440 main      # <range> sa1|both|main: whoever leads here; the code behind is followed from here with this
+window main $01           # the block of BW-RAM that this processor has at $6000 where the flow does not tell it
+```
+
+- **I-RAM names** are declared at `00:3000`-`00:37FF` in `ram.txt`. Code of the SA-1 names the same cell with `name-$3000`, or `<name` with a direct page of `$3000`. A cell without a name is `ram_003010`.
+- **Code that both run** is written with a number where the operand is below `$0800`: the cell is another one for each. When the code uses it as its own work cell, a line with `in=<routine>` names it, at its address in work RAM (`7E:0010 1 step in=Copy_Block`).
+- **The window at `$6000-$7FFF`** shows 8 KB of BW-RAM. The main processor chooses the block with `$2224`, the SA-1 its own with `$2225`. A constant stored there is followed like D and DB, through calls too, and
+  appears as `WIN=$01` in `context.auto.txt`; `WIN=` can be written in `context.txt` and on an `entry` line. The operand gets the name of the cell in `$40-$4F`: `$6000 | name & $1FFF`. Where the block is not known, or bit 7 of `$2225` shows the
+  bitmap view, the operand stays a number.
+- `lint` warns of code for the SA-1 alone with an operand for work RAM or a register of the main processor: the way there, or D or DB, is wrong.
 
 **Packed pointers.** Some games store an address as `(bank - BB) * $8000 + (address & $7FFF)`, so that a value plus a length is again a value. Their reader does `bank = BB + (value >> 15)`
 and sets bit 15 of the address, except from bank `$C0` on. `BB` is mostly the bank of the table or of the file that holds the pointers: read it in the code. In the source they are `packedptr Label, $BB`, a macro.

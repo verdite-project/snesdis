@@ -111,6 +111,17 @@ class Chain(unittest.TestCase):
         self.addCleanup(g.close)
         self.assertIn("jumps there with 16 bits", self.ok(g, "", "trace"))
 
+    def test_call_of_iram(self):
+        """A program in the I-RAM is one in RAM, whichever bank the call names."""
+        source = toyrom.SA1_SOURCE.replace("        lda #^nmi2\n", "        jsl f:$003062\n        jsl f:$803062\n        lda #^nmi2\n").replace(".res 16, $12", ".res 8, $12")
+        g = toyrom.Game(SEEDS, source=source, mode="sa1", files={"db/modules/main/data.txt": VECTORS})
+        self.addCleanup(g.close)
+        self.assertNotIn("io_call", self.ok(g, "", "trace"))
+        self.assertEqual(self.ok(g, "2 open", "dispatch").count("into RAM"), 2)
+        g.write("db/seeds.txt", "\n".join(SEEDS + ["skipcall 00:3062", ""]))
+        self.ok(g, "code map", "trace")
+        self.ok(g, " 0 open", "dispatch")
+
     def test_new(self):
         with tempfile.TemporaryDirectory(prefix="toynew") as folder:
             rom, names = toyrom.assemble(folder, toyrom.SA1_SOURCE, toyrom.SA1_CONFIG)
@@ -121,7 +132,7 @@ class Chain(unittest.TestCase):
             self.assertEqual(new.sa1_starts(b"\xEA" * 0x7FA0 + b"\x78" * 0x60 + code + bytes(40), m), want, code.hex())
         seeds = new.seeds_text(new.vectors(rom, m), False, new.ram_vectors(rom, m), [0xFFA0]).splitlines()
         self.assertEqual([t.split("#")[0].strip() for t in seeds if t[0] != "#"],
-                         ["seed 00:8000 m16 x16 t1", "seed 00:FF90 m8 x8 t1", "hook $0009 m16 x16", "hook $000D m16 x16", "seed 00:FFA0 m8 x8 t1"])
+                         ["seed 00:8000 m16 x16 t1", "seed 00:FF90 m8 x8 t1", "hook $0009 m16 x16", "hook $000D m16 x16", "seed 00:FFA0 m8 x8 t1 cpu=sa1"])
         self.assertIn("seed 00:XXXX", new.seeds_text({}, False, {}, []))
         self.assertNotIn("SA-1", new.seeds_text({}, False, {}))
         self.assertIn("C0:7F90-C0:8000  system  system/header.s  fixed\n", new.module_map(m, len(rom)))

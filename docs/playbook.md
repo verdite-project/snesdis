@@ -434,7 +434,8 @@ When a check outgrows its budget, make the list smaller, not the wait longer.
 - **Coprocessors**: SuperFX, DSP, S-DD1, SPC7110 and the others are refused. They change the map or have code of their own.
 - **SA-1 is new.** The memory map, the names of its registers and its save RAM are there, and a project builds. `new` looks for the address
   that the program stores to `$2203`, where the second processor starts, and writes the `seed` line. When it finds none it says so in `db/seeds.txt`: look for a second start-up routine beside
-  the one of the reset vector. The analysis does not tell the processors apart yet: a cell below `$0800` that only the SA-1 uses is I-RAM, and has the name of the work RAM cell.
+  the one of the reset vector. The analysis follows which processor runs which code from the places where the SA-1 comes in ([how](database.md#addresses-in-code-and-data)):
+  a program that starts it on routines through a cell needs `cpu=sa1` on that `hook` line, and `python tools/snesdis.py cpu` lists what came of it. Do this before you name RAM.
   The block registers `$2220-$2223` are taken as they are at power-on. The emulator tools record both processors
   ([how](emulator.md#a-cartridge-with-an-sa-1)).
 - **ExHiROM is being tried on its first real game** (6 MB, FastROM): it builds, and is traced, audited and moved with the same tools. Expect faults, first in the rules that find pointers.
