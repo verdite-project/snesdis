@@ -3,6 +3,7 @@
     rc = RegContexts(prog, asserts, entries)
     rc.run()
     rc.d[off], rc.db[off]      final value per instruction offset (see below)
+    rc.win[off]                SA-1 cartridges: the block of BW-RAM that the running processor has at $6000
 
 Values in the result:
     ("const", v)        known value
@@ -32,6 +33,9 @@ a routine that gives only one of D and DB leaves the other to the flow (`_silent
 an instruction is the join, over the contexts that reach it, of its symbolic value evaluated
 with that context's entry values.
 
+The block of BW-RAM at $6000-$7FFF of an SA-1 cartridge is followed in the same way, from the stores to $2224 (main
+processor) and $2225 (SA-1): each processor sets its own. Code that starts without a caller has the block of a `window` line.
+
 The contexts are analysed callees first (`_ranks`), so each one once; again only where routines
 call each other in a circle.
 
@@ -43,6 +47,8 @@ import collections
 import heapq
 
 from snesdis.c816 import OPS, to_off, canon
+from snesdis.mapping import M
+from snesdis.model import cpu
 
 U = None                      # unknown abstract value
 CONFLICT = "X"                # used only in joins of concrete values
@@ -63,6 +69,8 @@ NEUTRAL = frozenset(op for op in range(256) if OPS[op][0] in ("STA", "STX", "STY
                     (OPS[op][0] in ("INC", "DEC") and OPS[op][1] != "acc"))
 D0 = frozenset(("D0",))
 B0 = frozenset(("B0",))
+W0 = frozenset(("W0",))
+KEYS = ("D", "DB", "WIN")
 A0 = ("A0",)                    # what A held at the entry: `pha : plb : rtl` sets DB to an argument
 
 
@@ -119,16 +127,16 @@ def uni(a, b):
 
 
 class State:
-    __slots__ = ("d", "db", "s", "stk", "a", "x", "y", "c")
+    __slots__ = ("d", "db", "s", "stk", "a", "x", "y", "c", "w")
 
-    def __init__(self, d, db, s, stk, a, x, y, c):
-        self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c = d, db, s, stk, a, x, y, c
+    def __init__(self, d, db, s, stk, a, x, y, c, w=W0):
+        self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c, self.w = d, db, s, stk, a, x, y, c, w
 
     def key(self):
-        return (self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c)
+        return (self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c, self.w)
 
     def copy(self):
-        return State(self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c)
+        return State(self.d, self.db, self.s, self.stk, self.a, self.x, self.y, self.c, self.w)
 
 
 def _j(a, b):
@@ -155,7 +163,7 @@ def join_state(p, q):
             lst.append((i[0], _jv(i[1], j[1])))
         stk = tuple(lst) if lst is not None else None
     return State(uni(p.d, q.d), uni(p.db, q.db), _j(p.s, q.s), stk, _jv(p.a, q.a), _j(p.x, q.x), _j(p.y, q.y),
-                 _j(p.c, q.c))
+                 _j(p.c, q.c), uni(p.w, q.w))
 
 
 # ---------------------------------------------------------------- stack
@@ -244,6 +252,9 @@ class RegContexts:
         self.entries = set(entries)
         self.d = {}
         self.db = {}
+        self.win = {}
+        self.owners = None                         # cpu.Owners, for an SA-1 cartridge
+        self.sets_window = set()                   # stores that may go to $2224 or $2225
 
     def _graph(self):
         p = self.p
@@ -305,6 +316,10 @@ class RegContexts:
         roots |= set(o for o in self.asserts if p.kind[o] == 1)
         self.roots = roots - entries
         self.heuristic -= strong | set(p.table_targets) | set(self.asserts)
+        if M.mode == "sa1":
+            self.owners = cpu.Owners(p, self)
+            self.sets_window = {o for o, ins in p.insn.items() if OPS[ins.op][0] in ("STA", "STX", "STY", "STZ") and (
+                ins.val & 0xFFFF in cpu.BWMAP and OPS[ins.op][1] in ("a", "al") or ins.val < 0x100 and ins.val | 0x2200 in cpu.BWMAP and OPS[ins.op][1] in ("d", "dx"))}
 
     @staticmethod
     def _apply(summ, cur, a=U):
@@ -329,17 +344,34 @@ class RegContexts:
 
     def _call_state(self, st, targets, off, calls):
         st = st.copy()
-        dd = bb = BOT
+        dd = bb = ww = BOT
         for t in targets:
-            calls.append((off, t, st.d, no_a0(st.db)))
+            calls.append((off, t, st.d, no_a0(st.db), st.w))
             summ = self.summary.get(t)
             rd = self._apply(summ[0], st.d) if summ else st.d
             rb = self._apply(summ[1], st.db, st.a) if summ else st.db
+            rw = self._apply(summ[2], st.w) if summ else st.w
             dd = rd if dd == BOT else uni(dd, rd)
             bb = rb if bb == BOT else uni(bb, rb)
+            ww = rw if ww == BOT else uni(ww, rw)
         if dd != BOT:
-            st.d, st.db = dd, bb
+            st.d, st.db, st.w = dd, bb, ww
         st.a = st.x = st.y = st.c = U
+        return st
+
+    def _set_window(self, off, ins, st):
+        """The state behind a store to $2224 or $2225, which the processor makes for itself."""
+        mn, mode = OPS[ins.op]
+        if mode == "d" and st.d != frozenset((0x2200,)):
+            return st
+        if mode == "dx" and (st.x != 0x2200 or st.d not in (D0, frozenset((0,)))):   # D as the routine got it: nothing else has X there
+            return st
+        v = 0 if mn == "STZ" else {"STA": st.a, "STX": st.x, "STY": st.y}[mn]
+        if not (ins.m if mn in ("STA", "STZ") else ins.x):          # both registers: $2224 has the low byte
+            first = ins.val & 0xFF == 0x24
+            v = U if not isinstance(v, int) else v >> 8 if first and self.owners.of.get(off) == cpu.SA1 else v
+        st = st.copy()
+        st.w = as_set(lowbyte(v))
         return st
 
     def _step(self, off, ins, st, succ, calls, exits):
@@ -349,7 +381,7 @@ class RegContexts:
         m, x = ins.m, ins.x
         nxt = off + ins.ln
         if op in NEUTRAL:
-            succ.append((nxt, st))
+            succ.append((nxt, self._set_window(off, ins, st) if off in self.sets_window else st))
             return
         if op in (0x20, 0x22) and off in self.site_table:
             # `inlinetable`: the routine takes the return address off the stack and jumps to an entry of the table behind the call
@@ -392,7 +424,7 @@ class RegContexts:
             return
         if op == 0x60 or op == 0x6B:
             if st.s is None or st.s == 0:
-                exits.append((st.d, st.db))
+                exits.append((st.d, st.db, st.w))
             return
         if op in (0x00, 0x02) and (canon(off) in p.db.copargs or (op, ins.val) in p.db.services or (op, None) in p.db.services):
             # a service of the game: the code goes on behind its parameters, with the same D and DB
@@ -621,27 +653,27 @@ class RegContexts:
             ins = insn[off]
             if ins.op in (0x20, 0x22, 0xFC, 0x60, 0x6B) or off in self.pointer_calls:
                 self._step(off, ins, st, [], calls, [] if sw else exits)
-        summ = (self._summ([e[0] for e in exits], "D0"), self._summ([e[1] for e in exits], "B0")) if exits else None
+        summ = tuple(self._summ([e[i] for e in exits], sym) for i, sym in enumerate(("D0", "B0", "W0"))) if exits else None
         sym = {}
         for (off, sw), st in states.items():
             o = sym.get(off)
             db = no_a0(st.db)
-            sym[off] = (st.d, db) if o is None else (uni(o[0], st.d), uni(o[1], db))
+            sym[off] = (st.d, db, st.w) if o is None else (uni(o[0], st.d), uni(o[1], db), uni(o[2], st.w))
         return sym, calls, summ
 
     def explain(self, entry, i):
-        """Debug: where register i (0 = D, 1 = DB) becomes unknown or gets a second value in
+        """Debug: where register i (0 = D, 1 = DB, 2 = the window) becomes unknown or gets a second value in
         context `entry` -> [(off, why, S, stack)]."""
         insn = self.p.insn
         out = []
         for (off, sw), st in self._fix(entry).items():
-            vin = (st.d, st.db)[i]
+            vin = (st.d, st.db, st.w)[i]
             if vin is U:
                 continue
             succ = []
             self._step(off, insn[off], st, succ, [], [])
             for (t, s2) in succ:
-                vout = (s2.d, s2.db)[i]
+                vout = (s2.d, s2.db, s2.w)[i]
                 if vout is U or (vout != vin and (insn[off].op in (0x20, 0x22, 0xFC) or off in self.pointer_calls)):
                     ins = insn[off]
                     why = OPS[ins.op][0] + (" (switched stack)" if sw else "")
@@ -731,7 +763,7 @@ class RegContexts:
             sym, calls, summ = self._analyse(c)
             self.sym[c] = sym
             self.calls[c] = calls
-            for (_s, t, _d, _b) in calls:
+            for (_s, t, *_r) in calls:
                 callers[t].add(c)
             changed = self.summary.get(c, "none") != summ
             self.summary[c] = summ
@@ -746,7 +778,7 @@ class RegContexts:
         self.calls = {c: self.calls[c] for c in contexts}
         # a root with no caller and no assertion whose entry is also reached by flow from another
         # context is a continuation (a seed inside a routine), not an entry point of its own
-        called = self.called = set(t for calls in self.calls.values() for (_s, t, _d, _b) in calls)
+        called = self.called = set(t for calls in self.calls.values() for (_s, t, *_r) in calls)
         reached = collections.Counter()
         for c, sym in self.sym.items():
             for o in sym:
@@ -782,10 +814,10 @@ class RegContexts:
         """An asserted root without a caller that gives only one register, and that the flow of another context
         reaches: the flow says what the other register holds, and this root says nothing about it. Counted as
         above, so that of two roots that reach each other one still speaks."""
-        self.silent = set()                        # (root, 0 for D or 1 for DB)
+        self.silent = set()                        # (root, index in KEYS)
         # what a heuristic root passes on does not count (`weak`), so it cannot speak for another
         speak = [c for c in self.sym if c not in self.orphan_roots and (c not in self.heuristic or c in self.called)]
-        for i, key in ((0, "D"), (1, "DB")):
+        for i, key in enumerate(KEYS):
             reached = collections.Counter(o for c in speak for o in self.sym[c])
             for r in sorted(self.roots & set(self.asserts)):
                 if key not in self.asserts[r] and r not in self.called | self.entries and r in self.sym and reached[r] > 1:
@@ -814,7 +846,7 @@ class RegContexts:
             return U
         r = BOT
         for a in v:
-            if a == "D0" or a == "B0":
+            if a in ("D0", "B0", "W0"):
                 w = ent[i]
             else:
                 w = a
@@ -825,17 +857,17 @@ class RegContexts:
         ent = {}
         for c in self.sym:
             a = self.asserts.get(c, {})
-            ent[c] = [a.get("D", BOT), a.get("DB", BOT)]
+            ent[c] = [a.get(key, BOT) for key in KEYS]
         # weak contexts: heuristic roots and orphan code with no caller of their own. What they
         # pass on counts only where no proven context reaches the same place.
         weak = set(c for c in self.sym if (c in self.heuristic or c in self.orphan_roots) and
                    c not in self.asserts and c not in self.called)
         self.weak = weak
-        sites = collections.defaultdict(list)          # target -> [(caller ctx, d, db)]
+        sites = collections.defaultdict(list)          # target -> [(caller ctx, d, db, window)]
         for c, calls in self.calls.items():
-            for (_s, t, d, db) in calls:
+            for (_s, t, *vals) in calls:
                 if t in self.sym:
-                    sites[t].append((c, d, db))
+                    sites[t].append((c, *vals))
         for t, lst in sites.items():
             strong_sites = [x for x in lst if x[0] not in weak]
             if strong_sites:
@@ -848,23 +880,32 @@ class RegContexts:
             for c in self.sym:
                 a = self.asserts.get(c, {})
                 lst = sites.get(c)
-                for i, key in ((0, "D"), (1, "DB")):
+                for i, key in enumerate(KEYS):
                     if key in a:
                         continue
                     if not lst:
-                        v = BOT if (c, i) in self.silent else U
+                        v = BOT if (c, i) in self.silent else self._window_of(c) if i == 2 else U
                     else:
                         v = BOT
-                        for (cc, d, db) in lst:
-                            v = self._join(v, self._eval(d if i == 0 else db, ent[cc], i))
+                        for (cc, *vals) in lst:
+                            v = self._join(v, self._eval(vals[i], ent[cc], i))
                     if v != ent[c][i]:
                         ent[c][i] = v
                         changed = True
         self.entry = ent
 
+    def _window_of(self, off):
+        """The block at $6000 where no caller says it: that of the `window` lines of the processors that come here."""
+        if self.owners is None:
+            return U
+        who = self.owners.of.get(off, cpu.MAIN)
+        v = {self.p.db.windows.get(name, U) for name, bit in (("main", cpu.MAIN), ("sa1", cpu.SA1)) if who & bit}
+        return v.pop() if len(v) == 1 else U
+
     def _final(self):
         acc_d = {}
         acc_b = {}
+        acc_w = {}
         strong_seen = set()
         for c, sym in self.sym.items():
             if c not in self.weak:
@@ -872,12 +913,13 @@ class RegContexts:
         for c, sym in self.sym.items():
             ent = self.entry[c]
             weak = c in self.weak
-            for off, (d, db) in sym.items():
+            for off, (d, db, w) in sym.items():
                 if weak and off in strong_seen:
                     continue
                 acc_d[off] = self._join(acc_d.get(off, BOT), self._eval(d, ent, 0))
                 acc_b[off] = self._join(acc_b.get(off, BOT), self._eval(db, ent, 1))
-        for tab, acc in ((self.d, acc_d), (self.db, acc_b)):
+                acc_w[off] = self._join(acc_w.get(off, BOT), self._eval(w, ent, 2))
+        for tab, acc in ((self.d, acc_d), (self.db, acc_b), (self.win, acc_w)):
             for off, v in acc.items():
                 if v == BOT or v is U:
                     tab[off] = ("unknown",)

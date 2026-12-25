@@ -112,16 +112,25 @@ class Table:
 
 class ImmPtr:
     """An immediate operand that is the low word of a code address (found by the tracer)."""
-    __slots__ = ("site", "target", "module", "slot", "minus1", "func", "regs")
+    __slots__ = ("site", "target", "module", "slot", "minus1", "func", "regs", "cpu")
 
 
-class ImmArg:
-    """An `immarg` line: a routine that puts a register into a slot for code addresses."""
-    __slots__ = ("routine", "reg", "slot", "m", "x", "bank", "minus1", "func", "regs")
+class Kept:
+    """What the line says about an address that the program keeps: cpu, the processor that goes there."""
+    __slots__ = ("func", "regs", "cpu")
+
+    def __init__(self, cpu=None):
+        self.func, self.regs, self.cpu = True, {}, cpu
 
     def text(self):
         """What the tracer notes behind an address that goes this way."""
-        return ("" if self.func else " entry") + "".join(" %s=$%0*X" % (k, 4 if k == "D" else 2, v) for k, v in sorted(self.regs.items()))
+        return ("" if self.func else " entry") + "".join(" %s=$%0*X" % (k, 4 if k == "D" else 2, v) for k, v in sorted(self.regs.items())) + (
+            " cpu=" + self.cpu if self.cpu else "")
+
+
+class ImmArg(Kept):
+    """An `immarg` line: a routine that puts a register into a slot for code addresses."""
+    __slots__ = ("routine", "reg", "slot", "m", "x", "bank", "minus1")
 
 
 def _lines(path, keep_hash=False):
@@ -233,6 +242,10 @@ class DB:
         self.data = []
         self.operands = {}          # addr -> (expr, file, line)
         self.contexts = []
+        self.seed_cpu = {}          # address of a seed -> "sa1" or "main"
+        self.cell_cpu = {}          # cell of a `hook` line -> the same
+        self.immslot_cpu = {}       # (range, operand) of an `immslot` line -> the same
+        self.windows = {}           # "sa1" or "main" -> block of BW-RAM at $6000 where the flow does not tell it (cpu.txt)
         self.ram = []
         self.structs = {}
         self.consts = {}
@@ -242,6 +255,7 @@ class DB:
         self._load_modules()
         self._load_services(os.path.join(dbdir, "services.txt"))
         self._load_trace_file(os.path.join(dbdir, "seeds.txt"), None)
+        self._load_cpu(os.path.join(dbdir, "cpu.txt"))
         loaders = {"trace.txt": self._load_trace_file, "labels.txt": self._load_labels,
                    "comments.txt": self._load_comments, "data.txt": self._load_data,
                    "operands.txt": self._load_operands, "context.txt": self._load_context,
@@ -432,6 +446,12 @@ class DB:
         for n, s in _lines(path):
             t = s.split()
             cmd = t[0].lower()
+            cpu = next((w[4:] for w in t if w.startswith("cpu=")), None)
+            if cpu is not None and cmd in ("seed", "hook", "immslot"):
+                t = [w for w in t if not w.startswith("cpu=")]
+                if cpu not in ("sa1", "main"):
+                    self.problem("error", path, n, "want: cpu=sa1 or cpu=main")
+                    continue
             if cmd == "seed" and len(t) >= 2:
                 a = self._addr(t[1], path, n)
                 if a is None:
@@ -458,6 +478,8 @@ class DB:
                         ok = False
                 if ok:
                     self.seeds.append((a, m, x, tier, func, mod, path, n, seq))
+                    if cpu:
+                        self.seed_cpu[a] = cpu
             elif cmd == "preserve" and len(t) == 2:
                 a = self._addr(t[1], path, n)
                 if a is not None:
@@ -622,6 +644,8 @@ class DB:
                         self.problem("error", path, n, "want: immslot <range> <operand> [m8|m16] [x8|x16] [minus1]")
                 if rg:
                     self.immslots.append((rg[0], rg[1], slot, m, x, less))
+                    if cpu:
+                        self.immslot_cpu[rg[0], rg[1], slot] = Kept(cpu)
             elif cmd == "hook" and len(t) >= 2:
                 # hook <cell> [m8|m16] [x8|x16]: a 24-bit RAM cell that holds the address of code (a JML in
                 # RAM, or the operand of `jml [cell]`): a 16-bit immediate stored there together with a
@@ -638,6 +662,8 @@ class DB:
                     continue
                 wid = dict(wid)
                 self.hooks.append((a, wid.get("m", 0), wid.get("x", 0), int("minus1" in t[2:]), "ptr16" not in t[2:]))
+                if cpu:
+                    self.cell_cpu[a] = cpu
             elif cmd == "ptrarg" and len(t) >= 4:
                 # ptrarg <routine> X|Y|A bank=A.lo|A.hi|BB: at a call of <routine> the register holds a
                 # data address whose bank is the low/high byte of A (or BB, or DB: the data bank at the call). `$cell` instead of a
@@ -706,7 +732,8 @@ class DB:
                 pos, kv = _kv(t[3:])
                 m, x = 0, 0
                 breg = kv.get("bank", "").upper() or None
-                bad = reg not in ("A", "X", "Y") or breg not in (None, "A", "X", "Y") or breg == reg or set(kv) - {"slot", "bank", "D", "DB"}
+                bad = reg not in ("A", "X", "Y") or breg not in (None, "A", "X", "Y") or breg == reg or set(kv) - {"slot", "bank", "D", "DB", "cpu"} or \
+                    kv.get("cpu", "sa1") not in ("sa1", "main")
                 for tok in [w for w in pos if w not in ("minus1", "entry")]:
                     mx = parse_mx(tok)
                     if mx is None:
@@ -721,12 +748,13 @@ class DB:
                 except ValueError:
                     bad = True
                 if bad:
-                    self.problem("error", path, n, "want: immarg <routine> A|X|Y [slot=<operand>] [bank=A|X|Y] m16 x16 [minus1] [entry] [D=<value>] [DB=<bank>]")
+                    self.problem("error", path, n, "want: immarg <routine> A|X|Y [slot=<operand>] [bank=A|X|Y] m16 x16 [minus1] [entry] [D=<value>] [DB=<bank>] [cpu=sa1|main]")
                     continue
                 if a is not None:
                     ia = ImmArg()
                     ia.routine, ia.reg, ia.slot, ia.m, ia.x, ia.bank = a, reg, slot, m, x, breg
                     ia.minus1, ia.func, ia.regs = int("minus1" in pos), "entry" not in pos, state
+                    ia.cpu = kv.get("cpu")
                     self.immargs.append(ia)
             elif cmd == "codetable" and len(t) >= 2:
                 # codetable <range> m16 x16 [bank=BB] [minus1] [site=<jump>]: every word is the address of code in the bank
@@ -781,17 +809,17 @@ class DB:
                 if a is not None:
                     self.ijumps.append((a, slot, tg, path, n))
             elif cmd == "entry" and len(t) >= 3:
-                # entry <addr> D=.. DB=..: the routine at <addr> is entered with this state
+                # entry <addr> D=.. DB=.. WIN=..: the routine at <addr> is entered with this state
                 a = self._addr(t[1], path, n)
                 pos, kv = _kv(t[2:])
                 regs = {}
                 try:
                     for k, v in kv.items():
-                        if k not in ("D", "DB"):
+                        if k not in ("D", "DB", "WIN"):
                             raise ValueError
                         regs[k] = parse_num(v)
                 except ValueError:
-                    self.problem("error", path, n, "want: entry <addr> D=<value> DB=<bank>")
+                    self.problem("error", path, n, "want: entry <addr> D=<value> DB=<bank> [WIN=<block>]")
                     continue
                 if a is not None and not pos and regs:
                     self.entries.append((a, regs, path, n))
@@ -854,6 +882,7 @@ class DB:
                     ip.slot = parse_num(kv["slot"]) if "slot" in kv else None
                     ip.minus1, ip.func = int("minus1" in t[3:]), "entry" not in t[3:]
                     ip.regs = {k: parse_num(kv[k]) for k in ("D", "DB") if k in kv}
+                    ip.cpu = kv.get("cpu")
                     self.immptrs.append(ip)
             elif t[0] == "copargs" and len(t) >= 3:
                 a = self._addr(t[1], path, n)
@@ -1026,7 +1055,7 @@ class DB:
             if pos or not kv:
                 self.problem("error", path, n, "want: <range> D=.. DB=.. X=.. Y=.. scope=..")
                 continue
-            bad = [k for k in kv if k not in ("D", "DB", "X", "Y", "scope")]
+            bad = [k for k in kv if k not in ("D", "DB", "WIN", "X", "Y", "scope") and not (auto and k == "cpu")]
             if bad:
                 self.problem("error", path, n, "unknown context register %r" % bad[0])
                 continue
@@ -1035,6 +1064,23 @@ class DB:
             c.regs = kv
             c.module, c.file, c.line = mod, path, n
             c.auto = auto
+            self.contexts.append(c)
+
+    def _load_cpu(self, path):
+        """<range> sa1|main|both: which processor runs this code; window sa1|main $NN: the BW-RAM it has at $6000 (docs/database.md)"""
+        for n, s in _lines(path):
+            t = s.split()
+            if t[0] == "window" and len(t) == 3 and t[1] in ("sa1", "main") and re.match(r"^\$[0-9A-Fa-f]{1,2}$", t[2]):
+                self.windows[t[1]] = parse_num(t[2])
+                continue
+            rg = self._range(t[0], path, n) if len(t) == 2 and t[1] in ("sa1", "main", "both") else None
+            if rg is None:
+                self.problem("error", path, n, "want: <range> sa1|main|both, or window sa1|main $NN")
+                continue
+            c = Context()
+            c.start, c.end = rg
+            c.regs = {"cpu": t[1]}
+            c.module, c.file, c.line, c.auto = None, path, n, False
             self.contexts.append(c)
 
     def _load_ram(self, path, mod):

@@ -182,7 +182,7 @@ LOAD_IMM = {0xA9: 0, 0xA2: 1, 0xA0: 1}         # opcode -> which flag gives the 
 
 def immslot_scan(t, img, database):
     """Immediates that are stored to a declared code-pointer slot (`immslot` lines).
-    -> [(site offset, target address, m, x)]"""
+    -> [(site offset, target address, m, x, None, db.Kept or None)]"""
     out = []
     if not database.immslots:
         return out
@@ -208,7 +208,7 @@ def immslot_scan(t, img, database):
                 j += ln
             if hit:
                 bank = t.ibank.get(o, M.bank_of(o))
-                out.append((o, (bank << 16) | (val + less) & 0xFFFF, m, x))
+                out.append((o, (bank << 16) | (val + less) & 0xFFFF, m, x, None, database.immslot_cpu.get((s, e, slot))))
             o += 3
     return out
 
@@ -290,7 +290,7 @@ def hook_scan(t, img, hooks):
     """24-bit code addresses that are stored to a declared cell (`hook` lines): the low word and the bank
     byte come from immediates in one stretch of straight-line code. A low word that is stored alone
     keeps the bank of the code that stores it.
-    -> [(site offset of the low word, target address, m, x, None)]"""
+    -> [(site offset of the low word, target address, m, x, cell)]"""
     out = []
     if not hooks:
         return out
@@ -307,7 +307,7 @@ def hook_scan(t, img, hooks):
         for cell, c in cells.items():
             if c.get(0):
                 v, tm, tx = c[0]
-                out.append((v[2], t.ibank.get(v[2], M.bank_of(v[2])) << 16 | (v[0] + minus1[cell]) & 0xFFFF, tm, tx, None))
+                out.append((v[2], t.ibank.get(v[2], M.bank_of(v[2])) << 16 | (v[0] + minus1[cell]) & 0xFFFF, tm, tx, cell))
 
     regs, cells, nxt = {}, {}, None        # register -> (immediate, bytes, site); cell -> {0: , 2: }
     for o in sorted(k for k in t.iflags if k < M.size):
@@ -341,7 +341,7 @@ def hook_scan(t, img, hooks):
                     c[part] = (v, tm, tx)
                 if len(c) == 2:
                     if c[0] and c[2]:
-                        out.append((c[0][0][2], (c[2][0][0] & 0xFF) << 16 | (c[0][0][0] + minus1[cell]) & 0xFFFF, tm, tx, None))
+                        out.append((c[0][0][2], (c[2][0][0] & 0xFF) << 16 | (c[0][0][0] + minus1[cell]) & 0xFFFF, tm, tx, cell))
                     cells.pop(cell)
         else:
             for r, names in REG_WRITERS.items():
@@ -361,10 +361,10 @@ def vector_scan(t, img):
     main processor. They are addresses in bank $00. A handler gets 16-bit registers, as those of the vectors in the ROM do (kit/new.py).
     In RAM such a handler is a JML that the program builds: its address is a cell like that of a `hook` line; what the SA-1 calls
     $0000-$07FF is $3000-$37FF of the main processor, which writes it.
-    -> [(site offset, target address, m, x, None)], [hooks]"""
-    out, hooks = [], []
+    -> [(site offset, target address, m, x, processor)], [hooks], {cell of a hook: processor}"""
+    out, hooks, cpu = [], [], {}
     if M.mode != "sa1":
-        return out, hooks
+        return out, hooks, cpu
     regs, nxt = {}, None                    # register -> (immediate, bytes, site)
     for o in sorted(k for k in t.iflags if k < M.size):
         op = img[o]
@@ -383,28 +383,34 @@ def vector_scan(t, img):
             if what is None or v is None or v[1] != 2:
                 continue
             w = 1 if what == "reset" else 0
+            who = "sa1" if at & 0xFFFF < 0x2209 else "main"
             if v[0] >= 0x8000:
-                out.append((v[2], v[0], w, w, None))
+                out.append((v[2], v[0], w, w, who))
             elif v[0] < 0x2000:
-                hooks.append((v[0] + 1 + (0x3000 if at & 0xFFFF < 0x2209 and v[0] < 0x800 else 0), w, w, 0, True))
+                cell = v[0] + 1 + (0x3000 if who == "sa1" and v[0] < 0x800 else 0)
+                hooks.append((cell, w, w, 0, True))
+                cpu[cell] = who
         else:
             for r, names in REG_WRITERS.items():
                 if mn in names:
                     regs.pop(r, None)
             if mn in ("JSR", "JSL", "MVN", "MVP"):
                 regs = {}
-    return out, hooks
+    return out, hooks, cpu
 
 
 def apply_immslots(t, img, database, log=None):
     """Seed the code addresses found by immslot_scan (tier of the storing instruction) until
     nothing new turns up. Returns the final list for the code map. `log` collects the seeds
     that were applied, as (address, m, x, tier, 0)."""
+    kept = {"sa1": dbmod.Kept("sa1"), "main": dbmod.Kept("main")}
     while True:
-        started, cells = vector_scan(t, img)
+        started, cells, cpu = vector_scan(t, img)
+        cpu.update(database.cell_cpu)
         cells = [h for h in dict.fromkeys(cells) if h[0] not in [c[0] for c in database.hooks]]
-        found = [f + (None, None) for f in immslot_scan(t, img, database)] + immarg_scan(t, img, database) + \
-            [f + (None,) for f in hook_scan(t, img, database.hooks + cells) + started]
+        found = immslot_scan(t, img, database) + immarg_scan(t, img, database) + \
+            [f[:4] + (None, kept.get(cpu.get(f[4]))) for f in hook_scan(t, img, database.hooks + cells)] + \
+            [f[:4] + (None, kept[f[4]]) for f in started]
         new = False
         for (site, target, m, x, _slot, how) in found:
             to = to_off(target)

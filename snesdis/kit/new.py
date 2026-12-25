@@ -207,9 +207,9 @@ def seeds_text(vecs, stops, ram=None, second=None):
     if second is not None:
         out.append("# The second processor (SA-1) starts at the address that the program stores to $2203, in bank $00")
         for v in second:
-            out.append("seed 00:%04X m8 x8 t1      # SA-1 reset" % v)
+            out.append("seed 00:%04X m8 x8 t1 cpu=sa1      # SA-1 reset" % v)
         if not second:
-            out.append("# No constant that is stored there was found. When you know the address: seed 00:XXXX m8 x8 t1")
+            out.append("# No constant that is stored there was found. When you know the address: seed 00:XXXX m8 x8 t1 cpu=sa1")
     return "\n".join(out) + "\n"
 
 

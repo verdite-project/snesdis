@@ -4,7 +4,7 @@
     python tools/dis/reloc.py                 rewrite db/modules/*/context.auto.txt
     python tools/dis/reloc.py --check         report what would change, write nothing
     python tools/dis/reloc.py --stats         also print known/unknown/conflict counts per module
-    python tools/dis/reloc.py --why ADDR      where D and DB stop being known for the routine at ADDR
+    python tools/dis/reloc.py --why ADDR      where D and DB (and the window of an SA-1 cartridge) stop being known for the routine at ADDR
     python tools/dis/reloc.py --romread FILE  also tables at a bank start, from the emulator's ROM read log
     python tools/dis/reloc.py --cov           also the banks the merged coverage saw pointers read from
 
@@ -31,6 +31,7 @@ from snesdis.mapping import M
 from snesdis import db as dbmod
 from snesdis.trace import run as tracemod
 from snesdis.model import analysis
+from snesdis.model import cpu
 from snesdis.model import packed
 from snesdis.model import regs
 from snesdis.model import ptrs
@@ -47,10 +48,11 @@ HEAD_OPS = ("# Operand expressions derived by tools/dis/reloc.py (toolkit/snesdi
 HEAD = ("# Register contexts derived by tools/dis/reloc.py -- do not edit; generated from the code map.\n"
         "# Hand-written context.txt in this directory always wins over these lines.\n"
         "# D=frame-$0D: direct page is the routine's stack frame (D = S at routine entry - $0D).\n")
+HEAD_SA1 = ("# cpu=: the SA-1 runs this code, alone or as well as the main processor (python tools/snesdis.py cpu); WIN=: its block of BW-RAM at $6000.\n")
 
 
 def entry_asserts(database, prog):
-    """{entry offset: {"D": v, "DB": v}} from `entry` lines and hand-written context.txt ranges that
+    """{entry offset: {"D": v, "DB": v, "WIN": v}} from `entry` lines and hand-written context.txt ranges that
     start at an instruction."""
     out = {}
     for c in database.contexts:
@@ -59,7 +61,7 @@ def entry_asserts(database, prog):
         o = to_off(c.start)
         if o is None or o not in prog.insn:
             continue
-        for key in ("D", "DB"):
+        for key in regs.KEYS:
             raw = c.regs.get(key)
             if raw is None:
                 continue
@@ -103,6 +105,9 @@ def render(database, prog, rc):
                 break
             ins = prog.insn[off]
             parts = [p for p in (fmt("D", rc.d.get(off, ("unknown",))), fmt("DB", rc.db.get(off, ("unknown",)))) if p]
+            if rc.owners is not None:
+                win, who = fmt("WIN", rc.win.get(off, ("unknown",))), rc.owners.of.get(off)
+                parts += ([win] if win else []) + (["cpu=" + cpu.NAMES[who]] if who else [])
             text = " ".join(parts)
             if cur is not None and cur[1] == off and cur[2] == text:
                 cur[1] = off + ins.ln
@@ -114,7 +119,7 @@ def render(database, prog, rc):
             per[reg.module].append(cur)
     out = {}
     for mod in database.module_names():
-        lines = [HEAD]
+        lines = [HEAD if rc.owners is None else HEAD + HEAD_SA1]
         for (s, e, text) in per.get(mod, ()):
             cs = canon(s)
             lines.append("%s-%s %s\n" % (fa(cs), fa(cs + (e - s)), text))
@@ -309,8 +314,8 @@ def main(argv=None):
     if args.why:
         a = to_off(parse_addr(args.why))
         r = prog.routine_of(a) if a not in rc.sym else a
-        for i, name in ((0, "D"), (1, "DB")):
-            print("%s: entry value %s" % (name, rc.entry.get(r, ["?", "?"])[i]))
+        for i, name in enumerate(regs.KEYS[:2 if rc.owners is None else 3]):
+            print("%s: entry value %s" % (name, rc.entry.get(r, "???")[i]))
             for (o, why, s, stk) in rc.explain(r, i):
                 print("  %s %s" % (fa(canon(o)), why))
         return 0

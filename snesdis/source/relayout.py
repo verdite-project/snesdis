@@ -47,7 +47,7 @@ import sys
 
 from snesdis import c816
 from snesdis.c816 import to_off, canon, fa, parse_addr, parse_range
-from snesdis.mapping import M
+from snesdis.mapping import IRAM, M
 from snesdis import db as dbmod
 
 ROOT = dbmod.ROOT
@@ -396,6 +396,8 @@ def ram_key(a):
     b, lo = a >> 16, a & 0xFFFF
     if (b < 0x40 or 0x80 <= b < 0xC0) and lo < 0x2000:
         return 0x7E0000 | lo
+    if M.iram_off(a) is not None:
+        return IRAM + M.iram_off(a)
     o = M.sram_off(a)
     return a if o is None else M.sram_addr(o)
 
