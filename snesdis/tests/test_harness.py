@@ -245,6 +245,8 @@ class FirstDifference(unittest.TestCase):
         self.assertEqual(firstdiff.differing(recs, "rot"), {"late": 5, "short": 8, "sound": 4})
         self.assertEqual(firstdiff.differing(recs, "rot", {"late"}), {"late": 5})
         self.assertEqual(firstdiff.differing(recs, "pad"), {})
+        self.assertEqual(firstdiff.differing(recs, "rot", channels=("video",)), {"late": 7, "short": 8})
+        self.assertEqual(firstdiff.differing(recs, "rot", channels=("spcio",)), {"short": 8, "sound": 4})
 
 
 @unittest.skipUnless(toyrom.have_toolchain(), "ca65/ld65 are not installed")

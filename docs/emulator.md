@@ -153,6 +153,7 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
   `summary --wram --write-expect FILE` writes the column too, and a file that has it is compared with it every time.
 - **Many jobs differ?** `python tools/emu/firstdiff.py OUT --states DIR --b rot=ROM` plays each of them again on both ROMs around the first differing frame and groups them by
   the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
+  With `--channels video` it looks at the first other picture; commands to the sound CPU a few clocks apart often come long before it.
 - `jobcmp.py cdl OUT FILE` merges the code/data logs, `jobcmp.py branches FILE` counts branches seen both ways.
 
 ## Start states
