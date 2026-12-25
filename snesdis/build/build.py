@@ -709,7 +709,7 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
         else:
             slots.append((v, slot))
     for _ in range(4 if slots else 0):
-        done, changed = [], False
+        done, changed, grew = [], False, []
         for v, (o, e, inc) in slots:
             path = os.path.join(build_dir, inc)
             with open(os.path.join(build_dir, v.image + ".bin"), "rb") as f:
@@ -718,7 +718,8 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
             size = os.path.getsize(path) if mod is not None else e - o
             if len(z) > size:
                 if mod is not None:
-                    raise OverlayGrew(v, z)          # --mod: a size change; build.py starts again
+                    grew.append((v, z, size))        # --mod: a size change; build.py starts again
+                    continue
                 print("BUILD FAILED: %s packs to %d bytes; its slot holds %d" % (v.what, len(z), size))
                 return notes, 2
             done.append("%s: %d bytes assembled, packed into %d bytes" % (v.what, len(data), len(z)))
@@ -729,6 +730,8 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
             with open(path, "wb") as f:
                 f.write(z)
             changed = True
+        if grew:
+            raise OverlayGrew(grew)
         if not changed:
             return notes + done, None
         rc = relink()
@@ -741,11 +744,11 @@ def pack_overlays(prog, asset_files, build_dir, relink, mod=None):
 
 
 class OverlayGrew(Exception):
-    """--mod: a program that runs from RAM packs to more bytes than its slot holds."""
+    """--mod: programs that run from RAM pack to more bytes than their slots hold. grew: [(Overlay, packed bytes, bytes of the slot)]"""
 
-    def __init__(self, overlay, packed):
-        super().__init__(overlay.what)
-        self.overlay, self.packed = overlay, packed
+    def __init__(self, grew):
+        super().__init__(", ".join(v.what for v, _z, _n in grew))
+        self.grew = grew
 
 
 def mod_resolve(prog, build_dir, args, quiet):
@@ -893,7 +896,7 @@ def parse_shift(spec):
 def shift_report(prog, g, built, build_dir, quiet):
     """Static check of a shifted build (tools/dis/shiftcheck.py): every byte and every symbolic field
     against the original through the layout map, and the scan for raw address-like values."""
-    packed = []
+    packed, given = [], []
     for v in overlays.of(prog):
         try:
             with open(os.path.join(build_dir, "%s.bin" % v.image), "rb") as f:
@@ -903,6 +906,8 @@ def shift_report(prog, g, built, build_dir, quiet):
         slot = next(((o, oe) for (o, oe, _a) in prog.assets if o == v.src), None)
         if slot:
             packed.append((slot[0], slot[1], v.vo, v.off_end, linked, v.packing))
+            n = overlays.differing(v.packing, linked)
+            given += ["  %s: %d byte(s) are not those of the link but the packing's own (contents()); no check of the addresses in them" % (v.what, n)] if n else []
     labels = modbuild.read_labels(os.path.join(build_dir, output("labels")))
     res = shiftcheck.verify(prog, g, built, packed, labels)
     shiftcheck.write_fields(os.path.join(build_dir, "shift-fields.tsv"), res)
@@ -910,6 +915,7 @@ def shift_report(prog, g, built, build_dir, quiet):
     align_bad = g.align_check(labels)
     lines = []
     lines.append("shifted build %s" % os.path.relpath(os.path.join(build_dir, output("sfc")), ROOT).replace("\\", "/"))
+    lines += given
     for (area, what, n, need, room) in g.shift_report:
         if what in ("padded", "no room"):
             lines.append("  %-10s %-11s %d insertion(s), %d byte(s), room %d" % (area, what, n, need, room))
@@ -1120,9 +1126,9 @@ def main(argv=None):
             try:
                 return build(args)
             except OverlayGrew as e:
-                print("%s: packs to %d bytes, more than its slot; building again with "
-                      "the slot grown" % (e.overlay.what, len(e.packed)))
-                args.packed[e.overlay.src] = e.packed
+                for v, z, n in e.grew:
+                    print("%s: packs to %d bytes, more than its slot of %d; building again with the slot grown" % (v.what, len(z), n))
+                    args.packed[v.src] = z
         print("MOD BUILD FAILED: the packed programs did not settle")
         return 1
     return build(args)

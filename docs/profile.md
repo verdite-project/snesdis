@@ -88,7 +88,12 @@ line. A packing has `unpack(data, offset) -> (bytes, packed length)`, `pack(byte
 the byte after a packed program shorter than its slot. The program is linked at its RAM address, packed
 and put into its slot, and the link is repeated until it is stable. The slot is a line of a manifest in
 `db/assets/` (its `!build` line may be missing) and the program has its own files in `db/modules.txt`
-with `image=NAME`.
+with `image=NAME`. With `--mod` the slot is as long as the file the codec made for it, or as the packed program when that is longer.
+
+A packing whose blocks an asset tree can change also has `contents(bytes) -> bytes`: `pack()` is given the linked program, and this says what
+it packs in its place, the block of the tree with the addresses of this link, which the linked one tells. Without a change it returns
+the same bytes. The check of a build that moves compares the packed bytes with it and names the program: the addresses in
+bytes of its own are the packing's word.
 
 **`emulator`**: a module with `GAME`, an instance of a subclass of `snesdis.emu.game.EmuGame`
 (`snesdis/emu/game.py`, which describes every member): how to reach a playable state, the named start

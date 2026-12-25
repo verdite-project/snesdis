@@ -138,14 +138,16 @@ def resolve(prog, build_dir, assets_dir, quiet, packed=None):
                 os.path.relpath(a.file, ROOT), a.line, a.path, snes(o), snes(e)))
         old = bytes(img[o:e])
         if o in slots:
-            # the slot of a program that runs from RAM is filled by build.py from the assembled program;
-            # after a first pass in which it did not fit, the slot is grown to the packed size
+            # the slot of a program that runs from RAM is filled by build.py from the assembled program. It is as long as the
+            # file the codec made; after a first pass in which the program did not fit, as long as the packed program
             out[(o, e)] = inc
             blob = (packed or {}).get(o)
-            if blob is not None and len(blob) > e - o:
+            if blob is not None and len(blob) != len(data):
+                data = bytes(blob)
                 with open(full, "wb") as f:
-                    f.write(blob)
-                plan.add(ModAsset(prog, o, e, a, inc, old, bytes(blob)))
+                    f.write(data)
+            if len(data) != e - o:
+                plan.add(ModAsset(prog, o, e, a, inc, old, data))
             continue
         fill = reg.padding(a.codec)
         pad = max(0, e - o - len(data)) if fill is not None else 0

@@ -14,6 +14,8 @@ The packings are the game's: the profile names a module ([plugins] overlays) wit
     packing.unpack(data, offset) -> (bytes, length of the packed bytes)
     packing.pack(bytes) -> packed bytes
     packing.fill          the byte after a packed program that is shorter than its slot
+    packing.contents(bytes) -> bytes      only where pack() does not pack the bytes it is given: what it packs instead. For a block whose
+                          contents an asset tree changes (--mod), with the addresses of this link, which the given bytes tell
 """
 from snesdis import profile as gameprofile
 from snesdis import c816
@@ -41,6 +43,18 @@ def packing(name):
         raise SystemExit("db/seeds.txt: overlay packing %r is not known (game.toml, [plugins] overlays: %s)" % (
             name, ", ".join(sorted(table)) or "none"))
     return table[name]
+
+
+def contents(packing_, linked):
+    """What the packed bytes of a program hold when it is linked as `linked`."""
+    get = getattr(packing_, "contents", None)
+    return linked if get is None else get(linked)
+
+
+def differing(packing_, linked):
+    """How many bytes of contents() are not those of the link."""
+    data = contents(packing_, linked)
+    return sum(a != b for a, b in zip(data, linked)) + abs(len(data) - len(linked))
 
 
 def load(rom, database):

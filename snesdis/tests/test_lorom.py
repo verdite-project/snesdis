@@ -44,6 +44,26 @@ CODECS = Codecs()
 """
 
 
+# a packing whose programs an asset tree may change: tree/program.txt holds the bytes that come in the place of the two $1A
+EDITED = PACKING.replace("""        return bytes([len(data)]) + bytes(b ^ 0xFF for b in data)
+""", """        data = Inverted.contents(data)
+        return bytes([len(data)]) + bytes(b ^ 0xFF for b in data)
+
+    @staticmethod
+    def contents(data):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tree", "program.txt")
+        return data if "--mod" not in sys.argv or not os.path.exists(path) else data[:4] + bytes.fromhex(open(path).read()) + data[6:]
+""").replace("class Inverted", "import os\nimport sys\n\n\nclass Inverted", 1)
+# its codec knows how long the packed program will be, or says the old length (tree/size.txt)
+SIZES = """
+import os, sys
+size = os.path.join(os.environ["TOY_ASSETS"], "size.txt")
+os.makedirs(sys.argv[1] + "/assets/packed", exist_ok=True)
+data = open("toy-original.sfc", "rb").read()[0x18000:0x18008]
+open(sys.argv[1] + "/assets/packed/program.bin", "wb").write((data + bytes(99))[:int(open(size).read()) if os.path.exists(size) else 8])
+"""
+
+
 def packed_source():
     """The game with a packed program in bank 83 that main calls at 7E:2000."""
     program = """
@@ -227,6 +247,31 @@ class LoRom(unittest.TestCase):
         new = program[1:4]
         self.assertNotEqual(new, bytes(b ^ 0xFF for b in g.rom[0x18002:0x18005]))
         self.assertEqual((program[7:9], program[10:13], program[13:16]), (new[:2], new, new))
+
+    def test_a_changed_packed_program(self):
+        """Its slot gets the length its codec says, or that of the packed program if that is more; and a build that moves checks
+        the packed bytes against what the packing says they hold."""
+        g = self.prepare(source=packed_source(), seeds=["overlay 7E:2000 inverted 83:8000"],
+                         profile='[plugins]\noverlays = "packing.py"\n', modules="7E:2000-7E:2007 ram ram/program.s image=ram\n",
+                         files={"packing.py": EDITED, "codec.py": SIZES,
+                                "db/assets/packed.txt": "!build {python} codec.py {build}\n83:8000 83:8008 {build}/assets/packed/program.bin label=Program_Packed\n"})
+        for new, size, slot, links in (("", 6, 6, 1), ("", 8, 8, 1), ("3A3A3A3A3A", 8, 11, 2), ("3A3A3A3A3A", 11, 11, 1)):
+            g.write("tree/program.txt", new)
+            g.write("tree/size.txt", str(size))
+            for spec in ((), *(("--shift", x) for x in SHIFTS[1:])):
+                with self.subTest((new, size, spec)):
+                    rom, labels, out = self.build("edit", "SHIFTED BUILD OK" if spec else "MOD BUILD OK", "--mod", "--assets", "tree", "--map", *spec)
+                    self.assertEqual(out.count("building again with the slot grown"), links - 1)
+                    at = labels["__mod_838000"]
+                    at = (at >> 16 & 0x7F) * 0x8000 + (at & 0x7FFF)
+                    n = 5 + len(new) // 2
+                    program = bytes(b ^ 0xFF for b in rom[at + 1:at + 1 + n])
+                    self.assertEqual((rom[at], program[4:]), (n, bytes.fromhex(new) + b"\x6B"))
+                    self.assertEqual(rom[at + 1 + n:at + slot + 2], bytes(slot - n - 1) + b"\xFF\xFF" if not spec else rom[at + 1 + n:at + slot + 2])
+                    target = int.from_bytes(program[1:4], "little")
+                    self.assertEqual(rom[(target >> 16 & 0x7F) * 0x8000 + (target & 0x7FFF):][:4], b"\x34\x12\x78\x56")
+                    if spec:
+                        self.assertIn("are not those of the link but the packing's own", out)
 
     def test_lost_code_is_reported(self):
         g = self.prepare()
