@@ -4,6 +4,7 @@ import re
 import unittest
 
 from snesdis.tests import toyrom
+from snesdis.tests.test_sa1_views import SEEDS, VECTORS
 
 SOURCE = toyrom.SOURCE.replace("""near:   lda f:blob+1
 """, """near:   lda f:blob+1
@@ -140,6 +141,44 @@ class InRom(unittest.TestCase):
         self.assertIn("lda a:Record::width,x", text)
         self.assertIn("lda a:Record::kind,x", text)
         self.assertNotIn("lda a:$0014,x", text)             # no field: a place in the bank, as before
+
+
+@unittest.skipUnless(toyrom.have_toolchain(), "the assembler is not built (tools/setup.py)")
+class Sa1(unittest.TestCase):
+    """What a cartridge with an SA-1 adds: records in bank $40, and program at the start of a bank."""
+
+    def test_records_in_bw_ram_and_a_jump_with_the_whole_address_in_x(self):
+        source = toyrom.SA1_SOURCE.replace("high:   lda #$01\n", """high:   lda #$01
+        rep #$10
+.i16
+        ldx a:$0100
+first:  lda f:$400012,x
+        lda f:$410012,x
+        lda f:$400014,x
+last:   jsl far
+""") + """
+.segment "B1"                                       ; C1:0000
+near:   rtl
+two:    rtl
+far:    ldx #.loword(table) + 2
+jump:   jmp ($0000,x)
+table:  .addr .loword(near), .loword(two)
+        .res $100, $11
+"""
+        g = toyrom.Game(SEEDS, (), source, mode="sa1", files={"db/modules/main/data.txt": VECTORS})
+        self.addCleanup(g.close)
+        n = {k: toyrom.at(v) for k, v in g.names.items()}
+        g.write("db/modules/main/structs.txt", STRUCTS)
+        g.write("db/modules/main/context.txt", "%s-%s X=Record\n" % (n["first"], n["last"]))
+        with open(os.path.join(g.root, "db", "seeds.txt"), "a", encoding="utf-8") as f:
+            f.write("tablelen %s 0\ncodetable %s +4 m8 x16 site=%s\nptrimm %s bank=C1\n" % (n["jump"], n["table"], n["jump"], n["far"]))
+        for args in (("trace",), ("reloc",), ("build", "--build-dir", "build/s", "--shift", "pad=16,data=16")):
+            code, out = g.run(*args)
+            self.assertEqual(code, 0, out)
+        text = g.read("build", "s", "src", "main", "high0.s")
+        for line in ("lda f:$400000+Record::width,x", "lda f:$410012,x", "lda f:$400014,x"):
+            self.assertIn(line, text)
+        self.assertIn("jmp ($0000,x)", g.read("build", "s", "src", "data", "bank1.s"))
 
 
 SOURCE_HIROM = r"""

@@ -409,6 +409,18 @@ class WorkRam(unittest.TestCase):
         self.assertEqual([self.summary(c, rows=new)[0] for c in (same, other)], [1, 0])
         self.assertIn("was not recorded", self.summary(self.result(cols=11), "--wram")[1])
 
+    def test_channels_that_are_not_judged(self):
+        row = lambda jid, *v: "\t".join((jid,) + v) + "\n"
+        c = self.result((5, 0))                              # another picture in frame 5
+        for cells, rc in (("? ? = = = = =", 0), ("? = ? ? ? ? ?", 1), ("? ?@5 = = = = =", 0), ("? ?@6 = = = = =", 1)):
+            for jid in "*", "j":
+                with self.subTest(cells, row=jid):
+                    self.assertEqual(self.summary(c, rows=row(jid, *cells.split()))[0], rc)
+        self.assertIn("1 with a difference in a channel that is not judged", self.summary(c, rows=row("*", *"? ? = = = = =".split()))[1])
+        self.assertEqual(self.summary(c, rows=row("*", *["?"] * 7) + row("j", *["?"] + ["="] * 6))[0], 1)        # its own row counts
+        with self.assertRaisesRegex(SystemExit, "neither"):
+            self.summary(c, rows=row("*", *"? ?5 = = = = =".split()))
+
 
 class FirstDifference(unittest.TestCase):
     """firstdiff: the jobs of a results folder, grouped by where they leave the path."""

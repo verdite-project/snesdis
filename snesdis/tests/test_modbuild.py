@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from snesdis.build import modbuild, shiftcheck
+from snesdis.emu.wramptr import ShiftMap
 from snesdis.mapping import Mapping
 from snesdis.model import packed
 from snesdis.tests import toyrom
@@ -446,11 +447,15 @@ class Moved(Mod):
         got, out = self.game.run("build", "--build-dir", "build/mod", "--mod", "--assets", "edited", "--shift", spec)
         self.assertEqual(got, code, out)
         self.assertRegex(out, want)
-        self.assertFalse(os.path.isfile(os.path.join(self.game.root, "build", "mod", "shift-map.tsv")))
+        self.assertEqual(os.path.isfile(os.path.join(self.game.root, "build", "mod", "shift-map.tsv")), code == 0)
         if code == 0:
             with open(os.path.join(self.game.root, "build", "mod", "toy.sfc"), "rb") as f:
                 self.rom = f.read()
             self.starts = {n: modbuild.read_labels(os.path.join(self.game.root, "build", "mod", "toy.labels"))["__mod_%06X" % (0xC00000 | a)] & 0x3FFFFF for n, a, _b in self.ranges}
+            sm = ShiftMap(os.path.join(self.game.root, "build", "mod", "shift-map.tsv"))
+            self.assertEqual({n: sm.off(a) for n, a, _b in self.ranges}, self.starts)       # where an edited range begins
+            new = sorted((at, at + e - a) for a, e, at in sm.pieces)
+            self.assertFalse([p for p, q in zip(new, new[1:]) if p[1] > q[0]])
         return out
 
 
@@ -686,6 +691,27 @@ class ShiftedFullBank(FullBank):
                 self.assertEqual(got, 0, out)
                 self.assertRegex(out, area)
                 self.assertRegex(out, "from ranges that got shorter: Three 2")
+
+
+class Maps(Mod):
+    """--mod alone: a shift map where something moved, none where every byte is at its place."""
+    def test_the_map_of_a_modified_build(self):
+        name, a, _b = self.ranges[0]
+        for case, new, there in (("same size", bytes([self.old[name][0]]) + self.old[name][1:], False), ("longer", self.old[name] + bytes([4] * 5), True)):
+            with self.subTest(case):
+                for n in NAMES:
+                    self.game.write("edited/%s.txt" % n, (new if n == name else self.old[n]).hex())
+                got, out = self.game.run("build", "--build-dir", "build/m", "--mod", "--assets", "edited")
+                self.assertEqual(got, 0, out)
+                path = os.path.join(self.game.root, "build", "m", "shift-map.tsv")
+                self.assertEqual(os.path.isfile(path), there, out)
+        sm = ShiftMap(path)
+        with open(os.path.join(self.game.root, "build", "m", "toy.sfc"), "rb") as f:
+            rom = f.read()
+        self.assertEqual(sm.off(a), a)
+        for n, at, end in self.ranges[1:]:
+            self.assertEqual(sm.off(at), at + 5)
+            self.assertEqual(rom[at + 5], self.old[n][0])
 
 
 class Outputs(Mod):

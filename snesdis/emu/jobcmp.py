@@ -98,7 +98,8 @@ With --expect FILE it also compares every result with an expected-results file (
 `id frames video apu spc map ppu spcio`, tab-separated; each channel `=` or COUNT@FIRST frame,
 spcio `=` or BLOCK@FRAME; behind it a column wram_safe when it was written with --wram, which is then compared; frames `A/B` when the two runs ended at different frames; a line
 `# rom SHA-1` names the ROM B the rows belong to), whose ids must be exactly the wanted ones, and
-exits 1 if any job does not give its row. `--expect auto` takes LIST_<name>.tsv beside the list (for a
+exits 1 if any job does not give its row. In a row written by hand a channel can be `?`, not judged, or `?@N`, identical before
+frame N and not judged from there on; the row `*` is for all jobs of the list without one of their own. `--expect auto` takes LIST_<name>.tsv beside the list (for a
 sample: its rows in the files beside the lists it is taken from). With more than one ROM B in OUT,
 --expect needs --b NAME. A part of a run is checked only when asked for, and the output then says
 PARTIAL: --ids wants just those jobs, --partial the jobs that have a record.
@@ -121,6 +122,7 @@ import faulthandler
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -650,6 +652,20 @@ def result_row(c, wram=False):
         ([cell(c["wram_safe"]) if "wram_safe" in c else "-"] if wram else [])
 
 
+def as_expected(got, want):
+    """Is a row of results what the row of the file says? `?` leaves a channel open, `?@N` one that is identical before frame N."""
+    def ok(g, w):
+        if not w.startswith("?"):
+            return g == w
+        return w == "?" or g == "=" or int(g.partition("@")[2]) >= int(w[2:])
+    return len(got) == len(want) and all(map(ok, got, want))
+
+
+def row_of(rows, jid):
+    """The row of a job in what load_expect gave: its own, else the one for all others (`*`), or None."""
+    return rows.get(jid, rows.get("*"))
+
+
 def load_expect(path):
     """An expected-results file: `id frames video apu spc map ppu spcio`, tab-separated, # comments.
     Returns ({id: row}, SHA-1 of the ROM B from its `# rom` line or None)."""
@@ -662,6 +678,9 @@ def load_expect(path):
                 t = l.rstrip("\n").split("\t")
                 if t[0] in out:
                     raise SystemExit("%s: two rows for %s" % (path, t[0]))
+                bad = [v for v in t[1:] if v.startswith("?") and not re.fullmatch(r"\?(@\d+)?", v)]
+                if bad:
+                    raise SystemExit("%s: %s: `%s` is neither ? nor ?@FRAME" % (path, t[0], bad[0]))
                 out[t[0]] = t[1:]
     return out, rom
 
@@ -1147,6 +1166,9 @@ def summary(a):
         expect, erom = {}, None
         for fn in files:
             rows, rom_ = load_expect(fn)
+            if "*" in rows:
+                mine = [i for p, i in sample_lines(a.list) if "%s_%s.tsv" % (os.path.splitext(p)[0], names[0]) == fn] if a.expect == "auto" and sample else order
+                rows = {**{i: list(rows["*"]) for i in mine}, **{i: r for i, r in rows.items() if i != "*"}}
             if erom not in (None, rom_):
                 wrong("%s was recorded on another ROM than the file before it" % fn)
             expect.update({k: v for k, v in rows.items() if not sample or k in known})
@@ -1164,7 +1186,7 @@ def summary(a):
     wrong("more than one record", [i for i in order if i in recs and len(recs[i][0]) > 1])
     if not a.ids:
         wrong("a record, but not in the list", sorted(set(recs) - known))
-    tot, chk, failed, norom, nowram, nb = {n: [0, 0, 0] for n in names}, [0, 0], [], [], [], 0
+    tot, chk, failed, norom, nowram, nb, loose = {n: [0, 0, 0] for n in names}, [0, 0], [], [], [], 0, 0
     for jid in order:
         good, errs = recs.get(jid, ([], []))
         if not good:
@@ -1198,7 +1220,8 @@ def summary(a):
                 if expect is not None and jid in expect:
                     if len(expect[jid]) < len(got):     # a file without wram_safe: with --wram there must be no difference
                         expect[jid] = expect[jid] + ["="] * (len(got) - len(expect[jid]))
-                    ok = got == expect[jid] and not bad_here
+                    ok = as_expected(got, expect[jid]) and not bad_here
+                    loose += ok and got != expect[jid]
                     chk[0 if ok else 1] += 1
                     note = ("  [as expected]" if ok else "  [FAILED, see above]" if bad_here else
                             "  [EXPECTED %s, GOT %s]" % (" ".join(expect[jid]), " ".join(got)))
@@ -1211,7 +1234,7 @@ def summary(a):
     if not names:
         print("base: %d job(s) did what they say, %d failed" % (nb, len(failed)))
     if expect is not None:
-        print("expected results (%s): %d as expected, %d not" % (a.expect, chk[0], chk[1]))
+        print("expected results (%s): %d as expected, %d not%s" % (a.expect, chk[0], chk[1], ", %d with a difference in a channel that is not judged (?)" % loose if loose else ""))
         if chk[1]:
             wrong("%d result(s) not as expected" % chk[1])
     wrong("the original's stored result was not what it did when played again", [i for i in order for x in recs.get(i, ([],))[0] if x.get("store_differs")])
@@ -1345,7 +1368,7 @@ def sample(a):
         for j in load_list(lst):
             k = (os.path.basename(lst), j["id"])
             jobs_[k] = j
-            feats[k] = set(job_features(j, {n: r.get(j["id"]) for n, r in exp.items()}))
+            feats[k] = set(job_features(j, {n: row_of(r, j["id"]) for n, r in exp.items()}))
             groups.setdefault("group %s of %s" % (j["id"].split("_")[0], k[0]), []).append(k)
     for g, ks in groups.items():            # ids that start alike: the jobs of one purpose, when there are several
         for k in ks if len(ks) >= 8 else ():

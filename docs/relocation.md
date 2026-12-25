@@ -94,8 +94,8 @@ python tools/build.py --build-dir build/x-mod-rot --mod --shift rotate
 ```
 
 What did not change is checked as above. A changed range must hold what the codec built, and each pointer the build knows in it (`edited` in the report) the new place of what it named. What the build does **not** know is a pointer
-among new bytes that the codec does not tell: it warns, and only the running game shows it. So play this ROM beside the one of `--mod` alone, with the same inputs. There is no `shift-map.tsv`, because the emulator tools compare a moved
-ROM with the original. What got longer takes the free space first; a bank where that is not enough gets no padding. `rotate=N` and `keep=N` do not go with `--mod`.
+among new bytes that the codec does not tell: it warns, and only the running game shows it. So play this ROM beside the one of `--mod` alone, with the same inputs. `shift-map.tsv` is written here too, and by `--mod` alone where
+something behind an edited range moved: the plug-in finds the routines there. In it an edited range is one piece, which is exact for its start only. What got longer takes the free space first; a bank where that is not enough gets no padding. `rotate=N` and `keep=N` do not go with `--mod`.
 
 ## 2. Ask the running game
 

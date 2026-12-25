@@ -80,6 +80,9 @@ class Faults(unittest.TestCase):
         self.assertEqual(seen("2@40 = = = = =", (41, 0), (42, 0)), "video@40")      # not at the recorded frame
         self.assertEqual(seen("2@40 = = = = =", (40, 0), (41, 0), (50, 0)), "video@50")     # one more than recorded
         self.assertEqual(seen("= = = = 1@7 =", (7, 5), (9, 1)), "apu@9")
+        self.assertIsNone(seen("? = = = ?@40 =", (3, 0), (40, 5)))
+        self.assertIsNone(seen("?@40 = = = = ="))
+        self.assertEqual(seen("?@40 = = = = =", (39, 0)), "video@39")
         # while the run is on only picture and sound are known: the others must not be judged
         w = faults.Watch(base, ["100"] + "= = 3@20 = 1@7 =".split(), "")
         self.assertIsNone(w.feed(base, ("video", "apu")))

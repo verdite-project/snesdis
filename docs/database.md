@@ -94,7 +94,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 |---|---|
 | `seed 00:8004 m8 x8 t1 [entry] [cpu=sa1]` | start of code with these widths; `entry`: not a routine start; `cpu=sa1`: the second processor of an SA-1 cartridge starts here ([more](#addresses-in-code-and-data)). `hook`, `immarg` and `immslot` take it too |
 | `notcode <range>` | never decode; also the way to refuse a find of `discover.py` |
-| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. For every other table of code addresses use `codetable` |
+| `tablelen <address of the jump> <n>` | number of entries of the table that `jmp (t,x)` / `jsr (t,x)` reads; a `$0000` or `$FFFF` inside is an empty entry. `jmp ($0000,x)` with the address of the entry in X has no table of its own: `0`, and `codetable … site=<the jump>` for each table; the operand stays a number. For every other table of code addresses use `codetable` |
 | `cop <n> <bytes> [code16=..] [code24=..] [ptr16=..] [ptr24=..] [list=<mask>] [table=<kind>] [when8[@N]=<value>] [end] [partial]` | `COP #n` is a service of the game with that many bytes of parameters behind it, often 0 (below; better: [services.txt](#service-calls), which names it too). `brk` for `BRK #n`; `any` for every number without a line of its own |
 | `anybank <range>` | this code runs in more than one bank that shows it; no warning about it. Code that bank `00` of an SA-1 cartridge shows at another address needs no such line |
 | `hook $0125 [ptr16] m8 x16` | code addresses stored in this RAM cell are entry points. The bank is the one stored in the third byte, or in the upper half of a 16-bit store to the second; else that of the code that stores. `ptr16`: the cell is only a word (`jmp ($0125)`), and what is stored behind it is something else. `minus1` at the end: the cell holds the address minus 1, for an `RTS` or `RTL` |
@@ -259,7 +259,7 @@ other record's fields where this one has none. Names `a`, `x`, `y`, `s` are rese
 |---|---|---|
 | `DB=` | `$7E` | absolute operands are in this bank |
 | `D=` | `$0200`, or a struct | direct-page operand is RAM at `D+n`, or a field |
-| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record, `$7E0045,x` too (`$7E0000+Struct::field`); a place in it without a field stays a number |
+| `X=`, `Y=` | a struct, `A\|B`, `Struct:view` | `operand,x` is a field of the record, `$7E0045,x` too (`$7E0000+Struct::field`), and on an SA-1 cartridge `$400045,x`; a place in it without a field stays a number |
 | | `ptr` | the register is an address: the operand stays a number |
 | | `offset` | the register is an offset: the operand names the table |
 | `scope=` | `a,b` or `+a` | which scoped RAM names are visible; `+` in front of the outer ones |

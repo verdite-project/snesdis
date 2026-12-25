@@ -262,7 +262,7 @@ def main(argv=None):
         for n in layouts:
             files = expected_files(lst, n)
             known = all(os.path.exists(f) for f in files)
-            same = known and all(jobcmp.load_expect(f)[1] == jobcmp._sha(roms[n]) for f in files)
+            same = known and all(jobcmp.load_expect(f)[1] in (None, jobcmp._sha(roms[n])) for f in files)
             r = subprocess.run(command("emu jobcmp", "summary", out, "--list", lst, "--b", n) + (["--expect", "auto"] if known else []) +
                                (["--other-rom"] if known and not same else []) + (["--wram"] if a.wram else []),
                                cwd=ROOT, stdout=subprocess.PIPE, text=True)
