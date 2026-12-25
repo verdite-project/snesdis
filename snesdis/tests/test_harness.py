@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -104,6 +106,35 @@ class StartStates(unittest.TestCase):
         self.assertEqual(files, ["one.mss", "three.mss", "two.mss"])
         self.assertEqual((sorted(note["states"]), sorted(note["missing"])), (files, ["five", "four", "late"]))
         self.assertEqual(n, 0)                              # not up to date: the next run tries again
+
+
+class Orphans(unittest.TestCase):
+    """The workers of `jobcmp.py run` learn from a pipe that it has ended."""
+    def test_killed_driver(self):
+        """A process that waits as a worker does ends when the one that started it is killed."""
+        worker = "import sys; from snesdis.emu import jobcmp; g = jobcmp.end_of(sys.stdin.fileno()); print('up', flush=True); print(g.wait(60), flush=True)"
+        driver = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', %r], stdin=subprocess.PIPE); time.sleep(60)" % worker)
+        p = subprocess.Popen([sys.executable, "-c", driver], stdout=subprocess.PIPE, text=True)
+        with p.stdout:
+            self.assertEqual(p.stdout.readline().strip(), "up")
+            p.kill()
+            p.wait()
+            self.assertEqual(p.stdout.readline().strip(), "True")
+
+    def test_worker_that_is_done(self):
+        """It ends as any program does while the run still holds the pipe; an exit status other than 0 is a crash to `run`."""
+        worker = "import sys; from snesdis.emu import jobcmp; jobcmp.end_of(sys.stdin.fileno()); print('done')"
+        p = subprocess.Popen([sys.executable, "-c", worker], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with p.stdin, p.stdout, p.stderr:
+            self.assertEqual((p.wait(60), p.stdout.read().strip(), p.stderr.read()), (0, "done", ""))
+
+    def test_open_pipe(self):
+        r, w = os.pipe()
+        with os.fdopen(r, "rb") as f:
+            gone = jobcmp.end_of(f.fileno())
+            self.assertFalse(gone.wait(0.1))
+            os.close(w)
+            self.assertTrue(gone.wait(10))
 
 
 class WorkRam(unittest.TestCase):

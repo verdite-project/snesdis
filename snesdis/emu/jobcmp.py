@@ -74,7 +74,7 @@ played on all moved ROMs at once. Each makes one 300-frame warm-up run first.
 
 Runs are resumable (jobs with a result in any results file are skipped; a job that raised a
 Python error is recorded as {"id", "error"} and run again by the next run); OUT/STOP ends them
-after the current jobs. **A folder is resumed only with the same inputs**: manifest.json holds
+after the current jobs, and so does the end of `run` itself, however it ended. **A folder is resumed only with the same inputs**: manifest.json holds
 the SHA-1 of every ROM and its shift map, of every job run there (its definition and the input
 script or battery file it names), of every start state used, of the emulator core and of the
 harness files that decide what a job does or what is recorded (HARNESS below, the plug-in and its
@@ -123,6 +123,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -766,6 +767,22 @@ def free_claims(out, me):
                 os.remove(os.path.join(out, "original", jid + ".failed"))
 
 
+def end_of(fd):
+    """An event that is set when the other end of a pipe is closed: `run` holds that of its workers and writes nothing, so a worker
+    learns that the run has ended, killed or not. It takes the number of the file: Python cannot end while a thread waits in a buffered read."""
+    gone = threading.Event()
+
+    def wait():
+        try:
+            while os.read(fd, 1):
+                pass
+        except (OSError, ValueError):
+            pass
+        gone.set()
+    threading.Thread(target=wait, daemon=True).start()
+    return gone
+
+
 def worker(a):
     """Plays one job on one ROM at a time, the longest first. The original comes before the moved ROMs of the
     same job, unless its result is stored; whoever plays it leaves it in OUT/original/ for the others."""
@@ -785,6 +802,7 @@ def worker(a):
     js.sort(key=lambda j: -j["frames"])
     out = a.out
     names_b = [n for n in roms if n != "base"]
+    gone = end_of(sys.stdin.fileno()) if a.of_run else None
     for name in roms:
         os.makedirs(os.path.join(out, name), exist_ok=True)
     resf = os.path.join(out, "results_%d.jsonl" % a.worker)
@@ -884,7 +902,7 @@ def worker(a):
         print("%s %s %s" % (j["id"], name, line(c, a.wram)), flush=True)
         return {"id": j["id"], "a": base[0], **how, "part": [name], name: dict(c, b=b[0]), "wall": round(time.time() - t0, 1)}
     try:
-        while units and not os.path.exists(os.path.join(out, "STOP")):
+        while units and not os.path.exists(os.path.join(out, "STOP")) and not (gone and gone.is_set()):
             later, took = [], False
             for i, (j, name) in enumerate(units):
                 ok = ready(j, name)
@@ -1016,7 +1034,7 @@ def run(a):
         while tasks:
             i = tasks.pop(0)
             log = open(os.path.join(a.out, "log_%d.txt" % i), "a", encoding="utf-8")
-            p = subprocess.Popen(base + ["--worker", str(i)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            p = subprocess.Popen(base + ["--worker", str(i), "--of-run"], cwd=ROOT, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
             running[i] = (p, log)
         time.sleep(0.2)
         for i, (p, log) in list(running.items()):
@@ -1410,6 +1428,7 @@ def main(argv=None):
                            help="restarts per worker after its process ends with a non-zero status")
         else:
             p.add_argument("--worker", type=int, default=0)
+            p.add_argument("--of-run", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("summary")
     p.add_argument("out")
     p.add_argument("--list", help="job list or sample: the jobs wanted (default: those of the folder's manifest)")

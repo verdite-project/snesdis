@@ -147,7 +147,7 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
 - **`--workers`** defaults to the number of processors less two. Each takes about 200 MB. One job on one ROM is handed out at a time, the longest first, so
   a long job is played on all moved ROMs at once.
 - **A worker that dies** (the emulator's core can crash) is started again, up to `--respawns` times, and its job goes back to the others. A job without a result makes
-  `run` and `summary` fail; the same command runs the rest.
+  `run` and `summary` fail; the same command runs the rest. When `run` itself is killed, its workers finish the job they are on and end.
 - **Work RAM** is the channel `wram_safe`: everything but the ranges of `[emulator] wram_exclude`. Without that list it is not recorded. A difference is shown ("not judged") and
   does not fail a job unless `--wram` is given to `run`, `summary` or `movedcheck.py`: jobs reach pointer cells that no script reached before, and those belong in the list first.
   `summary --wram --write-expect FILE` writes the column too, and a file that has it is compared with it every time.
