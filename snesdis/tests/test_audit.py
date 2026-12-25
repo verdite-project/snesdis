@@ -56,6 +56,15 @@ class JobFiles(unittest.TestCase):
             self.assertEqual([j["id"] for j in got], ["one", "two", "three"])
             self.assertEqual(got[0]["state"], "made/base/party.mss")
 
+    def test_folder_above_the_states(self):
+        """The folder that jobcmp.py takes has the states of the original in `base`."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "states", "base"))
+            made = os.path.join(d, "states", "base", "party.mss")
+            open(made, "wb").close()
+            got = self.files(d, "one,three", os.path.join(d, "states"))
+            self.assertEqual([j["state"] for j in got], [os.path.abspath(made), os.path.abspath(os.path.join(d, "states", "other.mss"))])
+
     def test_wanted_ones_from_a_folder_of_states(self):
         with tempfile.TemporaryDirectory() as d:
             got = self.files(d, "two,three", os.path.join(d, "states"))

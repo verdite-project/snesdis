@@ -230,7 +230,8 @@ def record(rom, inputs, frames, config, out, sram=None):
 
 
 def job_files(lists, ids, states, out):
-    """One file for each wanted job, its start state taken from the folder `states` when there is one."""
+    """One file for each wanted job, its start state taken from the folder `states` when there is one: the folder with the files, or the one
+    above it that jobcmp.py takes, which has them in `base`."""
     from snesdis.emu import jobcmp
     todo = [j for f in lists for j in jobcmp.load_list(f)]
     if ids:
@@ -242,7 +243,11 @@ def job_files(lists, ids, states, out):
     files = []
     for n, j in enumerate(todo):
         if states and j.get("state") and not j.get("sram"):
-            j = dict(j, state=os.path.abspath(os.path.join(states, os.path.basename(j["state"]))))
+            name = os.path.basename(j["state"])
+            place = os.path.join(states, name)
+            if not os.path.exists(place) and os.path.exists(os.path.join(states, "base", name)):
+                place = os.path.join(states, "base", name)
+            j = dict(j, state=os.path.abspath(place))
         files.append(os.path.join(out, "job%d.json" % n))
         with open(files[-1], "w", encoding="utf-8", newline="\n") as f:
             json.dump(j, f)
@@ -611,7 +616,7 @@ def main(argv=None):
     ap.add_argument("--inputs", action="append", default=[])
     ap.add_argument("--list", action="append", default=[], help="job list; repeatable")
     ap.add_argument("--ids", help="only these jobs of the lists (comma-separated, or @FILE)")
-    ap.add_argument("--states", metavar="DIR", help="folder with the start states of the original (default: as the jobs name them)")
+    ap.add_argument("--states", metavar="DIR", help="folder with the start states of the original, or the one jobcmp.py takes, with a folder `base` in it (default: as the jobs name them)")
     ap.add_argument("--sram", action="append", default=[], metavar="FILE.srm",
                     help="battery RAM to start with: once for all inputs, or once for each in their order (- for none)")
     ap.add_argument("--rom", default=ROM, help="the original (default: the profile's ROM)")
