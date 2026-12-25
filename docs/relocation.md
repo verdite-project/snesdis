@@ -71,6 +71,9 @@ where they are, whichever moves more.
 | `shuffle=1,keep=16` | every byte moves by a multiple of 16 (or another number). Fewer places to cut are left, about one in 16 |
 | `shuffle=1,labels` | cuts also at every name in untyped data. Strict: a table whose second column has a name of its own (`lda Table+2,x`) is parted too, and wants a `unit` line. Use it when the other builds are clean, for banks of data that `data.txt` does not describe yet |
 | `shuffle=1,areas=BANK_C1` | one bank |
+| `shuffle=1,without=BANK_E1+BANK_E2` | all banks but these |
+
+`areas=` and `without=` go with every layout. A bank that is left out keeps all its bytes but the pointers in it, also those that a `filler` line gives up as room.
 
 `shift-report.txt` says for each bank how many bytes moved, how many blocks there are, and which is the largest. A bank that is one block did not move: name and type what is in it.
 

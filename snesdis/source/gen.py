@@ -427,7 +427,8 @@ class Generator:
             growth = 0
             if self.mod is not None:            # what got longer needs the room first
                 growth = sum(a.delta for a in self.mod.changed.values() if any(r.off <= a.o < r.offend for r in regs))
-            named = self._named_free(last) if area[3] == "rom" and (shift or growth > free) else last.offend
+            stays = bool(shift.get("areas") and area[0] not in shift["areas"]) or area[0] in shift.get("without", ())
+            named = self._named_free(last) if area[3] == "rom" and (shift and not stays or growth > free) else last.offend
             if named < fs:                      # not one run of one byte: the bytes are gone when the space is used
                 self.stop[last.off] = fs = named
                 self.end_runs[(fs, last.offend)] = "filler"
@@ -437,7 +438,7 @@ class Generator:
             crowded, free = growth > free, max(0, free - max(0, growth))
             if area[3] != "rom":
                 continue
-            if shift.get("areas") and area[0] not in shift["areas"]:
+            if stays:
                 continue
             if shift.get("shuffle") is not None:
                 parts = self.shuffled[area[0]] = shuffle.plan(self, area, shift)

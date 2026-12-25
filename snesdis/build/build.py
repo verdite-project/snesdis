@@ -37,7 +37,8 @@
                       order, given by the number SEED. It adds no byte, so it needs no free space, and it parts
                       neighbours as padding does (snesdis/build/shuffle.py). With it: keep=N, every byte moves by a
                       multiple of N; labels, also cut at each name in untyped data.
-                      areas=A+B limits the changes to the named memory areas (BANK_C1+BANK_C6);
+                      areas=A+B limits the changes to the named memory areas (BANK_C1+BANK_C6), without=A+B
+                      to all others; an area left out keeps every byte that is no pointer, its filler too;
                       at=DF:6000+DF:67A0 limits padding to items starting at those addresses.
                       A fill run that ends an object is taken only when db/unread_fill.txt marks
                       it unread (tools/dis/unreadfill.py); cdl=FILE decides from that Mesen
@@ -879,16 +880,18 @@ def parse_shift(spec):
                 out["cdl_bytes"] = f.read()
         elif part.startswith("areas="):
             out["areas"] = set(part[6:].split("+"))
+        elif part.startswith("without="):
+            out["without"] = set(part[8:].split("+"))
         elif part.startswith(("pad=", "data=")):
             k, v = part.split("=", 1)
             out[k] = int(v, 0)
         elif part:
-            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, shuffle=SEED, keep=N, labels, areas=A+B, "
+            raise SystemExit("--shift: unknown part %r (want none, pad=N, data=N, rotate, rotate=N, shuffle=SEED, keep=N, labels, areas=A+B, without=A+B, "
                              "at=ADDR+ADDR, cdl=FILE)" % part)
     if out.get("rotate", True) is not True and (out.get("pad") or out.get("data")):
         raise SystemExit("--shift: rotate=N does not go with pad or data, which move by other distances")
     if "shuffle" in out and any(k in out for k in ("rotate", "pad", "data", "at")):
-        raise SystemExit("--shift: shuffle is a layout of its own; it goes with keep=N, labels and areas=, not with rotate, pad, data or at")
+        raise SystemExit("--shift: shuffle is a layout of its own; it goes with keep=N, labels, areas= and without=, not with rotate, pad, data or at")
     if "shuffle" not in out and ("keep" in out or "labels" in out):
         raise SystemExit("--shift: keep=N and labels go with shuffle=SEED")
     if "cdl_bytes" not in out and not out.pop("cdl_none", False):
@@ -998,7 +1001,7 @@ def shift_report(prog, g, built, build_dir, quiet):
         return 1
     if ok and not res.count["moved"]:
         print(NOTHING_MOVED)
-    elif ok and any((g.shift or {}).get(k) for k in ("pad", "data")) and "areas" not in g.shift and code_stays(prog, g):
+    elif ok and any((g.shift or {}).get(k) for k in ("pad", "data")) and not {"areas", "without"} & set(g.shift) and code_stays(prog, g):
         print(NO_CODE + "no bank with code has free space, so of the program this build tests nothing; --shift rotate and shuffle=1 need none")
     elif ok and not quiet:
         print("note: this checks the addresses the database knows. What the running game uses beside them: tools/emu/audit.py")
