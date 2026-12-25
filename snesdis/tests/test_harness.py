@@ -457,6 +457,25 @@ class WorkRam(unittest.TestCase):
             self.assertEqual(summary()[0], 1)
 
 
+class DefaultLayouts(unittest.TestCase):
+    """movedcheck: which moved ROMs are played when none are named."""
+
+    def layouts(self, mapping):
+        from snesdis.emu import movedcheck
+        with mock.patch.object(movedcheck, "M", mapping):
+            return movedcheck.default_layouts()
+
+    def test_by_cartridge(self):
+        from snesdis.build.build import NOTHING, instead
+        kinds, other = self.layouts(HIROM)
+        self.assertEqual(kinds, {"rot": "rotate", "pad": "pad=16,data=16"})
+        self.assertEqual(instead("pad", NOTHING, other)[:2], ("shuffle", "shuffle=1"))
+        kinds, other = self.layouts(Mapping("sa1", 0x100000))
+        self.assertEqual(kinds, {"even": "shuffle=1,keep=2", "pad": "pad=16,data=16"})
+        self.assertEqual(instead("pad", NOTHING, other)[:2], ("even2", "shuffle=2,keep=2"))
+        self.assertIsNone(instead("even", NOTHING, other))
+
+
 class SameReads(unittest.TestCase):
     """samereads: which places of the ROM an instruction reads in the original and in a moved ROM."""
 

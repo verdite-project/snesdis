@@ -205,6 +205,10 @@ python tools/emu/movedcheck.py build/x --sample
 ids and recorded kind of difference occurs once; then the jobs that add most code per frame. It needs nothing but a list that has been run, so it is
 the way to a first sample. It does not say whether the sample finds a wrong pointer: for that see below. A sample is for every day. It is not the proof.
 
+**Which moved ROMs?** Without `--layout` it is `rot=rotate` and `pad=pad=16,data=16`, as for `build.py --moved`. For a cartridge with an SA-1 it is `even=shuffle=1,keep=2` and `pad`: `rotate` moves code by odd
+distances, which changes the clocks of the SA-1 and with them, after some frames, nearly every picture ([relocation.md](relocation.md), step 5). An even distance has a price: code that depends on bit 0 of an
+address runs as before. `build.py --moved` still builds `rot`, whose static check does not depend on clocks.
+
 **`movedcheck.py` does not play what has passed.** It always builds the moved ROMs. When they, their shift maps, the lists with every job and input
 script, the recorded results, the package, the plug-in, the profile and the emulator core are all what they were at a run that passed, it prints
 `PASSED BEFORE, NOTHING PLAYED` and ends. A change of names or documents is such a case. `--force` plays all the same. The start states of the moved ROMs are made

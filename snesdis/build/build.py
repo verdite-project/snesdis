@@ -1037,11 +1037,13 @@ def code_stays(prog, g):
     return movable > 0
 
 
-def instead(name, out):
-    """(NAME, SPEC, why) of the ROM that is built in the place of the default one `name`, whose build said `out`; or None."""
-    if name not in INSTEAD or NOTHING not in out and NO_CODE not in out:
+def instead(name, out, table=None):
+    """(NAME, SPEC, why) of the ROM that is built in the place of the default one `name`, whose build said `out`; or None.
+    table: {name: (NAME, SPEC)}, by default INSTEAD."""
+    table = INSTEAD if table is None else table
+    if name not in table or NOTHING not in out and NO_CODE not in out:
         return None
-    return (*INSTEAD[name], "moves nothing, for no bank has free space" if NOTHING in out else "moves no code, for no bank with code has free space")
+    return (*table[name], "moves nothing, for no bank has free space" if NOTHING in out else "moves no code, for no bank with code has free space")
 
 
 def moved(args):

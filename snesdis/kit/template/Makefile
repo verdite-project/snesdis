@@ -34,7 +34,7 @@ check:
 moved:
 	$(PYTHON) tools/build.py --build-dir $(BUILD) --moved
 
-# the jobs of [emulator] sample in game.toml, on the original and on both moved ROMs
+# the jobs of [emulator] sample in game.toml, on the original and on two moved ROMs
 sample:
 	$(PYTHON) tools/emu/movedcheck.py $(BUILD)-moved --sample
 
