@@ -30,6 +30,20 @@ PACKINGS = {"inverted": Inverted}
 """
 
 
+# a codec that says where one address in the program is: the three bytes at its place 13, taken from the packed bytes
+CODECS = """
+from snesdis.codec import registry
+
+
+class Codecs(registry.Codecs):
+    def pointer_fields(self, rom):
+        return [(0x7E200D, int.from_bytes(bytes(b ^ 0xFF for b in rom[0x1800E:0x18011]), "little"), "an address", "ptr24")]
+
+
+CODECS = Codecs()
+"""
+
+
 def packed_source():
     """The game with a packed program in bank 83 that main calls at 7E:2000."""
     program = """
@@ -192,6 +206,27 @@ class LoRom(unittest.TestCase):
         rom, _labels, out = self.build("grown", "SHIFTED BUILD OK", "--shift", "rotate", "--mod", "--assets", "tree", "--map")
         self.assertIn("(8 of 10 bytes) decodes to the linked image", out)
         self.assertIn(bytes([7, 0xAF ^ 0xFF]), rom)
+
+    def test_addresses_in_the_data_of_a_packed_program(self):
+        """`ptrfield` lines and the pointer fields of a codec name unpacked bytes; their addresses follow in the packed ones."""
+        word, bank = "<~(.loword(wordsA)), <~(.hibyte(.loword(wordsA)))", "<~(^wordsA)"
+        source = packed_source().replace("packed: .byte 7,", "packed: .byte 17,") + "    .byte %s\n" % ", ".join([word, bank, word, bank, word, bank, "$FF"])
+        source = source.replace(", $FF\n", ", $FE\n")
+        g = self.prepare(source=source, seeds=["overlay 7E:2000 inverted 83:8000", "ptrfield 7E:2007 ptr16 bankat=+2", "ptrfield 7E:200A ptr24"],
+                         profile='[plugins]\noverlays = "packing.py"\ncodecs = "codecs.py"\n', modules="7E:2000-7E:2011 ram ram/program.s image=ram\n",
+                         files={"packing.py": PACKING, "codecs.py": CODECS,
+                                "db/assets/packed.txt": "83:8000 83:8012 {build}/assets/packed/program.bin label=Program_Packed\n"})
+        fields = g.read("db/modules/ram/data.auto.txt")
+        for line in ("7E:2007 +$2 ptr16 bank=80", "7E:200A +$3 ptr24", "7E:200D +$3 ptr24"):
+            self.assertIn(line, fields)
+        rom, _labels, _out = self.build("same", "MATCH", "--map")
+        self.assertEqual(rom, g.rom)
+        rom, _labels, _out = self.build("moved", "SHIFTED BUILD OK", "--shift", "rotate", "--map")
+        slot = rom.index(bytes([17, 0xAF ^ 0xFF]), 0x18000)
+        program = bytes(b ^ 0xFF for b in rom[slot + 1:slot + 18])
+        new = program[1:4]
+        self.assertNotEqual(new, bytes(b ^ 0xFF for b in g.rom[0x18002:0x18005]))
+        self.assertEqual((program[7:9], program[10:13], program[13:16]), (new[:2], new, new))
 
     def test_lost_code_is_reported(self):
         g = self.prepare()

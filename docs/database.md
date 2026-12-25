@@ -104,7 +104,7 @@ In `db/seeds.txt`, or `trace.txt` of a module. Write the proof in a comment on t
 | `setmx <address> m8 [x16]` | widths of this instruction, whatever path reaches it; also when the trace tries whether an address leads to code |
 | `nobranch <address>` | do not follow the taken side |
 | `noexit <address>` | this `RTS`/`RTL` is a jump, not a return |
-| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM |
+| `overlay <ram> <packing> <rom>` | a packed program that runs from RAM, or a packed block of data that holds addresses (then `<ram>` may be any address that is no ROM). Types in `data.txt`, `ptrfield` lines and the pointer fields of a codec take its unpacked addresses. A range of `db/assets/` cannot lie in it: an edit comes in through `pack` of the packing |
 
 **`COP` as a service call.** Some games call their system with `COP #n` and put the parameters behind it. Without a `cop` line for the
 number the trace ends there. The lists say at which offsets behind the two bytes of the `COP` an address is: `code16`, `code24` are

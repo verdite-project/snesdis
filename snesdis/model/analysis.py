@@ -690,7 +690,8 @@ class Program:
         for a in self.db.assets:
             o = to_off(a.start)
             if o is None or o >= M.size:
-                self.problem("error", "asset %s: not a ROM address" % fa(a.start), a.file, a.line)
+                self.problem("error", "asset %s: %s" % (fa(a.start), "not a ROM address" if o is None else
+                             "lies in a packed program (`overlay`); its packing plug-in brings edits in"), a.file, a.line)
                 continue
             e = o + (a.end - a.start)
             reg = self.region_of(o)
@@ -717,7 +718,7 @@ class Program:
         typed_at = [o for o, _e in typed]
         for (s0, e0, size, bank, file, line, lin) in self.db.ptrfields + services.other_banks(self):
             o0 = to_off(s0)
-            if o0 is None or o0 >= M.size or (e0 - s0) % size:
+            if o0 is None or o0 >= self.n or (e0 - s0) % size:
                 self.problem("error", "pointer field %s: bad range" % fa(s0), file, line)
                 continue
             reg = self.region_of(o0)
