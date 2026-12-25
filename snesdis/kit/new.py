@@ -27,8 +27,8 @@ from snesdis.kit import link
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template")
 ROMFILE = "baserom.sfc"
-CANON = {"hirom": 0xC0, "lorom": 0x80, "exhirom": 0xC0}
-HEADERS = (("lorom", 0x7FC0), ("hirom", 0xFFC0), ("exhirom", 0x40FFC0))
+CANON = {"hirom": 0xC0, "lorom": 0x80, "exhirom": 0xC0, "sa1": 0xC0}
+HEADERS = (("lorom", 0x7FC0), ("hirom", 0xFFC0), ("exhirom", 0x40FFC0), ("sa1", 0x7FC0))
 
 
 def word(rom, off):
@@ -110,17 +110,17 @@ def profile_text(name, title, rom, mode, h, stops):
          'sha1 = "%s"' % hashlib.sha1(rom).hexdigest(), "size = 0x%X" % size, 'map = "%s"' % mode, "canonical = 0x%02X" % CANON[mode], "",
          "[run]", "# banks in which the same ROM is also seen; %s" % (
              "FastROM: code normally runs in $80 and up" if fast else "SlowROM: code normally runs below $80"),
-         "mirrors = [%s]" % ("0x00" if mode == "lorom" else "0x80, 0x00" if fast else "0x00, 0x80"), ""]
+         "mirrors = [%s]" % ("" if mode == "sa1" else "0x00" if mode == "lorom" else "0x80, 0x00" if fast else "0x00, 0x80"), ""]
     if mode == "exhirom":
         t[-2] = "mirrors = [0x80, 0x00]"            # the first 4 MB and the rest
-    if kind & 0x0F in (1, 2) and 0 < sram <= 8:
+    if (kind & 0x0F in (1, 2) or mode == "sa1" and kind & 0x0F in (4, 5)) and 0 < sram <= 8:
         t += ["[sram]", "size = 0x%X" % (1024 << sram), ""]
     t += ["[trace]"]
     if stops:
         t += ["# the BRK vector points at STP: in this game BRK and STP are stops, not instructions", 'trap = ["BRK", "STP"]']
     else:
         t += ["# opcodes that only stop the game, if unused table entries turn out to point at them", 'trap = []']
-    if bigger and mode != "exhirom":
+    if bigger and mode not in ("exhirom", "sa1"):
         t += ["", "[output]", "expand = 0x%X            # size of an output with room to grow (build.py --move)" % bigger]
     return "\n".join(t) + "\n"
 
@@ -136,6 +136,11 @@ def module_map(m, size):
         name = "bank_%02x" % (a >> 16)
         if not off <= m.header < off + step:
             out.append("%s-%s  unsorted  unsorted/%s.s" % (fmt(a), fmt(end), name))
+        elif m.mode == "sa1":                       # the header is in the middle of the first bank, and the code runs in $C0
+            out.append("%s-%s  system  system/%s_lo.s" % (fmt(a), fmt(m.canon(m.header - 0x30)), name))
+            out.append("%s-%s  system  system/header.s  run=C0  fixed" % (fmt(m.canon(m.header - 0x30)), fmt(m.canon(off + 0x8000))))
+            out.append("%s-%s  unsorted  unsorted/%s_hi.s" % (fmt(m.canon(off + 0x8000)), fmt(end), name))
+            continue
         elif m.mode == "lorom":
             out.append("%s-%s  system  system/%s.s" % (fmt(a), fmt(m.canon(m.header - 0x10)), name))
         else:
@@ -199,7 +204,7 @@ def create(rom_path, root, name=None, title=None, mode=None, url=link.URL):
                 raise
             wrong = True
         m = mapping.Mapping(mode, len(rom), canonical=CANON[mode],
-                            mirrors=(0x80, 0x00) if mode == "exhirom" else (0x80,) if rom[h + 0x15] & 0x10 else (0x00,))
+                            mirrors=() if mode == "sa1" else (0x80, 0x00) if mode == "exhirom" else (0x80,) if rom[h + 0x15] & 0x10 else (0x00,))
     except mapping.MapError as e:
         raise SystemExit(str(e))
     if os.path.isdir(root) and os.listdir(root):
