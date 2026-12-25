@@ -100,7 +100,7 @@ spcio `=` or BLOCK@FRAME; behind it a column wram_safe when it was written with 
 `# rom SHA-1` names the ROM B the rows belong to), whose ids must be exactly the wanted ones, and
 exits 1 if any job does not give its row. In a row written by hand a channel can be `?`, not judged, or `?@N`, identical before
 frame N and not judged from there on; the row `*` is for all jobs of the list without one of their own. `--expect auto` takes LIST_<name>.tsv beside the list (for a
-sample: its rows in the files beside the lists it is taken from). With more than one ROM B in OUT,
+sample: SAMPLE_<name>.tsv, or without one its rows in the files beside the lists it is taken from). With more than one ROM B in OUT,
 --expect needs --b NAME. A part of a run is checked only when asked for, and the output then says
 PARTIAL: --ids wants just those jobs, --partial the jobs that have a record.
 
@@ -685,6 +685,15 @@ def load_expect(path):
     return out, rom
 
 
+def expected_files(lst, name, own=False):
+    """The files with the recorded results of a list on ROM `name`: LIST_<name>.tsv beside it; for a sample without one those
+    of the lists it is taken from. own: the first in any case."""
+    beside = lambda p: "%s_%s.tsv" % (os.path.splitext(p)[0], name)
+    if own or lst.endswith(".jsonl") or os.path.isfile(beside(lst)):
+        return [beside(lst)]
+    return [beside(p) for p in dict.fromkeys(p for p, _ in sample_lines(lst))]
+
+
 def short_path(p):
     """For a message: from the game's folder, when it is there (it can be on another drive)."""
     try:
@@ -1161,13 +1170,13 @@ def summary(a):
         if a.expect == "auto":                  # LIST_<ROM name>.tsv beside the list, or beside each list of a sample
             if a.list is None:
                 raise SystemExit("--expect auto needs --list or --sample")
-            files = ["%s_%s.tsv" % (os.path.splitext(p)[0], names[0]) for p in
-                     (dict.fromkeys(p for p, _ in sample_lines(a.list)) if sample else (a.list,))]
+            files = expected_files(a.list, names[0])
         expect, erom = {}, None
         for fn in files:
             rows, rom_ = load_expect(fn)
             if "*" in rows:
-                mine = [i for p, i in sample_lines(a.list) if "%s_%s.tsv" % (os.path.splitext(p)[0], names[0]) == fn] if a.expect == "auto" and sample else order
+                own = fn if a.expect != "auto" else expected_files(a.list, names[0], True)[0]
+                mine = order if fn == own else [i for p, i in sample_lines(a.list) if expected_files(p, names[0]) == [fn]]
                 rows = {**{i: list(rows["*"]) for i in mine}, **{i: r for i, r in rows.items() if i != "*"}}
             if erom not in (None, rom_):
                 wrong("%s was recorded on another ROM than the file before it" % fn)
@@ -1221,7 +1230,7 @@ def summary(a):
                     if len(expect[jid]) < len(got):     # a file without wram_safe: with --wram there must be no difference
                         expect[jid] = expect[jid] + ["="] * (len(got) - len(expect[jid]))
                     ok = as_expected(got, expect[jid]) and not bad_here
-                    loose += ok and got != expect[jid]
+                    loose += ok and any(w.startswith("?") and (g != "=" if i else "/" in g) for i, (g, w) in enumerate(zip(got, expect[jid])))
                     chk[0 if ok else 1] += 1
                     note = ("  [as expected]" if ok else "  [FAILED, see above]" if bad_here else
                             "  [EXPECTED %s, GOT %s]" % (" ".join(expect[jid]), " ".join(got)))

@@ -175,6 +175,8 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
   commands do on a layout that moves code across page or word borders, a row written by hand can say `?`: this channel is not judged, or `?@N`: identical before frame N, not judged from
   there on (a random number drawn one frame later). The row `*` holds for every job of the list without a row of its own, and a file without the line `# rom` holds for any build. Each `?` is a
   thing that this layout does not prove: say why, and have another layout that judges it (`pad`).
+- **Recorded rows of a sample** stand in the files of the lists it is taken from. A sample can have a file of its own instead, `SAMPLE_<name>.tsv` beside it. When few jobs differ, that is one short file: a row `*` with
+  `?` for the frames and `=` for every channel, and a row for each job with a known difference.
 - **Many jobs differ?** `python tools/emu/firstdiff.py OUT --states DIR --b rot=ROM` plays each of them again on both ROMs around the first differing frame and groups them by
   the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
   With `--channels video` it looks at the first other picture; commands to the sound CPU a few clocks apart often come long before it. Where the path is the same, it names the register that got

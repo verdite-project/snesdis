@@ -421,6 +421,41 @@ class WorkRam(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "neither"):
             self.summary(c, rows=row("*", *"? ?5 = = = = =".split()))
 
+    def test_recorded_rows_of_a_sample(self):
+        """Those in the files of its lists; when it has a file of its own, that one alone."""
+        with tempfile.TemporaryDirectory() as d:
+            def write(name, text):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+                return os.path.join(d, name)
+            job = json.dumps({"id": "j", "frames": 20}) + "\n"
+            write("one.jsonl", job)
+            write("two.jsonl", job.replace('"j"', '"k"'))
+            sample = write("few.txt", "one.jsonl j\ntwo.jsonl k\n")
+            write("manifest.json", json.dumps({"roms": {"base": {"rom": "0"}, "rot": {"rom": "12"}}, "jobs": {i: jobcmp.job_sha({"id": i, "frames": 20}) for i in "jk"}}))
+            write("results_0.jsonl", "".join(json.dumps({"id": i, "a": {}, "part": ["rot"], "wall": 1, "rot": dict(self.result(*c), b={})}) + "\n"
+                                             for i, c in (("j", [(5, 0)]), ("k", []))))
+
+            def summary():
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    rc = jobcmp.main(["summary", d, "--list", sample, "--b", "rot", "--expect", "auto"])
+                return rc, said.getvalue()
+            same, picture = "*\t?\t=\t=\t=\t=\t=\t=\n", "j\t?\t?@5\t=\t=\t=\t=\t=\n"
+            one, two = write("one_rot.tsv", same), write("two_rot.tsv", same)
+            self.assertEqual(jobcmp.expected_files(sample, "rot"), [one, two])
+            self.assertEqual(summary()[0], 1)
+            write("one_rot.tsv", same + picture)
+            rc, said = summary()
+            self.assertEqual(rc, 0, said)
+            self.assertIn("2 as expected, 0 not, 1 with a difference in a channel that is not judged", said)
+            os.remove(two)
+            write("one_rot.tsv", same)
+            own = write("few_rot.tsv", same + picture)
+            self.assertEqual(jobcmp.expected_files(sample, "rot"), [own])
+            self.assertEqual(summary()[0], 0, summary()[1])
+            write("few_rot.tsv", same)
+            self.assertEqual(summary()[0], 1)
+
 
 class SameReads(unittest.TestCase):
     """samereads: which places of the ROM an instruction reads in the original and in a moved ROM."""

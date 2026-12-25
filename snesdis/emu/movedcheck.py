@@ -74,12 +74,6 @@ def said(log):
         return f.read()
 
 
-def expected_files(lst, name):
-    """The files with the recorded results of a list, or of the lists a sample is taken from."""
-    return [os.path.splitext(p)[0] + "_%s.tsv" % name for p in
-            (dict.fromkeys(p for p, _ in jobcmp.sample_lines(lst)) if jobcmp.sample_of(lst) else (lst,))]
-
-
 def lint(lists):
     """A list that cannot be run is said before anything is built."""
     with open(ROM, "rb") as f:
@@ -118,7 +112,7 @@ def inputs_of(lists, layouts, roms):
     for lst in lists:
         out["lists"][jobcmp.short_path(lst)] = {
             "file": sha(lst), "jobs": [[j["id"], jobcmp.job_sha(j)] for j in jobcmp.load_list(lst)],
-            "expected": {n: [sha(f) for f in expected_files(lst, n)] for n in layouts}}
+            "expected": {n: [sha(f) for f in jobcmp.expected_files(lst, n)] for n in layouts}}
     return json.loads(json.dumps(out))
 
 
@@ -260,7 +254,7 @@ def main(argv=None):
             print("\n".join(l for l in f.read().splitlines() if " frames p" in l or l.startswith(("worker", "PROBLEM", "restarted"))), flush=True)
         rc = rc or run.returncode
         for n in layouts:
-            files = expected_files(lst, n)
+            files = jobcmp.expected_files(lst, n)
             known = all(os.path.exists(f) for f in files)
             same = known and all(jobcmp.load_expect(f)[1] in (None, jobcmp._sha(roms[n])) for f in files)
             r = subprocess.run(command("emu jobcmp", "summary", out, "--list", lst, "--b", n) + (["--expect", "auto"] if known else []) +
