@@ -171,6 +171,10 @@ python tools/emu/jobcmp.py summary OUT --b rot --expect LIST_rot.tsv
 - **Work RAM** is the channel `wram_safe`: everything but the ranges of `[emulator] wram_exclude`. Without that list it is not recorded. A difference is shown ("not judged") and
   does not fail a job unless `--wram` is given to `run`, `summary` or `movedcheck.py`: jobs reach pointer cells that no script reached before, and those belong in the list first.
   `summary --wram --write-expect FILE` writes the column too, and a file that has it is compared with it every time.
+- **A channel that cannot be judged.** A recorded row holds the exact number of differing frames and the first one. Where these change with every build, as the clocks of the sound
+  commands do on a layout that moves code across page or word borders, a row written by hand can say `?`: this channel is not judged, or `?@N`: identical before frame N, not judged from
+  there on (a random number drawn one frame later). The row `*` holds for every job of the list without a row of its own, and a file without the line `# rom` holds for any build. Each `?` is a
+  thing that this layout does not prove: say why, and have another layout that judges it (`pad`).
 - **Many jobs differ?** `python tools/emu/firstdiff.py OUT --states DIR --b rot=ROM` plays each of them again on both ROMs around the first differing frame and groups them by
   the instruction at which they leave the original's path, with the load that brought the other value. One group is mostly one fault: `diverge.py` for job lists.
   With `--channels video` it looks at the first other picture; commands to the sound CPU a few clocks apart often come long before it. Where the path is the same, it names the register that got

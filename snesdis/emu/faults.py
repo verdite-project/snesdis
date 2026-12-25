@@ -43,6 +43,7 @@ import argparse
 import collections
 import heapq
 import json
+import math
 import os
 import random
 import re
@@ -444,7 +445,7 @@ class Watch:
         self.want = {}
         for (name, cols), cell in zip(jobcmp.CHANNELS, row[1:]):
             n, _, first = cell.partition("@")
-            self.want[name] = (0, 0) if cell == "=" else (int(n), int(first))
+            self.want[name] = (0, 0) if cell == "=" else (math.inf if n == "?" else int(n), int(first or 0))     # ?: not judged (from frame `first` on)
         self.count = dict.fromkeys(self.want, 0)
         self.at = 0
         self.caught = None
@@ -464,7 +465,7 @@ class Watch:
                     self.count[name] += 1
                     if not n or self.at < first or self.count[name] > n:
                         self.caught = "%s@%d" % (name, self.at)
-                elif n and self.at == first:
+                elif n and n != math.inf and self.at == first:
                     self.caught = "%s@%d" % (name, self.at)
                 if self.caught:
                     return self.caught
@@ -500,9 +501,9 @@ def play_one(pl, fault, folder, job, base, row, full):
     if w.feed(arr):
         return w.caught, w.at
     got = jobcmp.result_row(jobcmp.compare(base[1], arr, base[2], spcio), len(row) > len(jobcmp.CHANNELS) + 2)
-    if got != row:
+    if not jobcmp.as_expected(got, row):
         names = ["frames"] + [k for k, _ in jobcmp.CHANNELS] + ["spcio", "wram_safe"]
-        k = [i for i, (x, y) in enumerate(zip(got, row)) if x != y]
+        k = [i for i, (x, y) in enumerate(zip(got, row)) if not jobcmp.as_expected([x], [y])]
         return "row: " + ", ".join("%s %s for %s" % (names[i], got[i], row[i]) for i in k), len(arr)
     if res.get("unmet"):
         return "failed: " + "; ".join(res["unmet"])[:80], len(arr)
@@ -542,7 +543,7 @@ def work(a):
                 src = next((p for p, i in jobcmp.sample_lines(l) if i == jid), None) if jobcmp.sample_of(l) else l
                 if (src, lay) not in exp:
                     exp[src, lay] = jobcmp.load_expect("%s_%s.tsv" % (os.path.splitext(src)[0], lay))[0]
-                rec["by"], rec["frames"] = play_one(pl, faults[fid], os.path.join(t["roms"], fid), j, st.get(key), exp[src, lay][jid], t["full"])
+                rec["by"], rec["frames"] = play_one(pl, faults[fid], os.path.join(t["roms"], fid), j, st.get(key), jobcmp.row_of(exp[src, lay], jid), t["full"])
             rec["wall"] = round(time.time() - t0, 1)
             jobcmp.append_record(os.path.join(a.dir, "results_%d.jsonl" % a.worker), rec)
     finally:
