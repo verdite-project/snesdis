@@ -79,7 +79,6 @@ import bisect
 import hashlib
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -222,21 +221,12 @@ def resolve_assets(prog, build_dir, args, quiet):
     step_errors = {}
     if args.no_assets:
         return {}, errors, edited_ranges
-    database = prog.db
-    rel_build = os.path.relpath(build_dir, ROOT).replace("\\", "/")
     failed = set()
-    for (codec, cmd, path, line) in database.asset_cmds:
-        cmdline = cmd.replace("{build}", rel_build).replace("{python}", sys.executable.replace("\\", "/"))
-        try:
-            r = subprocess.run(shlex.split(cmdline), cwd=ROOT, capture_output=True, text=True, timeout=600,
-                               env=modbuild.default_env(args.assets and os.path.abspath(args.assets)))
-            if r.returncode != 0:
-                failed.add(codec)
-                step_errors[codec] = "codec %s: build step failed (exit %d): %s" % (
-                    codec, r.returncode, " ".join((r.stderr or r.stdout).strip().splitlines()[-1:]))
-        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+    for codec, code, said in modbuild.run_steps(prog.db, build_dir, modbuild.default_env(args.assets and os.path.abspath(args.assets)), 600):
+        if code != 0:
             failed.add(codec)
-            step_errors[codec] = "codec %s: build step could not run: %s" % (codec, e)
+            step_errors[codec] = "codec %s: build step could not run: %s" % (codec, said) if code is None else (
+                "codec %s: build step failed (exit %d): %s" % (codec, code, " ".join(said[-1:])))
     out = {}
     img = prog.img
     tree = os.path.abspath(args.assets or os.path.join(ROOT, "assets"))

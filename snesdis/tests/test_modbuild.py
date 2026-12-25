@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -385,6 +386,21 @@ class MixedFiller(Mod):
                 got, out = self.game.run("build", "--build-dir", "build/mod", "--mod", "--assets", "edited", "--shift", spec)
                 self.assertEqual(got, 0, out)
                 self.assertIn("SHIFTED BUILD OK", out)
+
+
+class Steps(unittest.TestCase):
+    def test_at_the_same_time(self):
+        """Two steps that wait for each other end only when both run; the answers come in the order of the manifests."""
+        wait = "import os,sys,time; a,b=sys.argv[1:]; open(a,'w').close(); t=time.time()\nwhile not os.path.exists(b) and time.time()-t<float(os.environ['LIMIT']): time.sleep(.01)\nsys.exit(0 if os.path.exists(b) else 'alone')"
+        for steps, limit, want in ((2, "60", [("one", 0, []), ("two", 0, []), ("bad", 3, [])]), (1, "0.3", [("one", 1, ["alone"]), ("two", 0, []), ("bad", 3, [])])):
+            with self.subTest(steps), tempfile.TemporaryDirectory() as d, mock.patch.object(modbuild.P, "codec_steps", steps):
+                script = os.path.join(d, "wait.py").replace("\\", "/")
+                with open(script, "w") as f:
+                    f.write(wait)
+                a, b = (os.path.join(d, n).replace("\\", "/") for n in "ab")
+                cmds = [("one", "{python} %s %s %s" % (script, a, b), "", 1), ("two", "{python} %s %s %s" % (script, b, a), "", 2), ("bad", "{python} -c 'raise SystemExit(3)'", "", 3)]
+                got = modbuild.run_steps(SimpleNamespace(asset_cmds=cmds), os.path.join(modbuild.ROOT, "build", "x"), dict(os.environ, LIMIT=limit), 100)
+                self.assertEqual(got, want)
 
 
 class Unit(Mod):
