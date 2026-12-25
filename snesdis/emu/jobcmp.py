@@ -830,8 +830,11 @@ def worker(a):
         """True, False (not yet) or None (never in this run)."""
         if name != "base" and names_b and j["id"] in play_base and not os.path.exists(note(j, ".how")):
             return None if os.path.exists(note(j, ".failed")) else False
-        return bool(name == "base" or not j.get("state") or j.get("sram") or
-                    os.path.exists(os.path.join(a.states, name, os.path.basename(j["state"]))) or not a.wait_states)
+        if name == "base" or not j.get("state") or j.get("sram") or not a.wait_states:
+            return True
+        from snesdis.emu import mkstate
+        done = mkstate.done(os.path.join(a.states, name))                       # first: a state may come in between
+        return os.path.exists(os.path.join(a.states, name, os.path.basename(j["state"]))) or (None if done else False)
 
     def play(name, j):
         nonlocal m, r
